@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
+import type { PedalId } from '../types/midi';
 
 interface UseKeyboardShortcutsOptions {
   transpose: number;
   onNoteOn: (midi: number, velocity: number) => void;
   onNoteOff: (midi: number) => void;
-  onPedalChange: (id: 1 | 2, value: number) => void;
+  onPedalChange: (id: PedalId, value: number) => void;
 }
 
 const KEY_TO_MIDI: Record<string, number> = {
@@ -34,7 +35,14 @@ export function useKeyboardShortcuts({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || isInputFocused()) return;
+      if (e.repeat || e.metaKey || e.ctrlKey || isInputFocused()) return;
+
+      if (e.code === 'AltLeft' || e.code === 'AltRight') {
+        onPedalChange(3, 127);
+        return;
+      }
+
+      if (e.altKey) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -65,6 +73,11 @@ export function useKeyboardShortcuts({
 
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
         onPedalChange(2, 0);
+        return;
+      }
+
+      if (e.code === 'AltLeft' || e.code === 'AltRight') {
+        onPedalChange(3, 0);
         return;
       }
 

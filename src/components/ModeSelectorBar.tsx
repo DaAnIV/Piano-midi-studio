@@ -8,6 +8,7 @@ interface ModeSelectorBarProps {
   sampleStatus: SampleEngineStatus;
   sampleProgress: number;
   midiOutProgram: number;
+  activePianoName: string | null;
   activeMidiOutName: string | null;
   bleConnected: boolean;
   usbConnected: boolean;
@@ -27,6 +28,7 @@ export function ModeSelectorBar({
   sampleStatus,
   sampleProgress,
   midiOutProgram,
+  activePianoName,
   activeMidiOutName,
   bleConnected,
   usbConnected,
@@ -35,10 +37,11 @@ export function ModeSelectorBar({
 }: ModeSelectorBarProps) {
   const activePreset = getDeviceSoundPreset(soundPreset);
   const midiOutSoundName = getMidiSoundName(midiOutProgram);
-  const connectionText = bleConnected
-    ? 'BLE Connected'
+  const isHardwareConnected = Boolean(activePianoName || bleConnected || usbConnected);
+  const connectionText = activePianoName
+    ? activePianoName
     : usbConnected
-      ? 'USB Connected'
+      ? 'USB Pedal Connected'
       : 'No MIDI Hardware';
 
   const loadingSuffix =
@@ -81,13 +84,14 @@ export function ModeSelectorBar({
         </div>
       </div>
 
-      {/* Quiet Unboxed Output Status + Direct Settings Action */}
+      {/* Quiet Unboxed Connected Piano Name + Output Status + Direct Settings Action */}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 lg:justify-end">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400">
           <span
-            className={
-              bleConnected || usbConnected ? 'font-medium text-emerald-400' : 'text-slate-400'
-            }
+            title={connectionText}
+            className={`max-w-[200px] truncate ${
+              isHardwareConnected ? 'font-medium text-emerald-400' : 'text-slate-400'
+            }`}
           >
             {connectionText}
           </span>
