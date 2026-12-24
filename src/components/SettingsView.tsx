@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { ArrowLeft, RotateCcw } from 'lucide-react';
 import type {
+  DeviceProfile,
   MidiLogEntry,
   MidiPortInfo,
   PedalConfig,
+  PedalDetectionCandidate,
+  PedalId,
   PedalPresetId,
   PreferredMidiPorts,
   SampleEngineStatus,
@@ -28,14 +31,20 @@ interface SettingsViewProps {
   };
   preferredPorts: PreferredMidiPorts;
   ledState: { keys: boolean; pedal: boolean; out: boolean };
+  activePianoName: string | null;
+  activePedalDeviceName: string | null;
+  activeProfileDeviceName: string | null;
+  deviceProfiles: DeviceProfile[];
   sampleStatus: SampleEngineStatus;
   sampleProgress: number;
   settings: StudioSettings;
   activeMidiOutName: string | null;
-  pedals: [PedalConfig, PedalConfig];
-  pedalValues: { 1: number; 2: number };
+  pedals: PedalConfig[];
+  pedalValues: Record<PedalId, number>;
   activePedalPreset: PedalPresetId;
-  learningPedalId: 1 | 2 | null;
+  learningPedalId: PedalId | null;
+  isDetectingPedals: boolean;
+  detectedCandidates: PedalDetectionCandidate[];
   currentDamperTau: number;
   logs: MidiLogEntry[];
   onBackToPlay: () => void;
@@ -45,13 +54,20 @@ interface SettingsViewProps {
   onUpdatePortRouting: (
     partial: Partial<{ keyboardInputId: string; pedalInputId: string; outputId: string }>
   ) => void;
+  onLoadDeviceProfile: (profileId: string) => void;
+  onDeleteDeviceProfile: (profileId: string) => void;
   onUpdateSettings: (partial: Partial<StudioSettings>) => void;
   onSelectSoundPreset: (preset: SoundPresetId) => void;
   onSelectMidiOutProgram: (program: number) => void;
   onApplyPedalPreset: (preset: Exclude<PedalPresetId, 'custom'>) => void;
-  onUpdatePedal: (id: 1 | 2, partial: Partial<PedalConfig>) => void;
-  onToggleLearn: (id: 1 | 2) => void;
-  onVirtualPedalChange: (id: 1 | 2, value: number) => void;
+  onUpdatePedal: (id: PedalId, partial: Partial<PedalConfig>) => void;
+  onAddPedal: () => void;
+  onRemovePedal: (id: PedalId) => void;
+  onToggleLearn: (id: PedalId) => void;
+  onStartPedalDetection: () => void;
+  onCancelPedalDetection: () => void;
+  onApplyDetectedPedals: () => void;
+  onVirtualPedalChange: (id: PedalId, value: number) => void;
   onClearLogs: () => void;
   onResetAllSettings: () => void;
 }
@@ -65,6 +81,10 @@ export function SettingsView({
   selectedPorts,
   preferredPorts,
   ledState,
+  activePianoName,
+  activePedalDeviceName,
+  activeProfileDeviceName,
+  deviceProfiles,
   sampleStatus,
   sampleProgress,
   settings,
@@ -73,6 +93,8 @@ export function SettingsView({
   pedalValues,
   activePedalPreset,
   learningPedalId,
+  isDetectingPedals,
+  detectedCandidates,
   currentDamperTau,
   logs,
   onBackToPlay,
@@ -80,12 +102,19 @@ export function SettingsView({
   onDisconnectBle,
   onConnectUsb,
   onUpdatePortRouting,
+  onLoadDeviceProfile,
+  onDeleteDeviceProfile,
   onUpdateSettings,
   onSelectSoundPreset,
   onSelectMidiOutProgram,
   onApplyPedalPreset,
   onUpdatePedal,
+  onAddPedal,
+  onRemovePedal,
   onToggleLearn,
+  onStartPedalDetection,
+  onCancelPedalDetection,
+  onApplyDetectedPedals,
   onVirtualPedalChange,
   onClearLogs,
   onResetAllSettings,
@@ -101,7 +130,7 @@ export function SettingsView({
             Output, MIDI &amp; Pedal Settings
           </h1>
           <p className="mt-0.5 text-xs text-slate-400">
-            All changes save automatically in your browser so reopening the app restores your setup.
+            Changes save automatically in your browser and per connected MIDI device profile.
           </p>
         </div>
 
@@ -149,7 +178,7 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* 1. Hardware & MIDI Connections */}
+      {/* 1. Hardware, MIDI Connections & Per-Device Profiles */}
       <MidiConnectionsPanel
         bleConnected={bleConnected}
         bleDeviceName={bleDeviceName}
@@ -159,10 +188,16 @@ export function SettingsView({
         selectedPorts={selectedPorts}
         preferredPorts={preferredPorts}
         ledState={ledState}
+        activePianoName={activePianoName}
+        activePedalDeviceName={activePedalDeviceName}
+        activeProfileDeviceName={activeProfileDeviceName}
+        deviceProfiles={deviceProfiles}
         onConnectBle={onConnectBle}
         onDisconnectBle={onDisconnectBle}
         onConnectUsb={onConnectUsb}
         onUpdatePortRouting={onUpdatePortRouting}
+        onLoadDeviceProfile={onLoadDeviceProfile}
+        onDeleteDeviceProfile={onDeleteDeviceProfile}
       />
 
       {/* 2. Output Sound & Device Audio Engine */}
@@ -176,17 +211,25 @@ export function SettingsView({
         onSelectMidiOutProgram={onSelectMidiOutProgram}
       />
 
-      {/* 3. Dual Pedal Setup & Half-Damper Physics */}
+      {/* 3. Dynamic 1–3 Pedal Engine, Auto-Detection Wizard & Half-Damper Physics */}
       <DualPedalEngine
         pedals={pedals}
         pedalValues={pedalValues}
         activePreset={activePedalPreset}
         learningPedalId={learningPedalId}
+        isDetectingPedals={isDetectingPedals}
+        detectedCandidates={detectedCandidates}
+        activePedalDeviceName={activePedalDeviceName}
         settings={settings}
         currentDamperTau={currentDamperTau}
         onApplyPreset={onApplyPedalPreset}
         onUpdatePedal={onUpdatePedal}
+        onAddPedal={onAddPedal}
+        onRemovePedal={onRemovePedal}
         onToggleLearn={onToggleLearn}
+        onStartPedalDetection={onStartPedalDetection}
+        onCancelPedalDetection={onCancelPedalDetection}
+        onApplyDetectedPedals={onApplyDetectedPedals}
         onVirtualPedalChange={onVirtualPedalChange}
         onUpdateSettings={onUpdateSettings}
       />

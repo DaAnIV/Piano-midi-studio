@@ -9,22 +9,44 @@ export interface DeviceSoundPreset {
   usesSamples: boolean;
 }
 
+export type PedalId = 1 | 2 | 3;
+
 export type PedalFunction = 'sustain' | 'sostenuto' | 'soft' | 'off';
 
-export type PedalPresetId = 'concert' | 'soft-sustain' | 'reverse' | 'sostenuto-soft' | 'custom';
+export type PedalPresetId =
+  | 'single-sustain'
+  | 'concert'
+  | 'soft-sustain'
+  | 'triple-grand'
+  | 'reverse'
+  | 'custom';
 
 export type VelocityCurve = 'normal' | 'soft' | 'heavy' | 'fixed';
 
 export type SampleEngineStatus = 'synth' | 'loading' | 'ready' | 'fallback';
 
 export interface PedalConfig {
-  id: 1 | 2;
+  id: PedalId;
   label: string;
   hardwareTag: string;
   fn: PedalFunction;
   cc: number;
   invert: boolean;
   continuous: boolean;
+  autoDetected?: boolean;
+}
+
+export interface PedalDetectionCandidate {
+  cc: number;
+  firstValue: number;
+  minValue: number;
+  maxValue: number;
+  lastValue: number;
+  sawIntermediate: boolean;
+  sampleCount: number;
+  continuous: boolean;
+  invert: boolean;
+  suggestedFn: PedalFunction;
 }
 
 export interface MidiPortInfo {
@@ -95,4 +117,13 @@ export interface KeyboardVisualState {
   sostenutoNotes: Set<number>;
   sustainNotes: Set<number>;
   voiceCount: number;
+}
+
+export interface DeviceProfile {
+  id: string;
+  deviceName: string;
+  pedalDeviceName?: string;
+  updatedAt: number;
+  settings: StudioSettings;
+  pedals: PedalConfig[];
 }

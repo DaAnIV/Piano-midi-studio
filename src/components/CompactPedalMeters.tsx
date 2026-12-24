@@ -1,12 +1,12 @@
 import { useRef } from 'react';
-import type { PedalConfig, PedalFunction } from '../types/midi';
+import type { PedalConfig, PedalFunction, PedalId } from '../types/midi';
 
 interface CompactPedalMetersProps {
-  pedals: [PedalConfig, PedalConfig];
-  pedalValues: { 1: number; 2: number };
+  pedals: PedalConfig[];
+  pedalValues: Record<PedalId, number>;
   halfDamperEnabled: boolean;
   currentDamperTau: number;
-  onVirtualPedalChange: (id: 1 | 2, value: number) => void;
+  onVirtualPedalChange: (id: PedalId, value: number) => void;
   onOpenSettings: () => void;
 }
 
@@ -58,13 +58,20 @@ export function CompactPedalMeters({
   onVirtualPedalChange,
   onOpenSettings,
 }: CompactPedalMetersProps) {
-  const draggingRef = useRef<1 | 2 | null>(null);
+  const draggingRef = useRef<PedalId | null>(null);
 
   const calcValueFromX = (el: HTMLElement, clientX: number): number => {
     const rect = el.getBoundingClientRect();
     const norm = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     return Math.round(norm * 127);
   };
+
+  const gridColsClass =
+    pedals.length === 1
+      ? 'grid-cols-1'
+      : pedals.length === 3
+        ? 'grid-cols-1 sm:grid-cols-3'
+        : 'grid-cols-1 sm:grid-cols-2';
 
   return (
     <section
@@ -88,9 +95,9 @@ export function CompactPedalMeters({
         </button>
       </div>
 
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+      <div className={`grid gap-3.5 ${gridColsClass}`}>
         {pedals.map((pedal) => {
-          const val = pedalValues[pedal.id];
+          const val = pedalValues[pedal.id] ?? 0;
           const pct = Math.round((val / 127) * 100);
           const accent = getPedalAccent(pedal.fn);
           const isHalfZone =
@@ -180,9 +187,18 @@ export function CompactPedalMeters({
       </div>
 
       <p className="mt-3 text-[11px] text-slate-500">
-        Shortcuts: <span className="font-mono text-slate-400">Space</span> Pedal 1 ·{' '}
-        <span className="font-mono text-slate-400">Shift</span> Pedal 2 ·{' '}
-        <span className="font-mono text-slate-400">Z–M / Q–P</span> Keys
+        Shortcuts: <span className="font-mono text-slate-400">Space</span> Pedal 1
+        {pedals.length >= 2 && (
+          <>
+            {' '}· <span className="font-mono text-slate-400">Shift</span> Pedal 2
+          </>
+        )}
+        {pedals.length >= 3 && (
+          <>
+            {' '}· <span className="font-mono text-slate-400">Alt</span> Pedal 3
+          </>
+        )}
+        {' '}· <span className="font-mono text-slate-400">Z–M / Q–P</span> Keys
       </p>
     </section>
   );
