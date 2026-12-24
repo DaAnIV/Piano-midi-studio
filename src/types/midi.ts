@@ -1,0 +1,98 @@
+export type LivePlayMode = 'app-audio' | 'hw-thru' | 'hybrid';
+
+export type SoundPresetId = 'yamaha-c5' | 'mellow-grand' | 'bright-stage' | 'electric-piano';
+
+export interface DeviceSoundPreset {
+  id: SoundPresetId;
+  name: string;
+  description: string;
+  usesSamples: boolean;
+}
+
+export type PedalFunction = 'sustain' | 'sostenuto' | 'soft' | 'off';
+
+export type PedalPresetId = 'concert' | 'soft-sustain' | 'reverse' | 'sostenuto-soft' | 'custom';
+
+export type VelocityCurve = 'normal' | 'soft' | 'heavy' | 'fixed';
+
+export type SampleEngineStatus = 'synth' | 'loading' | 'ready' | 'fallback';
+
+export interface PedalConfig {
+  id: 1 | 2;
+  label: string;
+  hardwareTag: string;
+  fn: PedalFunction;
+  cc: number;
+  invert: boolean;
+  continuous: boolean;
+}
+
+export interface MidiPortInfo {
+  id: string;
+  name: string;
+  manufacturer: string;
+  type: 'input' | 'output';
+}
+
+export interface RecordedMidiEvent {
+  /** Time in milliseconds from start of take */
+  t: number;
+  status: number;
+  data1: number;
+  data2: number;
+}
+
+export interface RecordingTake {
+  id: string;
+  name: string;
+  createdAt: number;
+  durationMs: number;
+  events: RecordedMidiEvent[];
+}
+
+export type MidiSource = 'keys' | 'pedal';
+
+export interface MidiLogEntry {
+  id: number;
+  time: string;
+  source: MidiSource | 'out' | 'sys';
+  message: string;
+}
+
+export interface MidiOutSoundPreset {
+  program: number;
+  name: string;
+  category: string;
+}
+
+export type StudioView = 'play' | 'settings';
+
+export interface PreferredMidiPorts {
+  keyboardInputName: string;
+  pedalInputName: string;
+  outputName: string;
+}
+
+export interface StudioSettings {
+  liveMode: LivePlayMode;
+  soundPreset: SoundPresetId;
+  showWaterfall: boolean;
+  volume: number;
+  reverb: number;
+  brightness: number;
+  halfDamperEnabled: boolean;
+  halfDamperCurve: number;
+  velocityCurve: VelocityCurve;
+  transpose: number;
+  tuningHz: number;
+  hwSostenutoEmulation: boolean;
+  waitForNote: boolean;
+  midiOutProgram: number;
+}
+
+export interface KeyboardVisualState {
+  activeNotes: Set<number>;
+  sostenutoNotes: Set<number>;
+  sustainNotes: Set<number>;
+  voiceCount: number;
+}

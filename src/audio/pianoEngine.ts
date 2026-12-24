@@ -1,0 +1,833 @@
+import type {
+  KeyboardVisualState,
+  SampleEngineStatus,
+  SoundPresetId,
+  StudioSettings,
+} from '../types/midi';
+import { midiToFreq } from '../utils/midiProtocol';
+
+/**
+ * Multi-sampled Concert Grand Piano engine with progressive sample loading
+ * and zero-latency acoustic physical-model fallback if offline or loading.
+ */
+const SALAMANDER_BASE_URL = 'https://tonejs.github.io/audio/salamander/';
+
+const SAMPLE_MAP: Array<{ midi: number; file: string }> = [
+  { midi: 21, file: 'A0.mp3' },
+  { midi: 24, file: 'C1.mp3' },
+  { midi: 27, file: 'Ds1.mp3' },
+  { midi: 30, file: 'Fs1.mp3' },
+  { midi: 33, file: 'A1.mp3' },
+  { midi: 36, file: 'C2.mp3' },
+  { midi: 39, file: 'Ds2.mp3' },
+  { midi: 42, file: 'Fs2.mp3' },
+  { midi: 45, file: 'A2.mp3' },
+  { midi: 48, file: 'C3.mp3' },
+  { midi: 51, file: 'Ds3.mp3' },
+  { midi: 54, file: 'Fs3.mp3' },
+  { midi: 57, file: 'A3.mp3' },
+  { midi: 60, file: 'C4.mp3' },
+  { midi: 63, file: 'Ds4.mp3' },
+  { midi: 66, file: 'Fs4.mp3' },
+  { midi: 69, file: 'A4.mp3' },
+  { midi: 72, file: 'C5.mp3' },
+  { midi: 75, file: 'Ds5.mp3' },
+  { midi: 78, file: 'Fs5.mp3' },
+  { midi: 81, file: 'A5.mp3' },
+  { midi: 84, file: 'C6.mp3' },
+  { midi: 87, file: 'Ds6.mp3' },
+  { midi: 90, file: 'Fs6.mp3' },
+  { midi: 93, file: 'A6.mp3' },
+  { midi: 96, file: 'C7.mp3' },
+  { midi: 99, file: 'Ds7.mp3' },
+  { midi: 102, file: 'Fs7.mp3' },
+  { midi: 105, file: 'A7.mp3' },
+  { midi: 108, file: 'C8.mp3' },
+];
+
+interface ActiveVoice {
+  id: number;
+  note: number;
+  physicallyHeld: boolean;
+  sostenutoCaptured: boolean;
+  damperHeld: boolean;
+  dampingPhase: 'none' | 'half' | 'dry';
+  gainNode: GainNode;
+  filterNode: BiquadFilterNode;
+  extraNodes: AudioNode[];
+  stopNodes: Array<{ stop: (when?: number) => void }>;
+  cleanupTimer: number | null;
+  startedAt: number;
+}
+
+export class ConcertGrandEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private dryGain: GainNode | null = null;
+  private wetGain: GainNode | null = null;
+  private convolver: ConvolverNode | null = null;
+  private pianoBus: GainNode | null = null;
+
+  private sampleBuffers = new Map<number, AudioBuffer>();
+  private sampleStatus: SampleEngineStatus = 'synth';
+  private sampleProgress = 0;
+  private loadingStarted = false;
+
+  private voices: ActiveVoice[] = [];
+  private nextVoiceId = 1;
+
+  // Pedal physics state (normalized 0..1)
+  private damperValue = 0;
+  private sostenutoValue = 0;
+  private softValue = 0;
+
+  // Settings
+  private soundPreset: SoundPresetId = 'yamaha-c5';
+  private volume = 0.85;
+  private reverbMix = 0.24;
+  private brightness = 0.72;
+  private halfDamperEnabled = true;
+  private halfDamperCurve = 1.0;
+  private tuningHz = 440;
+
+  private onSampleStatusChange?: (status: SampleEngineStatus, progress: number) => void;
+  private onStateChange?: (state: KeyboardVisualState) => void;
+
+  constructor(callbacks?: {
+    onSampleStatusChange?: (status: SampleEngineStatus, progress: number) => void;
+    onStateChange?: (state: KeyboardVisualState) => void;
+  }) {
+    this.onSampleStatusChange = callbacks?.onSampleStatusChange;
+    this.onStateChange = callbacks?.onStateChange;
+  }
+
+  public ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+
+      const ctx = new AudioCtx({ latencyHint: 'interactive' });
+      this.ctx = ctx;
+
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -10;
+      compressor.knee.value = 12;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.16;
+
+      const masterGain = ctx.createGain();
+      masterGain.gain.value = this.volume;
+
+      const pianoBus = ctx.createGain();
+      pianoBus.gain.value = 1.0;
+
+      const dryGain = ctx.createGain();
+      dryGain.gain.value = 1.0 - this.reverbMix * 0.4;
+
+      const wetGain = ctx.createGain();
+      wetGain.gain.value = this.reverbMix * 0.72;
+
+      const convolver = ctx.createConvolver();
+      convolver.buffer = this.createConcertHallImpulse(ctx, 2.5, 2.8);
+
+      pianoBus.connect(dryGain);
+      pianoBus.connect(convolver);
+      convolver.connect(wetGain);
+      dryGain.connect(masterGain);
+      wetGain.connect(masterGain);
+      masterGain.connect(compressor);
+      compressor.connect(ctx.destination);
+
+      this.pianoBus = pianoBus;
+      this.dryGain = dryGain;
+      this.wetGain = wetGain;
+      this.convolver = convolver;
+      this.masterGain = masterGain;
+
+      if (!this.loadingStarted) {
+        void this.loadGrandSamples();
+      }
+    }
+
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+
+    return this.ctx;
+  }
+
+  public async loadGrandSamples(): Promise<void> {
+    if (this.loadingStarted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    this.loadingStarted = true;
+    this.sampleStatus = 'loading';
+    this.sampleProgress = 0;
+    this.onSampleStatusChange?.('loading', 0);
+
+    let loaded = 0;
+    let succeeded = 0;
+    const total = SAMPLE_MAP.length;
+
+    // Fetch in small parallel batches to stay responsive
+    const batchSize = 5;
+    for (let i = 0; i < total; i += batchSize) {
+      const batch = SAMPLE_MAP.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async ({ midi, file }) => {
+          try {
+            const resp = await fetch(`${SALAMANDER_BASE_URL}${file}`, { mode: 'cors' });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const arrayBuf = await resp.arrayBuffer();
+            const audioBuf = await ctx.decodeAudioData(arrayBuf);
+            this.sampleBuffers.set(midi, audioBuf);
+            succeeded++;
+          } catch {
+            // Silently fall back to acoustic synth for missing notes
+          } finally {
+            loaded++;
+            this.sampleProgress = Math.round((loaded / total) * 100);
+            this.onSampleStatusChange?.(
+              loaded === total ? (succeeded >= 8 ? 'ready' : 'fallback') : 'loading',
+              this.sampleProgress
+            );
+          }
+        })
+      );
+    }
+
+    this.sampleStatus = succeeded >= 8 ? 'ready' : 'fallback';
+    this.onSampleStatusChange?.(this.sampleStatus, this.sampleProgress);
+  }
+
+  public applySettings(settings: Partial<StudioSettings>): void {
+    if (typeof settings.volume === 'number') {
+      this.volume = settings.volume;
+      if (this.masterGain && this.ctx) {
+        this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.02);
+      }
+    }
+    if (typeof settings.reverb === 'number') {
+      this.reverbMix = settings.reverb;
+      if (this.dryGain && this.wetGain && this.ctx) {
+        this.dryGain.gain.setTargetAtTime(1.0 - this.reverbMix * 0.38, this.ctx.currentTime, 0.03);
+        this.wetGain.gain.setTargetAtTime(this.reverbMix * 0.72, this.ctx.currentTime, 0.03);
+      }
+    }
+    if (typeof settings.brightness === 'number') {
+      this.brightness = settings.brightness;
+    }
+    if (typeof settings.halfDamperEnabled === 'boolean') {
+      this.halfDamperEnabled = settings.halfDamperEnabled;
+      this.reevaluateSustainedVoices();
+    }
+    if (typeof settings.halfDamperCurve === 'number') {
+      this.halfDamperCurve = settings.halfDamperCurve;
+    }
+    if (settings.soundPreset) {
+      this.soundPreset = settings.soundPreset;
+    }
+    if (typeof settings.tuningHz === 'number') {
+      this.tuningHz = settings.tuningHz;
+    }
+  }
+
+  /**
+   * Computes current damping release constant tau (seconds) from continuous damper depth.
+   * - < 0.15: Dry release (0.06s - 0.12s depending on register)
+   * - 0.15..0.80: Continuous Half-Damper zone (smooth felt brush damping, 0.16s -> 2.9s)
+   * - >= 0.80: Open strings (free natural decay)
+   */
+  public getDamperTauSeconds(note = 60): number {
+    const registerScale = 1 + Math.max(0, (72 - note) / 48) * 0.65;
+    if (!this.halfDamperEnabled) {
+      return this.damperValue >= 0.5 ? Infinity : 0.085 * registerScale;
+    }
+    if (this.damperValue >= 0.8) {
+      return Infinity;
+    }
+    if (this.damperValue < 0.15) {
+      return 0.08 * registerScale;
+    }
+    const zonePos = (this.damperValue - 0.15) / 0.65; // 0..1 across half-damper zone
+    const shaped = Math.pow(Math.max(0, Math.min(1, zonePos)), 1 / Math.max(0.4, this.halfDamperCurve));
+    // Exponential feel from crisp 160ms up to lush 3.2s partial ring
+    return (0.16 * Math.pow(20, shaped)) * registerScale;
+  }
+
+  public noteOn(note: number, velocity: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.pianoBus) return;
+    if (velocity <= 0) {
+      this.noteOff(note);
+      return;
+    }
+
+    const now = ctx.currentTime;
+
+    // Retrigger management: gently damp older voices on the same pitch so repeated notes stay clean
+    for (const v of this.voices) {
+      if (v.note === note && !v.sostenutoCaptured) {
+        this.dampVoice(v, 0.045, 'dry');
+      }
+    }
+
+    // Voice polyphony cap (64 voices)
+    if (this.voices.length >= 64) {
+      const oldest = this.voices.find((v) => !v.physicallyHeld && !v.sostenutoCaptured) ?? this.voices[0];
+      if (oldest) this.killVoiceImmediate(oldest);
+    }
+
+    const preset = this.soundPreset;
+    const velNorm = Math.max(0.05, Math.min(1, velocity / 127));
+    // Una Corda soft pedal reduces hammer strike intensity and softens upper harmonics
+    const softFactor = 1 - this.softValue * 0.34;
+
+    let gainScale = 0.68;
+    let attackSec = 0.004;
+    let baseCutoff = 950 + velNorm * 6800 + this.brightness * 4200;
+    let filterQ = 0.6;
+
+    if (preset === 'mellow-grand') {
+      gainScale = 0.62;
+      attackSec = 0.014;
+      baseCutoff = 480 + velNorm * 2600 + this.brightness * 2200;
+      filterQ = 0.45;
+    } else if (preset === 'bright-stage') {
+      gainScale = 0.72;
+      attackSec = 0.0025;
+      baseCutoff = 1600 + velNorm * 8200 + this.brightness * 5400;
+      filterQ = 0.75;
+    } else if (preset === 'electric-piano') {
+      gainScale = 0.64;
+      attackSec = 0.003;
+      baseCutoff = 900 + velNorm * 5600 + this.brightness * 4800;
+      filterQ = 0.8;
+    }
+
+    const peakGain = Math.pow(velNorm, 1.55) * gainScale * softFactor;
+
+    // Stereo soundboard imaging: bass slightly left, treble slightly right
+    const pan = Math.max(-0.42, Math.min(0.42, ((note - 60) / 48) * 0.4));
+    const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (panner) panner.pan.value = pan;
+
+    // Dynamic brightness / Una Corda hammer felt filter
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    const softCutoff = baseCutoff * (1 - this.softValue * 0.56);
+    filter.frequency.setValueAtTime(Math.min(18500, softCutoff), now);
+    filter.Q.value = filterQ;
+
+    const extraNodes: AudioNode[] = [];
+    if (panner) extraNodes.push(panner);
+
+    // Source entry node (Bright Stage inserts an upper-mid presence shelf before the lowpass)
+    let sourceInput: AudioNode = filter;
+    if (preset === 'bright-stage') {
+      const presenceEq = ctx.createBiquadFilter();
+      presenceEq.type = 'highshelf';
+      presenceEq.frequency.value = 2400;
+      presenceEq.gain.value = 4.5 * (1 - this.softValue * 0.5);
+      presenceEq.connect(filter);
+      extraNodes.push(presenceEq);
+      sourceInput = presenceEq;
+    }
+
+    const gainNode = ctx.createGain();
+    gainNode.gain.setValueAtTime(0.0001, now);
+    gainNode.gain.linearRampToValueAtTime(peakGain, now + attackSec);
+
+    filter.connect(gainNode);
+    if (panner) {
+      gainNode.connect(panner);
+      panner.connect(this.pianoBus);
+    } else {
+      gainNode.connect(this.pianoBus);
+    }
+
+    const stopNodes: Array<{ stop: (when?: number) => void }> = [];
+
+    if (preset === 'electric-piano') {
+      // Dedicated warm tine-and-bell vintage Electric Piano synthesizer
+      const freq = midiToFreq(note, this.tuningHz);
+      const decayTime = Math.max(1.5, 5.4 - ((note - 21) / 87) * 3.4);
+
+      // Gentle vintage stage tremolo stage
+      const tremoloGain = ctx.createGain();
+      tremoloGain.gain.setValueAtTime(1.0, now);
+      const tremoloLfo = ctx.createOscillator();
+      const tremoloDepth = ctx.createGain();
+      tremoloLfo.type = 'sine';
+      tremoloLfo.frequency.value = 4.2;
+      tremoloDepth.gain.value = 0.085;
+      tremoloLfo.connect(tremoloDepth);
+      tremoloDepth.connect(tremoloGain.gain);
+      tremoloGain.connect(sourceInput);
+      tremoloLfo.start(now);
+      tremoloLfo.stop(now + decayTime + 1.5);
+      stopNodes.push(tremoloLfo);
+      extraNodes.push(tremoloGain, tremoloDepth);
+
+      // Fundamental warm body (pure sine + subtle detuned warmth)
+      const bodyPartials: Array<{
+        ratio: number;
+        amp: number;
+        type: OscillatorType;
+        detune: number;
+        decayScale: number;
+      }> = [
+        { ratio: 1, amp: 0.62, type: 'sine', detune: -1.1, decayScale: 1.0 },
+        { ratio: 1, amp: 0.24, type: 'triangle', detune: 1.3, decayScale: 0.72 },
+        { ratio: 2, amp: 0.16 * (0.4 + velNorm * 0.6), type: 'sine', detune: 0.4, decayScale: 0.5 },
+        { ratio: 3, amp: 0.07 * velNorm, type: 'sine', detune: -0.5, decayScale: 0.3 },
+      ];
+
+      for (const p of bodyPartials) {
+        const osc = ctx.createOscillator();
+        const pGain = ctx.createGain();
+        osc.type = p.type;
+        osc.frequency.value = freq * p.ratio;
+        osc.detune.value = p.detune;
+        pGain.gain.setValueAtTime(p.amp, now);
+        pGain.gain.exponentialRampToValueAtTime(0.0006, now + decayTime * p.decayScale);
+        osc.connect(pGain);
+        pGain.connect(tremoloGain);
+        osc.start(now);
+        osc.stop(now + decayTime + 0.6);
+        stopNodes.push(osc);
+      }
+
+      // Metallic bell/tine overtone (classic Rhodes shimmer, kept safely below Nyquist)
+      const tineRatio = freq < 700 ? 6.98 : freq < 1400 ? 4.02 : 2.99;
+      const tineOsc = ctx.createOscillator();
+      const tineGain = ctx.createGain();
+      tineOsc.type = 'sine';
+      tineOsc.frequency.value = Math.min(14000, freq * tineRatio);
+      const tineAmp = (0.11 + velNorm * 0.22) * softFactor;
+      const tineDecay = 0.18 + (1 - velNorm) * 0.16;
+      tineGain.gain.setValueAtTime(tineAmp, now);
+      tineGain.gain.exponentialRampToValueAtTime(0.0001, now + tineDecay);
+      tineOsc.connect(tineGain);
+      tineGain.connect(tremoloGain);
+      tineOsc.start(now);
+      tineOsc.stop(now + tineDecay + 0.05);
+      stopNodes.push(tineOsc);
+
+      // Brief velocity-sensitive hammer/tine bark click
+      if (velNorm > 0.35) {
+        const barkOsc = ctx.createOscillator();
+        const barkGain = ctx.createGain();
+        barkOsc.type = 'triangle';
+        barkOsc.frequency.value = Math.min(9500, freq * 11.4);
+        barkGain.gain.setValueAtTime(0.08 * velNorm * velNorm * softFactor, now);
+        barkGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.026);
+        barkOsc.connect(barkGain);
+        barkGain.connect(tremoloGain);
+        barkOsc.start(now);
+        barkOsc.stop(now + 0.04);
+        stopNodes.push(barkOsc);
+      }
+    } else {
+      const closest = this.findClosestSample(note);
+
+      if (closest) {
+        const src = ctx.createBufferSource();
+        src.buffer = closest.buffer;
+        const semitoneDiff = note - closest.midi;
+        const tuningRatio = this.tuningHz / 440;
+        src.playbackRate.value = Math.pow(2, semitoneDiff / 12) * tuningRatio;
+        src.connect(sourceInput);
+        src.start(now);
+        stopNodes.push(src);
+
+        // Subtle sympathetic octave bloom when damper pedal is depressed
+        if (this.damperValue > 0.25) {
+          const resOsc = ctx.createOscillator();
+          const resGain = ctx.createGain();
+          const bloomLevel =
+            preset === 'mellow-grand' ? 0.022 : preset === 'bright-stage' ? 0.014 : 0.018;
+          resOsc.type = 'sine';
+          resOsc.frequency.value = midiToFreq(note + 12, this.tuningHz);
+          resGain.gain.setValueAtTime(0.0001, now);
+          resGain.gain.linearRampToValueAtTime(bloomLevel * velNorm * this.damperValue, now + 0.09);
+          resGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.8);
+          resOsc.connect(resGain);
+          resGain.connect(gainNode);
+          resOsc.start(now);
+          resOsc.stop(now + 2.9);
+          stopNodes.push(resOsc);
+        }
+      } else {
+        // High-grade multi-harmonic acoustic concert grand physical fallback
+        const freq = midiToFreq(note, this.tuningHz);
+        const decayTime = Math.max(1.2, 6.2 - ((note - 21) / 87) * 4.5);
+
+        const partials: Array<{ ratio: number; amp: number; type: OscillatorType; detune: number }> = [
+          { ratio: 1, amp: 0.56, type: 'triangle', detune: -1.4 },
+          { ratio: 1, amp: 0.44, type: 'sine', detune: 1.6 },
+          { ratio: 2.0018, amp: 0.26 * (0.5 + velNorm * 0.5), type: 'sine', detune: 0.5 },
+          { ratio: 3.005, amp: 0.13 * velNorm, type: 'sine', detune: -0.6 },
+          { ratio: 4.012, amp: 0.06 * velNorm * (1 - this.softValue * 0.5), type: 'sine', detune: 0 },
+        ];
+
+        for (const p of partials) {
+          const osc = ctx.createOscillator();
+          const pGain = ctx.createGain();
+          osc.type = p.type;
+          osc.frequency.value = freq * p.ratio;
+          osc.detune.value = p.detune;
+          pGain.gain.setValueAtTime(p.amp, now);
+          pGain.gain.exponentialRampToValueAtTime(0.0008, now + decayTime / Math.sqrt(p.ratio));
+          osc.connect(pGain);
+          pGain.connect(sourceInput);
+          osc.start(now);
+          osc.stop(now + decayTime + 0.5);
+          stopNodes.push(osc);
+        }
+
+        // Brief hammer felt attack transient
+        const hammerOsc = ctx.createOscillator();
+        const hammerGain = ctx.createGain();
+        hammerOsc.type = 'sawtooth';
+        hammerOsc.frequency.value = Math.min(4500, freq * 5.2);
+        hammerGain.gain.setValueAtTime(0.08 * velNorm * softFactor, now);
+        hammerGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
+        hammerOsc.connect(hammerGain);
+        hammerGain.connect(sourceInput);
+        hammerOsc.start(now);
+        hammerOsc.stop(now + 0.04);
+        stopNodes.push(hammerOsc);
+      }
+    }
+
+    const voice: ActiveVoice = {
+      id: this.nextVoiceId++,
+      note,
+      physicallyHeld: true,
+      sostenutoCaptured: false,
+      damperHeld: false,
+      dampingPhase: 'none',
+      gainNode,
+      filterNode: filter,
+      extraNodes,
+      stopNodes,
+      cleanupTimer: null,
+      startedAt: now,
+    };
+
+    // Safety auto-cleanup for extremely long silent tails (18s)
+    voice.cleanupTimer = window.setTimeout(() => {
+      if (!voice.physicallyHeld && !voice.sostenutoCaptured) {
+        this.killVoiceImmediate(voice);
+      }
+    }, 18000);
+
+    this.voices.push(voice);
+    this.emitVisualState();
+  }
+
+  public noteOff(note: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    for (const voice of [...this.voices]) {
+      if (voice.note !== note || !voice.physicallyHeld) continue;
+      voice.physicallyHeld = false;
+
+      if (voice.sostenutoCaptured) {
+        // Sostenuto holds string freely regardless of damper position
+        continue;
+      }
+
+      const tau = this.getDamperTauSeconds(note);
+      if (tau === Infinity) {
+        voice.damperHeld = true;
+        voice.dampingPhase = 'none';
+      } else if (this.halfDamperEnabled && this.damperValue >= 0.15) {
+        voice.damperHeld = true;
+        this.dampVoice(voice, tau, 'half');
+      } else {
+        voice.damperHeld = false;
+        this.dampVoice(voice, tau, 'dry');
+      }
+    }
+
+    this.emitVisualState();
+  }
+
+  /**
+   * Continuous Half-Damper pedal input (0..127).
+   * Smoothly re-damps or re-catches ringing sustained strings in real time!
+   */
+  public setDamper(ccValue: number): void {
+    const prev = this.damperValue;
+    this.damperValue = Math.max(0, Math.min(1, ccValue / 127));
+
+    // Subtle mechanical damper lift resonance when pressing quickly
+    if (this.damperValue - prev > 0.22 && this.voices.length > 0) {
+      this.triggerDamperResonance(this.damperValue - prev);
+    }
+
+    this.reevaluateSustainedVoices();
+  }
+
+  /**
+   * True Sostenuto (CC 66): captures ONLY keys physically held down at the
+   * moment the pedal transitions from off (<64) to on (>=64).
+   */
+  public setSostenuto(ccValue: number): void {
+    const wasOn = this.sostenutoValue >= 0.5;
+    this.sostenutoValue = Math.max(0, Math.min(1, ccValue / 127));
+    const isOn = this.sostenutoValue >= 0.5;
+
+    if (!wasOn && isOn) {
+      for (const v of this.voices) {
+        if (v.physicallyHeld) {
+          v.sostenutoCaptured = true;
+        }
+      }
+    } else if (wasOn && !isOn) {
+      for (const v of [...this.voices]) {
+        if (v.sostenutoCaptured) {
+          v.sostenutoCaptured = false;
+          if (!v.physicallyHeld) {
+            const tau = this.getDamperTauSeconds(v.note);
+            if (tau === Infinity) {
+              v.damperHeld = true;
+            } else if (this.halfDamperEnabled && this.damperValue >= 0.15) {
+              v.damperHeld = true;
+              this.dampVoice(v, tau, 'half');
+            } else {
+              v.damperHeld = false;
+              this.dampVoice(v, tau, 'dry');
+            }
+          }
+        }
+      }
+    }
+
+    this.emitVisualState();
+  }
+
+  /**
+   * Una Corda Soft pedal (CC 67, 0..127).
+   */
+  public setSoft(ccValue: number): void {
+    this.softValue = Math.max(0, Math.min(1, ccValue / 127));
+    // Also subtly warm currently ringing voices respecting the active preset ceiling
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      const baseHz =
+        this.soundPreset === 'mellow-grand'
+          ? 2800 + this.brightness * 2200
+          : this.soundPreset === 'bright-stage'
+            ? 9200 + this.brightness * 5400
+            : 7500 + this.brightness * 4500;
+      for (const v of this.voices) {
+        const targetHz = Math.max(850, baseHz * (1 - this.softValue * 0.52));
+        v.filterNode.frequency.setTargetAtTime(targetHz, now, 0.04);
+      }
+    }
+  }
+
+  public allNotesOff(): void {
+    this.damperValue = 0;
+    this.sostenutoValue = 0;
+    this.softValue = 0;
+    for (const v of [...this.voices]) {
+      this.dampVoice(v, 0.035, 'dry');
+    }
+    this.emitVisualState();
+  }
+
+  public getVisualState(): KeyboardVisualState {
+    const activeNotes = new Set<number>();
+    const sostenutoNotes = new Set<number>();
+    const sustainNotes = new Set<number>();
+
+    for (const v of this.voices) {
+      if (v.physicallyHeld) {
+        activeNotes.add(v.note);
+      } else if (v.sostenutoCaptured) {
+        sostenutoNotes.add(v.note);
+      } else if (v.damperHeld) {
+        sustainNotes.add(v.note);
+      }
+    }
+
+    return {
+      activeNotes,
+      sostenutoNotes,
+      sustainNotes,
+      voiceCount: this.voices.length,
+    };
+  }
+
+  private reevaluateSustainedVoices(): void {
+    const ctx = this.ctx;
+    if (!ctx) {
+      this.emitVisualState();
+      return;
+    }
+    const now = ctx.currentTime;
+
+    for (const v of [...this.voices]) {
+      if (v.physicallyHeld || v.sostenutoCaptured) continue;
+      if (!v.damperHeld && v.dampingPhase === 'dry') continue;
+
+      const tau = this.getDamperTauSeconds(v.note);
+
+      if (tau === Infinity) {
+        // Re-catch vibrating string at current amplitude!
+        if (v.dampingPhase !== 'none') {
+          const currentGain = Math.max(0.001, v.gainNode.gain.value);
+          v.gainNode.gain.cancelScheduledValues(now);
+          v.gainNode.gain.setValueAtTime(currentGain, now);
+          if (v.cleanupTimer !== null) {
+            window.clearTimeout(v.cleanupTimer);
+            v.cleanupTimer = window.setTimeout(() => this.killVoiceImmediate(v), 12000);
+          }
+          v.dampingPhase = 'none';
+          v.damperHeld = true;
+        }
+      } else if (this.halfDamperEnabled && this.damperValue >= 0.15) {
+        v.damperHeld = true;
+        this.dampVoice(v, tau, 'half');
+      } else {
+        v.damperHeld = false;
+        this.dampVoice(v, tau, 'dry');
+      }
+    }
+
+    this.emitVisualState();
+  }
+
+  private dampVoice(voice: ActiveVoice, tauSeconds: number, phase: 'half' | 'dry'): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    voice.dampingPhase = phase;
+    const currentGain = Math.max(0.0001, voice.gainNode.gain.value);
+    voice.gainNode.gain.cancelScheduledValues(now);
+    voice.gainNode.gain.setValueAtTime(currentGain, now);
+    voice.gainNode.gain.setTargetAtTime(0.00005, now, Math.max(0.015, tauSeconds / 3.2));
+
+    // Slightly darken high harmonics as felt touches the string during half-damper
+    if (phase === 'half') {
+      voice.filterNode.frequency.setTargetAtTime(2400, now, 0.08);
+    }
+
+    if (voice.cleanupTimer !== null) {
+      window.clearTimeout(voice.cleanupTimer);
+    }
+    const stopDelayMs = Math.min(9000, Math.max(180, tauSeconds * 2400));
+    voice.cleanupTimer = window.setTimeout(() => {
+      this.killVoiceImmediate(voice);
+    }, stopDelayMs);
+  }
+
+  private killVoiceImmediate(voice: ActiveVoice): void {
+    if (voice.cleanupTimer !== null) {
+      window.clearTimeout(voice.cleanupTimer);
+      voice.cleanupTimer = null;
+    }
+    const idx = this.voices.indexOf(voice);
+    if (idx !== -1) {
+      this.voices.splice(idx, 1);
+    }
+    for (const node of voice.stopNodes) {
+      try {
+        node.stop();
+      } catch {
+        // Already stopped
+      }
+    }
+    try {
+      voice.gainNode.disconnect();
+      voice.filterNode.disconnect();
+      for (const node of voice.extraNodes) {
+        node.disconnect();
+      }
+    } catch {
+      // Ignore disconnect errors
+    }
+    this.emitVisualState();
+  }
+
+  private findClosestSample(note: number): { midi: number; buffer: AudioBuffer } | null {
+    if (this.sampleBuffers.size === 0) return null;
+    let bestMidi = -1;
+    let bestDist = Infinity;
+
+    for (const midi of this.sampleBuffers.keys()) {
+      const dist = Math.abs(midi - note);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestMidi = midi;
+      }
+    }
+
+    if (bestMidi === -1) return null;
+    const buffer = this.sampleBuffers.get(bestMidi);
+    return buffer ? { midi: bestMidi, buffer } : null;
+  }
+
+  private triggerDamperResonance(delta: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.pianoBus) return;
+    const now = ctx.currentTime;
+
+    const length = Math.floor(ctx.sampleRate * 0.22);
+    const buf = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (length * 0.35));
+    }
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 185;
+    bp.Q.value = 3.2;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.032 * Math.min(1, delta), now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+
+    noise.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.pianoBus);
+    noise.start(now);
+  }
+
+  private createConcertHallImpulse(ctx: AudioContext, durationSec: number, decay: number): AudioBuffer {
+    const length = Math.floor(ctx.sampleRate * durationSec);
+    const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
+
+    for (let ch = 0; ch < 2; ch++) {
+      const channelData = impulse.getChannelData(ch);
+      for (let i = 0; i < length; i++) {
+        const t = i / length;
+        const env = Math.pow(1 - t, decay);
+        // Smooth early reflection warmth
+        const white = Math.random() * 2 - 1;
+        channelData[i] = white * env * (ch === 0 ? 0.95 : 1.0);
+      }
+    }
+    return impulse;
+  }
+
+  private emitVisualState(): void {
+    this.onStateChange?.(this.getVisualState());
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "FP-10 Live Studio",
+  "description": "Client-side Roland FP-10 Bluetooth MIDI & DOREMiDi MPC-10 USB-C live piano studio with dual configurable pedals, continuous half-damper physics, Yamaha C5 Concert Grand engine, and MIDI recorder.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

@@ -1,0 +1,310 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { StudioMidiManager } from '../services/midiManager';
+import type {
+  MidiLogEntry,
+  MidiPortInfo,
+  MidiSource,
+  PreferredMidiPorts,
+} from '../types/midi';
+
+const STORAGE_PORTS_KEY = 'concert_midi_studio_ports_v1';
+
+const DEFAULT_PREFERRED_PORTS: PreferredMidiPorts = {
+  keyboardInputName: '',
+  pedalInputName: '',
+  outputName: '',
+};
+
+interface UseWebMidiOptions {
+  onIncomingMidi: (source: MidiSource, data: Uint8Array) => void;
+  hwSostenutoEmulation: boolean;
+  savedMidiOutProgram: number;
+  onNotify?: (message: string) => void;
+}
+
+export function useWebMidi({
+  onIncomingMidi,
+  hwSostenutoEmulation,
+  savedMidiOutProgram,
+  onNotify,
+}: UseWebMidiOptions) {
+  const managerRef = useRef<StudioMidiManager | null>(null);
+  const incomingRef = useRef(onIncomingMidi);
+  const hwSostEmulRef = useRef(hwSostenutoEmulation);
+  const savedProgramRef = useRef(savedMidiOutProgram);
+  const notifyRef = useRef(onNotify);
+
+  useEffect(() => {
+    incomingRef.current = onIncomingMidi;
+  }, [onIncomingMidi]);
+
+  useEffect(() => {
+    hwSostEmulRef.current = hwSostenutoEmulation;
+  }, [hwSostenutoEmulation]);
+
+  useEffect(() => {
+    savedProgramRef.current = savedMidiOutProgram;
+  }, [savedMidiOutProgram]);
+
+  useEffect(() => {
+    notifyRef.current = onNotify;
+  }, [onNotify]);
+
+  const [preferredPorts, setPreferredPorts] = useState<PreferredMidiPorts>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_PORTS_KEY);
+      if (raw) {
+        return { ...DEFAULT_PREFERRED_PORTS, ...(JSON.parse(raw) as Partial<PreferredMidiPorts>) };
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return DEFAULT_PREFERRED_PORTS;
+  });
+
+  const preferredPortsRef = useRef(preferredPorts);
+  useEffect(() => {
+    preferredPortsRef.current = preferredPorts;
+    managerRef.current?.setPreferredPorts(preferredPorts);
+    try {
+      localStorage.setItem(STORAGE_PORTS_KEY, JSON.stringify(preferredPorts));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [preferredPorts]);
+
+  const [bleConnected, setBleConnected] = useState(false);
+  const [bleDeviceName, setBleDeviceName] = useState<string | null>(null);
+  const [usbConnected, setUsbConnected] = useState(false);
+  const [midiInputs, setMidiInputs] = useState<MidiPortInfo[]>([]);
+  const [midiOutputs, setMidiOutputs] = useState<MidiPortInfo[]>([]);
+  const [selectedPorts, setSelectedPorts] = useState({
+    keyboardInputId: '',
+    pedalInputId: '',
+    outputId: '',
+  });
+  const [ledState, setLedState] = useState({ keys: false, pedal: false, out: false });
+  const [logs, setLogs] = useState<MidiLogEntry[]>([]);
+
+  const midiInputsRef = useRef<MidiPortInfo[]>([]);
+  const midiOutputsRef = useRef<MidiPortInfo[]>([]);
+  const logIdRef = useRef(1);
+  const ledTimersRef = useRef<{ keys: number | null; pedal: number | null; out: number | null }>({
+    keys: null,
+    pedal: null,
+    out: null,
+  });
+
+  // Virtual Sostenuto note-hold tracker for keyboards that do not natively support CC 66
+  const hwHeldNotesRef = useRef<Set<number>>(new Set());
+  const hwSostCapturedRef = useRef<Set<number>>(new Set());
+  const hwSostPendingOffRef = useRef<Set<number>>(new Set());
+  const hwSostActiveRef = useRef(false);
+
+  const appendLog = useCallback((source: MidiSource | 'out' | 'sys', message: string) => {
+    const time = new Date().toTimeString().slice(0, 8);
+    const entry: MidiLogEntry = {
+      id: logIdRef.current++,
+      time,
+      source,
+      message,
+    };
+    setLogs((prev) => {
+      const next = [...prev, entry];
+      return next.length > 140 ? next.slice(next.length - 140) : next;
+    });
+  }, []);
+
+  const pulseLed = useCallback((which: MidiSource | 'out') => {
+    setLedState((prev) => (prev[which] ? prev : { ...prev, [which]: true }));
+    if (ledTimersRef.current[which] !== null) {
+      window.clearTimeout(ledTimersRef.current[which]!);
+    }
+    ledTimersRef.current[which] = window.setTimeout(() => {
+      setLedState((prev) => ({ ...prev, [which]: false }));
+    }, 110);
+  }, []);
+
+  useEffect(() => {
+    const mgr = new StudioMidiManager(
+      {
+        onMidiMessage: (source, data) => {
+          if (data.length === 0 || data[0] === 0xfe || data[0] === 0xf8) return;
+          pulseLed(source);
+          incomingRef.current(source, data);
+        },
+        onPortsChanged: (inputs, outputs, autoSelected) => {
+          midiInputsRef.current = inputs;
+          midiOutputsRef.current = outputs;
+          setMidiInputs(inputs);
+          setMidiOutputs(outputs);
+          setSelectedPorts(autoSelected);
+          setUsbConnected(inputs.length > 0 || outputs.length > 0);
+        },
+        onBleStateChanged: (connected, name) => {
+          setBleConnected(connected);
+          setBleDeviceName(name);
+        },
+        onLog: (source, message) => appendLog(source, message),
+      },
+      preferredPortsRef.current
+    );
+
+    managerRef.current = mgr;
+    appendLog('sys', 'Web MIDI & BLE MIDI ready. Configure devices in Settings.');
+
+    return () => {
+      mgr.dispose();
+    };
+  }, [appendLog, pulseLed]);
+
+  const sendRawOut = useCallback(
+    (msg: number[], logLabel?: string) => {
+      const mgr = managerRef.current;
+      if (!mgr || !mgr.hasHardwareOutput()) return;
+      mgr.sendMidiOut(msg);
+      pulseLed('out');
+      if (logLabel) appendLog('out', logLabel);
+    },
+    [appendLog, pulseLed]
+  );
+
+  const sendThruNote = useCallback(
+    (note: number, velocity: number) => {
+      if (velocity > 0) {
+        hwHeldNotesRef.current.add(note);
+        hwSostPendingOffRef.current.delete(note);
+        sendRawOut([0x90, note, velocity]);
+      } else {
+        hwHeldNotesRef.current.delete(note);
+        if (
+          hwSostEmulRef.current &&
+          hwSostActiveRef.current &&
+          hwSostCapturedRef.current.has(note)
+        ) {
+          hwSostPendingOffRef.current.add(note);
+        } else {
+          sendRawOut([0x80, note, 0]);
+        }
+      }
+    },
+    [sendRawOut]
+  );
+
+  const sendThruSostenuto = useCallback(
+    (isOn: boolean) => {
+      if (hwSostEmulRef.current) {
+        const wasOn = hwSostActiveRef.current;
+        hwSostActiveRef.current = isOn;
+        if (!wasOn && isOn) {
+          hwSostCapturedRef.current = new Set(hwHeldNotesRef.current);
+        } else if (wasOn && !isOn) {
+          for (const pendingNote of hwSostPendingOffRef.current) {
+            if (!hwHeldNotesRef.current.has(pendingNote)) {
+              sendRawOut([0x80, pendingNote, 0]);
+            }
+          }
+          hwSostPendingOffRef.current.clear();
+          hwSostCapturedRef.current.clear();
+        }
+      } else {
+        sendRawOut([0xb0, 66, isOn ? 127 : 0]);
+      }
+    },
+    [sendRawOut]
+  );
+
+  const sendHardwarePanic = useCallback(() => {
+    hwHeldNotesRef.current.clear();
+    hwSostCapturedRef.current.clear();
+    hwSostPendingOffRef.current.clear();
+    hwSostActiveRef.current = false;
+    sendRawOut([0xb0, 64, 0]);
+    sendRawOut([0xb0, 66, 0]);
+    sendRawOut([0xb0, 67, 0]);
+    sendRawOut([0xb0, 123, 0], 'Panic: All Notes Off + Pedals Reset');
+  }, [sendRawOut]);
+
+  const connectBluetooth = useCallback(async () => {
+    const ok = await managerRef.current?.connectBluetoothMidi();
+    if (ok) {
+      if (savedProgramRef.current > 0) {
+        managerRef.current?.sendMidiOut([0xc0, savedProgramRef.current]);
+      }
+      notifyRef.current?.('Bluetooth MIDI connected');
+    }
+  }, []);
+
+  const disconnectBluetooth = useCallback(() => {
+    managerRef.current?.disconnectBluetooth();
+    notifyRef.current?.('Bluetooth MIDI disconnected');
+  }, []);
+
+  const connectUsbMidi = useCallback(async () => {
+    const ok = await managerRef.current?.connectUsbMidi();
+    if (ok) {
+      if (savedProgramRef.current > 0 && managerRef.current?.hasHardwareOutput()) {
+        managerRef.current?.sendMidiOut([0xc0, savedProgramRef.current]);
+      }
+      notifyRef.current?.('USB MIDI ports refreshed');
+    }
+  }, []);
+
+  const updatePortRouting = useCallback(
+    (partial: Partial<{ keyboardInputId: string; pedalInputId: string; outputId: string }>) => {
+      setSelectedPorts((prev) => {
+        const next = { ...prev, ...partial };
+        managerRef.current?.setPortRouting(next);
+        return next;
+      });
+
+      // Persist chosen port names so returning sessions restore exact hardware choices
+      setPreferredPorts((prev) => {
+        const next = { ...prev };
+        if (partial.keyboardInputId !== undefined) {
+          next.keyboardInputName =
+            midiInputsRef.current.find((p) => p.id === partial.keyboardInputId)?.name ?? '';
+        }
+        if (partial.pedalInputId !== undefined) {
+          next.pedalInputName =
+            midiInputsRef.current.find((p) => p.id === partial.pedalInputId)?.name ?? '';
+        }
+        if (partial.outputId !== undefined) {
+          next.outputName =
+            midiOutputsRef.current.find((p) => p.id === partial.outputId)?.name ?? '';
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const resetPreferredPorts = useCallback(() => {
+    setPreferredPorts(DEFAULT_PREFERRED_PORTS);
+  }, []);
+
+  const clearLogs = useCallback(() => setLogs([]), []);
+
+  return {
+    bleConnected,
+    bleDeviceName,
+    usbConnected,
+    midiInputs,
+    midiOutputs,
+    selectedPorts,
+    preferredPorts,
+    ledState,
+    logs,
+    appendLog,
+    clearLogs,
+    connectBluetooth,
+    disconnectBluetooth,
+    connectUsbMidi,
+    updatePortRouting,
+    resetPreferredPorts,
+    sendRawOut,
+    sendThruNote,
+    sendThruSostenuto,
+    sendHardwarePanic,
+  };
+}
