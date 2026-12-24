@@ -7,7 +7,7 @@ interface CompactPedalMetersProps {
   halfDamperEnabled: boolean;
   currentDamperTau: number;
   onVirtualPedalChange: (id: PedalId, value: number) => void;
-  onOpenSettings: () => void;
+  onOpenPedalSettings: () => void;
 }
 
 function getPedalAccent(fn: PedalFunction) {
@@ -16,25 +16,29 @@ function getPedalAccent(fn: PedalFunction) {
       return {
         label: 'Sustain',
         fill: 'bg-gradient-to-r from-sky-600 to-sky-400',
-        activePad: 'border-sky-400 bg-sky-500/20 text-sky-100',
+        activePad:
+          'border-sky-500 bg-sky-50 text-sky-900 dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-100',
       };
     case 'sostenuto':
       return {
         label: 'Sostenuto',
         fill: 'bg-gradient-to-r from-amber-600 to-amber-400',
-        activePad: 'border-amber-400 bg-amber-500/20 text-amber-100',
+        activePad:
+          'border-amber-500 bg-amber-50 text-amber-900 dark:border-amber-400 dark:bg-amber-500/20 dark:text-amber-100',
       };
     case 'soft':
       return {
         label: 'Una Corda',
         fill: 'bg-gradient-to-r from-pink-600 to-pink-400',
-        activePad: 'border-pink-400 bg-pink-500/20 text-pink-100',
+        activePad:
+          'border-pink-500 bg-pink-50 text-pink-900 dark:border-pink-400 dark:bg-pink-500/20 dark:text-pink-100',
       };
     default:
       return {
         label: 'Off',
-        fill: 'bg-slate-600',
-        activePad: 'border-slate-600 bg-slate-800 text-slate-400',
+        fill: 'bg-slate-400 dark:bg-slate-600',
+        activePad:
+          'border-slate-300 bg-slate-100 text-slate-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-400',
       };
   }
 }
@@ -56,7 +60,7 @@ export function CompactPedalMeters({
   halfDamperEnabled,
   currentDamperTau,
   onVirtualPedalChange,
-  onOpenSettings,
+  onOpenPedalSettings,
 }: CompactPedalMetersProps) {
   const draggingRef = useRef<PedalId | null>(null);
 
@@ -76,20 +80,20 @@ export function CompactPedalMeters({
   return (
     <section
       aria-label="Live pedal depth meters"
-      className="flex flex-col justify-between rounded-xl border border-[#232b3d] bg-[#11151e] p-4 sm:p-5"
+      className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
     >
       <div className="mb-3.5 flex flex-wrap items-baseline justify-between gap-2">
         <div className="flex items-baseline gap-2.5">
-          <h2 className="text-sm font-semibold text-slate-200">Pedal Meters</h2>
-          <span className="font-mono text-xs tabular-nums text-slate-400">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Pedal Meters</h2>
+          <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
             τ {currentDamperTau === Infinity ? '∞' : `${currentDamperTau.toFixed(2)}s`}
           </span>
         </div>
 
         <button
           type="button"
-          onClick={onOpenSettings}
-          className="text-xs font-medium text-sky-400 transition-colors hover:text-sky-300"
+          onClick={onOpenPedalSettings}
+          className="min-h-[36px] text-xs font-semibold text-sky-700 transition-colors hover:text-sky-800 dark:text-sky-400 dark:hover:text-sky-300"
         >
           Configure Pedals →
         </button>
@@ -108,24 +112,24 @@ export function CompactPedalMeters({
           return (
             <div
               key={pedal.id}
-              className={`flex flex-col gap-2.5 rounded-lg border border-[#232b3d] bg-[#0d1017] p-3 ${
+              className={`flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-[#232b3d] dark:bg-[#0d1017] ${
                 pedal.fn === 'off' ? 'opacity-60' : ''
               }`}
             >
               <div className="flex items-baseline justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-200">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                   {pedal.label} · {accent.label}
                 </span>
-                <span className="font-mono text-xs tabular-nums text-slate-300">
+                <span className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
                   {getZoneReadout(pedal.fn, val, halfDamperEnabled)}
                 </span>
               </div>
 
-              <div className="relative h-3.5 overflow-hidden rounded-full border border-[#232b3d] bg-[#07090e]">
+              <div className="relative h-3.5 overflow-hidden rounded-full border border-slate-200 bg-slate-200/70 dark:border-[#232b3d] dark:bg-[#07090e]">
                 {pedal.fn === 'sustain' && halfDamperEnabled && (
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute top-0 bottom-0 left-[15%] z-10 w-[65%] border-x border-dashed border-white/25"
+                    className="pointer-events-none absolute top-0 bottom-0 left-[15%] z-10 w-[65%] border-x border-dashed border-slate-500/40 dark:border-white/25"
                   />
                 )}
                 <div
@@ -171,10 +175,10 @@ export function CompactPedalMeters({
                     onVirtualPedalChange(pedal.id, 0);
                   }
                 }}
-                className={`min-h-[40px] w-full touch-none select-none rounded-md border border-dashed px-2.5 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`min-h-[44px] w-full touch-none select-none rounded-lg border border-dashed px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                   isActive
                     ? `border-solid ${accent.activePad}`
-                    : 'border-[#2d3850] bg-[#11151e] text-slate-300 hover:border-slate-500'
+                    : 'border-slate-300 bg-white text-slate-700 hover:border-slate-400 dark:border-[#2d3850] dark:bg-[#11151e] dark:text-slate-300 dark:hover:border-slate-500'
                 }`}
               >
                 {pedal.continuous && pedal.fn === 'sustain' && halfDamperEnabled
@@ -186,19 +190,19 @@ export function CompactPedalMeters({
         })}
       </div>
 
-      <p className="mt-3 text-[11px] text-slate-500">
-        Shortcuts: <span className="font-mono text-slate-400">Space</span> Pedal 1
+      <p className="mt-3 hidden text-[11px] text-slate-500 sm:block">
+        Shortcuts: <span className="font-mono text-slate-700 dark:text-slate-400">Space</span> Pedal 1
         {pedals.length >= 2 && (
           <>
-            {' '}· <span className="font-mono text-slate-400">Shift</span> Pedal 2
+            {' '}· <span className="font-mono text-slate-700 dark:text-slate-400">Shift</span> Pedal 2
           </>
         )}
         {pedals.length >= 3 && (
           <>
-            {' '}· <span className="font-mono text-slate-400">Alt</span> Pedal 3
+            {' '}· <span className="font-mono text-slate-700 dark:text-slate-400">Alt</span> Pedal 3
           </>
         )}
-        {' '}· <span className="font-mono text-slate-400">Z–M / Q–P</span> Keys
+        {' '}· <span className="font-mono text-slate-700 dark:text-slate-400">Z–M / Q–P</span> Keys
       </p>
     </section>
   );

@@ -32,6 +32,7 @@ export function useRecorder({
   });
 
   const [selectedTakeId, setSelectedTakeId] = useState<string | null>(null);
+  const [activePlaybackTake, setActivePlaybackTake] = useState<RecordingTake | null>(null);
   const [recState, setRecState] = useState<'idle' | 'armed' | 'recording'>('idle');
   const [isPlaying, setIsPlaying] = useState(false);
   const [transportMs, setTransportMs] = useState(0);
@@ -103,6 +104,7 @@ export function useRecorder({
       playbackRafRef.current = null;
     }
     setIsPlaying(false);
+    setActivePlaybackTake(null);
     activeTakeRef.current = null;
     onStopAllSound();
   }, [onStopAllSound]);
@@ -162,16 +164,36 @@ export function useRecorder({
       }
       stopPlayback();
 
+      const clampedOffset = Math.max(0, Math.min(take.durationMs, startOffsetMs));
       activeTakeRef.current = take;
-      setSelectedTakeId(take.id);
+      setActivePlaybackTake(take);
+      if (takes.some((t) => t.id === take.id)) {
+        setSelectedTakeId(take.id);
+      }
       setPlaybackDurationMs(take.durationMs);
-      playbackStartPerfRef.current = performance.now() - startOffsetMs;
+      setTransportMs(clampedOffset);
+      playbackStartPerfRef.current = performance.now() - clampedOffset;
       setIsPlaying(true);
+
+      // Restore latest pedal state prior to seek offset so mid-take scrubbing feels musical
+      if (clampedOffset > 0) {
+        let lastDamper = 0;
+        let lastSoft = 0;
+        for (const ev of take.events) {
+          if (ev.t >= clampedOffset) break;
+          if ((ev.status & 0xf0) === 0xb0) {
+            if (ev.data1 === 64) lastDamper = ev.data2;
+            else if (ev.data1 === 67) lastSoft = ev.data2;
+          }
+        }
+        if (lastDamper > 0) onPlaybackPedal('sustain', lastDamper);
+        if (lastSoft > 0) onPlaybackPedal('soft', lastSoft);
+      }
 
       const timers: number[] = [];
       for (const ev of take.events) {
-        if (ev.t < startOffsetMs) continue;
-        const delay = Math.max(0, ev.t - startOffsetMs);
+        if (ev.t < clampedOffset) continue;
+        const delay = Math.max(0, ev.t - clampedOffset);
         timers.push(
           window.setTimeout(() => {
             const cmd = ev.status & 0xf0;
@@ -188,7 +210,7 @@ export function useRecorder({
         );
       }
 
-      const endDelay = Math.max(0, take.durationMs - startOffsetMs + 220);
+      const endDelay = Math.max(0, take.durationMs - clampedOffset + 220);
       timers.push(
         window.setTimeout(() => {
           stopPlayback();
@@ -206,7 +228,22 @@ export function useRecorder({
       };
       playbackRafRef.current = requestAnimationFrame(tick);
     },
-    [onPlaybackNote, onPlaybackPedal, stopPlayback, stopRecording]
+    [onPlaybackNote, onPlaybackPedal, stopPlayback, stopRecording, takes]
+  );
+
+  const seekTo = useCallback(
+    (targetMs: number, fallbackTake?: RecordingTake | null) => {
+      const targetTake = activeTakeRef.current ?? fallbackTake ?? null;
+      if (!targetTake) return;
+      const clamped = Math.max(0, Math.min(targetTake.durationMs, targetMs));
+      if (activeTakeRef.current) {
+        playTake(activeTakeRef.current, clamped);
+      } else {
+        setPlaybackDurationMs(targetTake.durationMs);
+        setTransportMs(clamped);
+      }
+    },
+    [playTake]
   );
 
   const playDemoEtude = useCallback(() => {
@@ -221,7 +258,10 @@ export function useRecorder({
         stopPlayback();
       }
       setTakes((prev) => prev.filter((t) => t.id !== id));
-      if (selectedTakeId === id) setSelectedTakeId(null);
+      if (selectedTakeId === id) {
+        setSelectedTakeId(null);
+        setTransportMs(0);
+      }
       onNotify?.('Take deleted');
     },
     [onNotify, selectedTakeId, stopPlayback]
@@ -252,6 +292,7 @@ export function useRecorder({
   return {
     takes,
     selectedTakeId,
+    activePlaybackTake,
     setSelectedTakeId,
     recState,
     isPlaying,
@@ -262,6 +303,7 @@ export function useRecorder({
     startRecording,
     stopRecording,
     playTake,
+    seekTo,
     stopPlayback,
     playDemoEtude,
     deleteTake,
