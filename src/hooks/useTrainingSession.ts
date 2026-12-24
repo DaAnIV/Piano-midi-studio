@@ -1,0 +1,1165 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  HandFilter,
+  NoteGradeStatus,
+  PianoGuideState,
+  PracticeRunRecord,
+  PracticeSettings,
+  ScoreNote,
+  TrainingError,
+  TrainingPiece,
+} from '../types/training';
+import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
+
+const STORAGE_PIECES_KEY = 'concert_midi_studio_training_pieces_v1';
+const STORAGE_HISTORY_KEY = 'concert_midi_studio_training_history_v1';
+
+const CHORD_GROUP_TOLERANCE_BEATS = 0.08;
+const TEMPO_HIT_WINDOW_MS = 150;
+const TEMPO_TIMING_WINDOW_MS = 340;
+
+interface UseTrainingSessionOptions {
+  onPlayAccompanimentNote: (midi: number, velocity: number, durationMs: number) => void;
+  onStopScheduledNotes: () => void;
+  onNotify: (msg: string) => void;
+}
+
+interface ChordStep {
+  startBeat: number;
+  measure: number;
+  beat: number;
+  notes: ScoreNote[];
+}
+
+function loadUserPieces(): TrainingPiece[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_PIECES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as TrainingPiece[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadPracticeHistory(): PracticeRunRecord[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as PracticeRunRecord[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function matchesHand(note: ScoreNote, filter: HandFilter): boolean {
+  if (filter === 'both') return true;
+  return note.hand === filter;
+}
+
+function buildSteps(notes: ScoreNote[]): ChordStep[] {
+  const sorted = [...notes].sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
+  const steps: ChordStep[] = [];
+  for (const n of sorted) {
+    const last = steps[steps.length - 1];
+    if (last && Math.abs(n.startBeat - last.startBeat) <= CHORD_GROUP_TOLERANCE_BEATS) {
+      last.notes.push(n);
+    } else {
+      steps.push({
+        startBeat: n.startBeat,
+        measure: n.measure,
+        beat: n.beat,
+        notes: [n],
+      });
+    }
+  }
+  return steps;
+}
+
+export function useTrainingSession({
+  onPlayAccompanimentNote,
+  onStopScheduledNotes,
+  onNotify,
+}: UseTrainingSessionOptions) {
+  const [userPieces, setUserPieces] = useState<TrainingPiece[]>(loadUserPieces);
+  const [history, setHistory] = useState<PracticeRunRecord[]>(loadPracticeHistory);
+
+  const pieces = useMemo<TrainingPiece[]>(
+    () => [...userPieces, ...STARTER_TRAINING_PIECES],
+    [userPieces]
+  );
+
+  const [selectedPieceId, setSelectedPieceId] = useState<string>(
+    () => userPieces[0]?.id ?? STARTER_TRAINING_PIECES[0].id
+  );
+
+  const activePiece = useMemo<TrainingPiece>(
+    () => pieces.find((p) => p.id === selectedPieceId) ?? pieces[0],
+    [pieces, selectedPieceId]
+  );
+
+  const [practiceSettings, setPracticeSettings] = useState<PracticeSettings>(() => ({
+    mode: 'wait',
+    handFilter: 'both',
+    tempoScale: 1.0,
+    sectionEnabled: false,
+    loopEnabled: false,
+    loopStartMeasure: 1,
+    loopEndMeasure: activePiece?.totalMeasures ?? 8,
+    playInactiveHand: true,
+    showKeyGuides: true,
+  }));
+
+  const [isPracticing, setIsPracticing] = useState(false);
+  const [isPlayingPiece, setIsPlayingPiece] = useState(false);
+  const [countInBeat, setCountInBeat] = useState<number>(0);
+  const [playheadBeat, setPlayheadBeat] = useState<number>(0);
+  const [activeStepIndex, setActiveStepIndex] = useState<number>(0);
+  const [noteStatuses, setNoteStatuses] = useState<Record<string, NoteGradeStatus>>({});
+  const [liveErrors, setLiveErrors] = useState<TrainingError[]>([]);
+  const [lastRunReport, setLastRunReport] = useState<PracticeRunRecord | null>(null);
+  const [flashHitNotes, setFlashHitNotes] = useState<Set<number>>(() => new Set());
+  const [flashErrorNotes, setFlashErrorNotes] = useState<Set<number>>(() => new Set());
+
+  // Refs for real-time MIDI grading & rAF loop without stale closures
+  const isPracticingRef = useRef(isPracticing);
+  const isPlayingPieceRef = useRef(isPlayingPiece);
+  const settingsRef = useRef(practiceSettings);
+  const pieceRef = useRef(activePiece);
+  const noteStatusesRef = useRef<Record<string, NoteGradeStatus>>({});
+  const liveErrorsRef = useRef<TrainingError[]>([]);
+  const activeStepIndexRef = useRef(0);
+  const matchedInStepRef = useRef<Set<string>>(new Set());
+  const recentlyHitMidiInStepRef = useRef<Map<number, number>>(new Map());
+  const rafRef = useRef<number | null>(null);
+  const tempoStartTimeRef = useRef<number>(0);
+  const tempoStartBeatRef = useRef<number>(0);
+  const countInEndTimeRef = useRef<number>(0);
+  const playedAccompIdsRef = useRef<Set<string>>(new Set());
+  const playedListenIdsRef = useRef<Set<string>>(new Set());
+  const flashTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    isPracticingRef.current = isPracticing;
+  }, [isPracticing]);
+
+  useEffect(() => {
+    isPlayingPieceRef.current = isPlayingPiece;
+  }, [isPlayingPiece]);
+
+  useEffect(() => {
+    settingsRef.current = practiceSettings;
+  }, [practiceSettings]);
+
+  useEffect(() => {
+    pieceRef.current = activePiece;
+  }, [activePiece]);
+
+  // Persist user pieces
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_PIECES_KEY, JSON.stringify(userPieces.slice(0, 24)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [userPieces]);
+
+  // Persist history
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(history.slice(0, 50)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [history]);
+
+  // Cleanup timers and rAF on unmount
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      for (const t of flashTimersRef.current) window.clearTimeout(t);
+    };
+  }, []);
+
+  // Derive active measure window & steps for current piece + settings
+  const measureRange = useMemo(() => {
+    const maxM = Math.max(1, activePiece.totalMeasures);
+    if (!practiceSettings.sectionEnabled) {
+      return { start: 1, end: maxM };
+    }
+    const start = Math.max(1, Math.min(maxM, practiceSettings.loopStartMeasure));
+    const end = Math.max(start, Math.min(maxM, practiceSettings.loopEndMeasure));
+    return { start, end };
+  }, [
+    activePiece.totalMeasures,
+    practiceSettings.sectionEnabled,
+    practiceSettings.loopStartMeasure,
+    practiceSettings.loopEndMeasure,
+  ]);
+
+  const practiceNotes = useMemo(() => {
+    return activePiece.notes.filter(
+      (n) =>
+        n.measure >= measureRange.start &&
+        n.measure <= measureRange.end &&
+        matchesHand(n, practiceSettings.handFilter)
+    );
+  }, [activePiece.notes, measureRange.end, measureRange.start, practiceSettings.handFilter]);
+
+  const inactiveHandNotes = useMemo(() => {
+    if (practiceSettings.handFilter === 'both') return [];
+    return activePiece.notes.filter(
+      (n) =>
+        n.measure >= measureRange.start &&
+        n.measure <= measureRange.end &&
+        !matchesHand(n, practiceSettings.handFilter)
+    );
+  }, [activePiece.notes, measureRange.end, measureRange.start, practiceSettings.handFilter]);
+
+  const steps = useMemo(() => buildSteps(practiceNotes), [practiceNotes]);
+
+  const stepsRef = useRef(steps);
+  const practiceNotesRef = useRef(practiceNotes);
+  const inactiveHandNotesRef = useRef(inactiveHandNotes);
+  const measureRangeRef = useRef(measureRange);
+
+  useEffect(() => {
+    stepsRef.current = steps;
+    practiceNotesRef.current = practiceNotes;
+    inactiveHandNotesRef.current = inactiveHandNotes;
+    measureRangeRef.current = measureRange;
+  }, [steps, practiceNotes, inactiveHandNotes, measureRange]);
+
+  const flashKey = useCallback((kind: 'hit' | 'error', midi: number) => {
+    const setter = kind === 'hit' ? setFlashHitNotes : setFlashErrorNotes;
+    setter((prev) => {
+      const next = new Set(prev);
+      next.add(midi);
+      return next;
+    });
+    const timer = window.setTimeout(() => {
+      setter((prev) => {
+        if (!prev.has(midi)) return prev;
+        const next = new Set(prev);
+        next.delete(midi);
+        return next;
+      });
+    }, kind === 'hit' ? 280 : 420);
+    flashTimersRef.current.push(timer);
+  }, []);
+
+  const stopRaf = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  const stopListenPlayback = useCallback(() => {
+    if (isPlayingPieceRef.current) {
+      stopRaf();
+      setIsPlayingPiece(false);
+      isPlayingPieceRef.current = false;
+      onStopScheduledNotes();
+    }
+  }, [onStopScheduledNotes, stopRaf]);
+
+  const finalizeRun = useCallback((shouldSave: boolean) => {
+    stopRaf();
+    setIsPracticing(false);
+    isPracticingRef.current = false;
+    setIsPlayingPiece(false);
+    isPlayingPieceRef.current = false;
+    setCountInBeat(0);
+    onStopScheduledNotes();
+
+    if (!shouldSave) return;
+
+    const p = pieceRef.current;
+    const s = settingsRef.current;
+    const range = measureRangeRef.current;
+    const expectedList = practiceNotesRef.current;
+    const statuses = noteStatusesRef.current;
+    const errs = liveErrorsRef.current;
+
+    const gradedCount = expectedList.filter((n) => statuses[n.id] && statuses[n.id] !== 'pending' && statuses[n.id] !== 'active').length;
+    if (gradedCount === 0 && errs.length === 0) return;
+
+    const correctNotes = expectedList.filter((n) => statuses[n.id] === 'hit').length;
+    const timingErrors = expectedList.filter(
+      (n) => statuses[n.id] === 'early' || statuses[n.id] === 'late'
+    ).length;
+    const missedNotes = expectedList.filter((n) => statuses[n.id] === 'missed').length;
+    const wrongNotes = errs.filter((e) => e.kind === 'wrong-note').length;
+
+    const totalExpected = Math.max(1, expectedList.length);
+    // Score weights exact hits at 100%, early/late timing hits at 70%, penalized gently by wrong-note presses
+    const rawScore = (correctNotes + timingErrors * 0.7) / (totalExpected + wrongNotes * 0.5);
+    const accuracyPct = Math.max(0, Math.min(100, Math.round(rawScore * 100)));
+
+    const record: PracticeRunRecord = {
+      id: `run-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      pieceId: p.id,
+      pieceTitle: p.title,
+      completedAt: Date.now(),
+      mode: s.mode,
+      handFilter: s.handFilter,
+      tempoScale: s.tempoScale,
+      measureStart: range.start,
+      measureEnd: range.end,
+      totalExpectedNotes: expectedList.length,
+      correctNotes,
+      wrongNotes,
+      missedNotes,
+      timingErrors,
+      accuracyPct,
+      errors: [...errs],
+    };
+
+    setLastRunReport(record);
+    setHistory((prev) => [record, ...prev].slice(0, 50));
+  }, [onStopScheduledNotes, stopRaf]);
+
+  const startTempoLoop = useCallback(
+    (startBeat: number, withCountIn: boolean) => {
+      stopRaf();
+      const p = pieceRef.current;
+      const s = settingsRef.current;
+      const range = measureRangeRef.current;
+      const effectiveBpm = Math.max(24, p.bpm * s.tempoScale);
+      const msPerBeat = 60000 / effectiveBpm;
+      const countInBeats = withCountIn ? p.timeSignatureBeats : 0;
+      const now = performance.now();
+
+      tempoStartBeatRef.current = startBeat;
+      countInEndTimeRef.current = now + countInBeats * msPerBeat;
+      tempoStartTimeRef.current = countInEndTimeRef.current;
+      playedAccompIdsRef.current = new Set();
+
+      const endBeat = range.end * p.timeSignatureBeats;
+
+      const tick = (frameNow: number) => {
+        if (!isPracticingRef.current || settingsRef.current.mode !== 'tempo') return;
+
+        if (frameNow < countInEndTimeRef.current) {
+          const remainingMs = countInEndTimeRef.current - frameNow;
+          const remainingBeats = Math.ceil(remainingMs / msPerBeat);
+          setCountInBeat(remainingBeats);
+          setPlayheadBeat(startBeat);
+          rafRef.current = requestAnimationFrame(tick);
+          return;
+        }
+
+        setCountInBeat(0);
+        const elapsedMs = frameNow - tempoStartTimeRef.current;
+        const currentBeat = tempoStartBeatRef.current + elapsedMs / msPerBeat;
+        setPlayheadBeat(currentBeat);
+
+        // Trigger soft accompaniment for inactive hand if enabled
+        if (settingsRef.current.playInactiveHand && settingsRef.current.handFilter !== 'both') {
+          for (const accomp of inactiveHandNotesRef.current) {
+            if (
+              !playedAccompIdsRef.current.has(accomp.id) &&
+              accomp.startBeat >= tempoStartBeatRef.current - 0.05 &&
+              accomp.startBeat <= currentBeat
+            ) {
+              playedAccompIdsRef.current.add(accomp.id);
+              onPlayAccompanimentNote(
+                accomp.midi,
+                56,
+                Math.max(140, accomp.durationBeats * msPerBeat * 0.9)
+              );
+            }
+          }
+        }
+
+        // Flag missed notes whose late timing window has passed
+        let statusesChanged = false;
+        const nextStatuses = { ...noteStatusesRef.current };
+        const newErrors: TrainingError[] = [];
+
+        for (const n of practiceNotesRef.current) {
+          if (n.startBeat < tempoStartBeatRef.current - 0.05) continue;
+          const curr = nextStatuses[n.id];
+          if (curr && curr !== 'pending' && curr !== 'active') continue;
+
+          const noteTargetMs =
+            tempoStartTimeRef.current + (n.startBeat - tempoStartBeatRef.current) * msPerBeat;
+
+          if (frameNow > noteTargetMs + TEMPO_TIMING_WINDOW_MS) {
+            nextStatuses[n.id] = 'missed';
+            statusesChanged = true;
+            newErrors.push({
+              id: `err-miss-${n.id}-${Date.now()}`,
+              kind: 'missed-note',
+              measure: n.measure,
+              beat: n.beat,
+              expectedMidi: [n.midi],
+              hand: n.hand,
+              timestampMs: Date.now(),
+            });
+          } else if (
+            frameNow >= noteTargetMs - TEMPO_HIT_WINDOW_MS &&
+            curr !== 'active'
+          ) {
+            nextStatuses[n.id] = 'active';
+            statusesChanged = true;
+          }
+        }
+
+        if (statusesChanged) {
+          noteStatusesRef.current = nextStatuses;
+          setNoteStatuses(nextStatuses);
+        }
+        if (newErrors.length > 0) {
+          liveErrorsRef.current = [...liveErrorsRef.current, ...newErrors];
+          setLiveErrors(liveErrorsRef.current);
+        }
+
+        // Check end of measure range
+        if (currentBeat >= endBeat + 0.5) {
+          if (settingsRef.current.loopEnabled) {
+            // Reset statuses cleanly for next loop pass
+            const freshStatuses: Record<string, NoteGradeStatus> = {};
+            noteStatusesRef.current = freshStatuses;
+            setNoteStatuses(freshStatuses);
+            const loopBeat = (range.start - 1) * p.timeSignatureBeats;
+            startTempoLoop(loopBeat, false);
+            return;
+          } else {
+            finalizeRun(true);
+            onNotify('Practice run complete — review your error breakdown below');
+            return;
+          }
+        }
+
+        rafRef.current = requestAnimationFrame(tick);
+      };
+
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [finalizeRun, onNotify, onPlayAccompanimentNote, stopRaf]
+  );
+
+  const runListenLoop = useCallback(
+    (startBeat: number) => {
+      stopRaf();
+      tempoStartBeatRef.current = startBeat;
+      playedListenIdsRef.current = new Set();
+
+      let currentBeat = startBeat;
+      let lastFrameNow = performance.now();
+
+      const tick = (frameNow: number) => {
+        if (!isPlayingPieceRef.current) return;
+
+        const p = pieceRef.current;
+        const s = settingsRef.current;
+        const range = measureRangeRef.current;
+        const effectiveBpm = Math.max(24, p.bpm * s.tempoScale);
+        const msPerBeat = 60000 / effectiveBpm;
+
+        const deltaMs = Math.max(0, Math.min(120, frameNow - lastFrameNow));
+        lastFrameNow = frameNow;
+        currentBeat += deltaMs / msPerBeat;
+
+        const sectionStartBeat = (range.start - 1) * p.timeSignatureBeats;
+        const endBeat = range.end * p.timeSignatureBeats;
+
+        // If user narrowed the section while playing and playhead is before the new start, jump in cleanly
+        if (currentBeat < sectionStartBeat - 0.05) {
+          currentBeat = sectionStartBeat;
+          tempoStartBeatRef.current = sectionStartBeat;
+          playedListenIdsRef.current = new Set();
+        }
+
+        setPlayheadBeat(currentBeat);
+
+        const nextStatuses: Record<string, NoteGradeStatus> = {};
+        let anyChanged = false;
+
+        for (const n of practiceNotesRef.current) {
+          if (n.startBeat < tempoStartBeatRef.current - 0.05) continue;
+
+          if (!playedListenIdsRef.current.has(n.id) && n.startBeat <= currentBeat) {
+            playedListenIdsRef.current.add(n.id);
+            const velocity = n.hand === 'rh' ? 80 : 64;
+            const durMs = Math.max(120, n.durationBeats * msPerBeat * 0.92);
+            onPlayAccompanimentNote(n.midi, velocity, durMs);
+          }
+
+          if (currentBeat >= n.startBeat && currentBeat <= n.startBeat + Math.max(0.35, n.durationBeats)) {
+            nextStatuses[n.id] = 'active';
+            if (noteStatusesRef.current[n.id] !== 'active') anyChanged = true;
+          } else if (noteStatusesRef.current[n.id] === 'active') {
+            anyChanged = true;
+          }
+        }
+
+        if (anyChanged) {
+          noteStatusesRef.current = nextStatuses;
+          setNoteStatuses(nextStatuses);
+        }
+
+        if (currentBeat >= endBeat + 0.5) {
+          if (s.loopEnabled) {
+            noteStatusesRef.current = {};
+            setNoteStatuses({});
+            runListenLoop(sectionStartBeat);
+            return;
+          }
+          stopRaf();
+          setIsPlayingPiece(false);
+          isPlayingPieceRef.current = false;
+          noteStatusesRef.current = {};
+          setNoteStatuses({});
+          onStopScheduledNotes();
+          setPlayheadBeat(sectionStartBeat);
+          return;
+        }
+
+        rafRef.current = requestAnimationFrame(tick);
+      };
+
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [onPlayAccompanimentNote, onStopScheduledNotes, stopRaf]
+  );
+
+  const startListenPlayback = useCallback(
+    (fromMeasure?: number) => {
+      stopRaf();
+      onStopScheduledNotes();
+      setIsPracticing(false);
+      isPracticingRef.current = false;
+      setCountInBeat(0);
+
+      const p = pieceRef.current;
+      const range = measureRangeRef.current;
+      const startM = fromMeasure
+        ? Math.max(range.start, Math.min(range.end, fromMeasure))
+        : range.start;
+      const startBeat = (startM - 1) * p.timeSignatureBeats;
+
+      if (practiceNotesRef.current.length === 0) {
+        onNotify('No notes in the selected hand/measure range to play');
+        return;
+      }
+
+      noteStatusesRef.current = {};
+      setNoteStatuses({});
+      setPlayheadBeat(startBeat);
+      setIsPlayingPiece(true);
+      isPlayingPieceRef.current = true;
+      runListenLoop(startBeat);
+    },
+    [onNotify, onStopScheduledNotes, runListenLoop, stopRaf]
+  );
+
+  const startPractice = useCallback(
+    (fromMeasure?: number) => {
+      stopRaf();
+      onStopScheduledNotes();
+      setIsPlayingPiece(false);
+      isPlayingPieceRef.current = false;
+      const p = pieceRef.current;
+      const s = settingsRef.current;
+      const range = measureRangeRef.current;
+      const startM = fromMeasure
+        ? Math.max(range.start, Math.min(range.end, fromMeasure))
+        : range.start;
+      const startBeat = (startM - 1) * p.timeSignatureBeats;
+
+      const freshStatuses: Record<string, NoteGradeStatus> = {};
+      noteStatusesRef.current = freshStatuses;
+      setNoteStatuses(freshStatuses);
+
+      liveErrorsRef.current = [];
+      setLiveErrors([]);
+      setLastRunReport(null);
+      matchedInStepRef.current = new Set();
+      recentlyHitMidiInStepRef.current = new Map();
+
+      if (stepsRef.current.length === 0) {
+        onNotify('No notes in the selected hand/measure range to practice');
+        return;
+      }
+
+      const initialStepIdx = Math.max(
+        0,
+        stepsRef.current.findIndex((st) => st.startBeat >= startBeat - 0.05)
+      );
+      activeStepIndexRef.current = initialStepIdx;
+      setActiveStepIndex(initialStepIdx);
+
+      setIsPracticing(true);
+      isPracticingRef.current = true;
+
+      if (s.mode === 'wait') {
+        const firstStep = stepsRef.current[initialStepIdx];
+        setPlayheadBeat(firstStep ? firstStep.startBeat : startBeat);
+        setCountInBeat(0);
+      } else {
+        setPlayheadBeat(startBeat);
+        startTempoLoop(startBeat, true);
+      }
+    },
+    [onNotify, onStopScheduledNotes, startTempoLoop, stopRaf]
+  );
+
+  const stopPractice = useCallback(
+    (saveReport = true) => {
+      finalizeRun(saveReport);
+    },
+    [finalizeRun]
+  );
+
+  const resetPractice = useCallback(() => {
+    stopRaf();
+    onStopScheduledNotes();
+    setIsPracticing(false);
+    isPracticingRef.current = false;
+    setIsPlayingPiece(false);
+    isPlayingPieceRef.current = false;
+    setCountInBeat(0);
+    noteStatusesRef.current = {};
+    setNoteStatuses({});
+    liveErrorsRef.current = [];
+    setLiveErrors([]);
+    matchedInStepRef.current = new Set();
+    activeStepIndexRef.current = 0;
+    setActiveStepIndex(0);
+    const startBeat = (measureRangeRef.current.start - 1) * pieceRef.current.timeSignatureBeats;
+    setPlayheadBeat(startBeat);
+  }, [onStopScheduledNotes, stopRaf]);
+
+  const jumpToMeasure = useCallback(
+    (measure: number) => {
+      const clamped = Math.max(1, Math.min(pieceRef.current.totalMeasures, measure));
+      if (isPracticingRef.current) {
+        startPractice(clamped);
+      } else if (isPlayingPieceRef.current) {
+        startListenPlayback(clamped);
+      } else {
+        const targetBeat = (clamped - 1) * pieceRef.current.timeSignatureBeats;
+        setPlayheadBeat(targetBeat);
+        const idx = stepsRef.current.findIndex((st) => st.measure >= clamped);
+        if (idx >= 0) {
+          activeStepIndexRef.current = idx;
+          setActiveStepIndex(idx);
+        }
+      }
+    },
+    [startListenPlayback, startPractice]
+  );
+
+  // Unified real-time MIDI / Touch key grading callback
+  const handlePlayedNote = useCallback(
+    (midi: number) => {
+      if (!isPracticingRef.current) return;
+      const s = settingsRef.current;
+      const p = pieceRef.current;
+
+      // === WAIT MODE ===
+      if (s.mode === 'wait') {
+        const stepList = stepsRef.current;
+        const idx = activeStepIndexRef.current;
+        const step = stepList[idx];
+        if (!step) return;
+
+        // Check if midi matches an unhit expected note in current chord step
+        const matchingNote = step.notes.find(
+          (n) => n.midi === midi && !matchedInStepRef.current.has(n.id)
+        );
+
+        if (matchingNote) {
+          matchedInStepRef.current.add(matchingNote.id);
+          recentlyHitMidiInStepRef.current.set(midi, performance.now());
+          const nextStatuses: Record<string, NoteGradeStatus> = {
+            ...noteStatusesRef.current,
+            [matchingNote.id]: 'hit',
+          };
+          noteStatusesRef.current = nextStatuses;
+          setNoteStatuses(nextStatuses);
+          flashKey('hit', midi);
+
+          // Check if entire chord step is satisfied
+          if (matchedInStepRef.current.size >= step.notes.length) {
+            // Play inactive hand accompaniment at this beat if isolating one hand
+            if (s.playInactiveHand && s.handFilter !== 'both') {
+              const effectiveBpm = Math.max(24, p.bpm * s.tempoScale);
+              const msPerBeat = 60000 / effectiveBpm;
+              for (const accomp of inactiveHandNotesRef.current) {
+                if (Math.abs(accomp.startBeat - step.startBeat) <= CHORD_GROUP_TOLERANCE_BEATS) {
+                  onPlayAccompanimentNote(
+                    accomp.midi,
+                    56,
+                    Math.max(180, accomp.durationBeats * msPerBeat * 0.9)
+                  );
+                }
+              }
+            }
+
+            matchedInStepRef.current = new Set();
+            recentlyHitMidiInStepRef.current = new Map();
+            const nextIdx = idx + 1;
+
+            if (nextIdx >= stepList.length) {
+              if (s.loopEnabled) {
+                activeStepIndexRef.current = 0;
+                setActiveStepIndex(0);
+                noteStatusesRef.current = {};
+                setNoteStatuses({});
+                setPlayheadBeat(stepList[0]?.startBeat ?? 0);
+              } else {
+                finalizeRun(true);
+                onNotify('Practice run complete — review your error breakdown below');
+              }
+            } else {
+              activeStepIndexRef.current = nextIdx;
+              setActiveStepIndex(nextIdx);
+              setPlayheadBeat(stepList[nextIdx].startBeat);
+            }
+          }
+          return;
+        }
+
+        // Ignore quick accidental double-bounce of an already-hit note in the same chord
+        const recentHitTime = recentlyHitMidiInStepRef.current.get(midi);
+        if (recentHitTime && performance.now() - recentHitTime < 220) {
+          return;
+        }
+
+        // Wrong note pressed!
+        flashKey('error', midi);
+        const remainingExpected = step.notes
+          .filter((n) => !matchedInStepRef.current.has(n.id))
+          .map((n) => n.midi);
+        const err: TrainingError = {
+          id: `err-wrong-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'wrong-note',
+          measure: step.measure,
+          beat: step.beat,
+          expectedMidi: remainingExpected,
+          playedMidi: midi,
+          hand: s.handFilter,
+          timestampMs: Date.now(),
+        };
+        liveErrorsRef.current = [...liveErrorsRef.current, err];
+        setLiveErrors(liveErrorsRef.current);
+        return;
+      }
+
+      // === TEMPO MODE ===
+      const now = performance.now();
+      if (now < countInEndTimeRef.current - TEMPO_TIMING_WINDOW_MS) {
+        // Still in count-in before beat 1
+        return;
+      }
+
+      const effectiveBpm = Math.max(24, p.bpm * s.tempoScale);
+      const msPerBeat = 60000 / effectiveBpm;
+
+      let bestNote: ScoreNote | null = null;
+      let bestDeltaMs = Infinity;
+
+      for (const n of practiceNotesRef.current) {
+        if (n.midi !== midi) continue;
+        const currStatus = noteStatusesRef.current[n.id];
+        if (currStatus && currStatus !== 'pending' && currStatus !== 'active') continue;
+
+        const targetMs =
+          tempoStartTimeRef.current + (n.startBeat - tempoStartBeatRef.current) * msPerBeat;
+        const deltaMs = now - targetMs;
+
+        if (
+          Math.abs(deltaMs) <= TEMPO_TIMING_WINDOW_MS &&
+          Math.abs(deltaMs) < Math.abs(bestDeltaMs)
+        ) {
+          bestNote = n;
+          bestDeltaMs = deltaMs;
+        }
+      }
+
+      if (bestNote) {
+        const absDelta = Math.abs(bestDeltaMs);
+        let nextStatus: NoteGradeStatus = 'hit';
+
+        if (absDelta > TEMPO_HIT_WINDOW_MS) {
+          nextStatus = bestDeltaMs < 0 ? 'early' : 'late';
+          const timingErr: TrainingError = {
+            id: `err-time-${bestNote.id}-${Date.now()}`,
+            kind: nextStatus,
+            measure: bestNote.measure,
+            beat: bestNote.beat,
+            expectedMidi: [bestNote.midi],
+            playedMidi: midi,
+            timingDeltaMs: Math.round(bestDeltaMs),
+            hand: bestNote.hand,
+            timestampMs: Date.now(),
+          };
+          liveErrorsRef.current = [...liveErrorsRef.current, timingErr];
+          setLiveErrors(liveErrorsRef.current);
+        }
+
+        noteStatusesRef.current = {
+          ...noteStatusesRef.current,
+          [bestNote.id]: nextStatus,
+        };
+        setNoteStatuses(noteStatusesRef.current);
+        flashKey('hit', midi);
+      } else {
+        // Unmatched pitch in Tempo Mode -> wrong-note error
+        flashKey('error', midi);
+        const currentBeat = Math.max(
+          0,
+          tempoStartBeatRef.current + (now - tempoStartTimeRef.current) / msPerBeat
+        );
+        const approxMeasure = Math.max(
+          1,
+          Math.min(p.totalMeasures, Math.floor(currentBeat / p.timeSignatureBeats) + 1)
+        );
+        const approxBeat = Math.round(((currentBeat % p.timeSignatureBeats) + 1) * 4) / 4;
+        const nearbyExpected = practiceNotesRef.current
+          .filter((n) => Math.abs(n.startBeat - currentBeat) <= 0.75)
+          .map((n) => n.midi);
+
+        const wrongErr: TrainingError = {
+          id: `err-t-wrong-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'wrong-note',
+          measure: approxMeasure,
+          beat: approxBeat,
+          expectedMidi: Array.from(new Set(nearbyExpected)),
+          playedMidi: midi,
+          hand: s.handFilter,
+          timestampMs: Date.now(),
+        };
+        liveErrorsRef.current = [...liveErrorsRef.current, wrongErr];
+        setLiveErrors(liveErrorsRef.current);
+      }
+    },
+    [finalizeRun, flashKey, onNotify, onPlayAccompanimentNote]
+  );
+
+  // Piece management helpers
+  const selectPiece = useCallback(
+    (pieceId: string) => {
+      stopRaf();
+      onStopScheduledNotes();
+      setIsPracticing(false);
+      isPracticingRef.current = false;
+      setIsPlayingPiece(false);
+      isPlayingPieceRef.current = false;
+      setCountInBeat(0);
+      setSelectedPieceId(pieceId);
+      const found = pieces.find((p) => p.id === pieceId);
+      setPracticeSettings((prev) => ({
+        ...prev,
+        sectionEnabled: false,
+        loopEnabled: false,
+        loopStartMeasure: 1,
+        loopEndMeasure: found?.totalMeasures ?? 8,
+      }));
+      noteStatusesRef.current = {};
+      setNoteStatuses({});
+      liveErrorsRef.current = [];
+      setLiveErrors([]);
+      setLastRunReport(null);
+      activeStepIndexRef.current = 0;
+      setActiveStepIndex(0);
+      setPlayheadBeat(0);
+    },
+    [onStopScheduledNotes, pieces, stopRaf]
+  );
+
+  const addPiece = useCallback(
+    (piece: TrainingPiece) => {
+      setUserPieces((prev) => [piece, ...prev.filter((p) => p.id !== piece.id)].slice(0, 24));
+      setSelectedPieceId(piece.id);
+      stopRaf();
+      onStopScheduledNotes();
+      setIsPracticing(false);
+      isPracticingRef.current = false;
+      setIsPlayingPiece(false);
+      isPlayingPieceRef.current = false;
+      setCountInBeat(0);
+      setPracticeSettings((prev) => ({
+        ...prev,
+        sectionEnabled: false,
+        loopEnabled: false,
+        loopStartMeasure: 1,
+        loopEndMeasure: piece.totalMeasures,
+      }));
+      noteStatusesRef.current = {};
+      setNoteStatuses({});
+      liveErrorsRef.current = [];
+      setLiveErrors([]);
+      setLastRunReport(null);
+      activeStepIndexRef.current = 0;
+      setActiveStepIndex(0);
+      setPlayheadBeat(0);
+    },
+    [onStopScheduledNotes, stopRaf]
+  );
+
+  const deletePiece = useCallback(
+    (pieceId: string) => {
+      setUserPieces((prev) => prev.filter((p) => p.id !== pieceId));
+      setHistory((prev) => prev.filter((h) => h.pieceId !== pieceId));
+      if (selectedPieceId === pieceId) {
+        selectPiece(STARTER_TRAINING_PIECES[0].id);
+      }
+      onNotify('Removed sheet from library');
+    },
+    [onNotify, selectPiece, selectedPieceId]
+  );
+
+  // Quick-Fix inline editing (automatically clones a starter piece into userPieces if edited)
+  const mutateActivePiece = useCallback(
+    (updater: (piece: TrainingPiece) => TrainingPiece) => {
+      const current = pieceRef.current;
+      const isUserPiece = userPieces.some((p) => p.id === current.id);
+      if (isUserPiece) {
+        setUserPieces((prev) => prev.map((p) => (p.id === current.id ? updater(p) : p)));
+      } else {
+        const cloned = updater({
+          ...current,
+          id: `custom-${Date.now()}`,
+          title: `${current.title} (Edited)`,
+          sourceType: 'musicxml',
+          createdAt: Date.now(),
+        });
+        setUserPieces((prev) => [cloned, ...prev]);
+        setSelectedPieceId(cloned.id);
+      }
+    },
+    [userPieces]
+  );
+
+  const updateNoteInActivePiece = useCallback(
+    (noteId: string, partial: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>>) => {
+      mutateActivePiece((p) => ({
+        ...p,
+        notes: p.notes
+          .map((n) =>
+            n.id === noteId
+              ? {
+                  ...n,
+                  ...partial,
+                  midi:
+                    partial.midi !== undefined
+                      ? Math.max(21, Math.min(108, partial.midi))
+                      : n.midi,
+                }
+              : n
+          )
+          .sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi),
+      }));
+    },
+    [mutateActivePiece]
+  );
+
+  const deleteNoteInActivePiece = useCallback(
+    (noteId: string) => {
+      mutateActivePiece((p) => ({
+        ...p,
+        notes: p.notes.filter((n) => n.id !== noteId),
+      }));
+    },
+    [mutateActivePiece]
+  );
+
+  const updateActivePieceBpm = useCallback(
+    (bpm: number) => {
+      const clamped = Math.max(36, Math.min(220, Math.round(bpm)));
+      mutateActivePiece((p) => ({ ...p, bpm: clamped }));
+    },
+    [mutateActivePiece]
+  );
+
+  const updatePracticeSettings = useCallback(
+    (partial: Partial<PracticeSettings>) => {
+      const maxM = Math.max(1, pieceRef.current.totalMeasures);
+      const prevSettings = settingsRef.current;
+      const next: PracticeSettings = { ...prevSettings, ...partial };
+      next.loopStartMeasure = Math.max(1, Math.min(maxM, next.loopStartMeasure));
+      next.loopEndMeasure = Math.max(next.loopStartMeasure, Math.min(maxM, next.loopEndMeasure));
+
+      settingsRef.current = next;
+      const nextRange = next.sectionEnabled
+        ? { start: next.loopStartMeasure, end: next.loopEndMeasure }
+        : { start: 1, end: maxM };
+      measureRangeRef.current = nextRange;
+      practiceNotesRef.current = pieceRef.current.notes.filter(
+        (n) =>
+          n.measure >= nextRange.start &&
+          n.measure <= nextRange.end &&
+          matchesHand(n, next.handFilter)
+      );
+      setPracticeSettings(next);
+
+      // Update playhead to section start when user selects a section while idle
+      if (
+        !isPracticingRef.current &&
+        !isPlayingPieceRef.current &&
+        (partial.sectionEnabled !== undefined ||
+          partial.loopStartMeasure !== undefined ||
+          partial.loopEndMeasure !== undefined)
+      ) {
+        const targetMeasure = next.sectionEnabled ? next.loopStartMeasure : 1;
+        const targetBeat = (targetMeasure - 1) * pieceRef.current.timeSignatureBeats;
+        setPlayheadBeat(targetBeat);
+      }
+
+      // Silence muted hand immediately when switching hand filter during Play Piece
+      if (isPlayingPieceRef.current && partial.handFilter !== undefined) {
+        onStopScheduledNotes();
+        noteStatusesRef.current = {};
+        setNoteStatuses({});
+      }
+
+      // Reset active practice cleanly if mode or hand filter changes mid-run
+      if (isPracticingRef.current && (partial.mode !== undefined || partial.handFilter !== undefined)) {
+        stopRaf();
+        onStopScheduledNotes();
+        setIsPracticing(false);
+        isPracticingRef.current = false;
+        setCountInBeat(0);
+      }
+    },
+    [onStopScheduledNotes, stopRaf]
+  );
+
+  const loopProblemMeasures = useCallback(
+    (startMeasure: number, endMeasure: number) => {
+      const maxM = Math.max(1, pieceRef.current.totalMeasures);
+      const start = Math.max(1, Math.min(maxM, startMeasure));
+      const end = Math.max(start, Math.min(maxM, endMeasure));
+      const nextSettings: PracticeSettings = {
+        ...settingsRef.current,
+        sectionEnabled: true,
+        loopEnabled: true,
+        loopStartMeasure: start,
+        loopEndMeasure: end,
+      };
+      settingsRef.current = nextSettings;
+      setPracticeSettings(nextSettings);
+      measureRangeRef.current = { start, end };
+      // Allow state & filtered steps to refresh then start cleanly
+      window.setTimeout(() => startPractice(start), 30);
+      onNotify(`Looping section M${start}–M${end}`);
+    },
+    [onNotify, startPractice]
+  );
+
+  const clearHistoryForActivePiece = useCallback(() => {
+    setHistory((prev) => prev.filter((h) => h.pieceId !== activePiece.id));
+    setLastRunReport(null);
+    onNotify('Cleared practice history for this piece');
+  }, [activePiece.id, onNotify]);
+
+  // Compute live keyboard guide highlights
+  const pianoGuideState = useMemo<PianoGuideState>(() => {
+    const expectedRh = new Set<number>();
+    const expectedLh = new Set<number>();
+
+    if (isPlayingPiece) {
+      // Animate currently sounding RH & LH keys live during Play Piece (including Piano Out mode)
+      for (const n of practiceNotes) {
+        if (noteStatuses[n.id] === 'active') {
+          if (n.hand === 'rh') expectedRh.add(n.midi);
+          else expectedLh.add(n.midi);
+        }
+      }
+    } else if (practiceSettings.showKeyGuides && steps.length > 0) {
+      if (practiceSettings.mode === 'wait') {
+        const currentStep = steps[activeStepIndex] ?? steps[0];
+        if (currentStep) {
+          for (const n of currentStep.notes) {
+            if (noteStatuses[n.id] === 'hit') continue;
+            if (n.hand === 'rh') expectedRh.add(n.midi);
+            else expectedLh.add(n.midi);
+          }
+        }
+      } else {
+        // In Tempo Mode, highlight notes within the upcoming 1.25 beat lookahead
+        for (const n of practiceNotes) {
+          const st = noteStatuses[n.id];
+          if (st && st !== 'pending' && st !== 'active') continue;
+          const dist = n.startBeat - playheadBeat;
+          if (dist >= -0.35 && dist <= 1.25) {
+            if (n.hand === 'rh') expectedRh.add(n.midi);
+            else expectedLh.add(n.midi);
+          }
+        }
+      }
+    }
+
+    return {
+      expectedRh,
+      expectedLh,
+      hitNotes: flashHitNotes,
+      errorNotes: flashErrorNotes,
+    };
+  }, [
+    activeStepIndex,
+    flashErrorNotes,
+    flashHitNotes,
+    isPlayingPiece,
+    noteStatuses,
+    playheadBeat,
+    practiceNotes,
+    practiceSettings.mode,
+    practiceSettings.showKeyGuides,
+    steps,
+  ]);
+
+  const pieceHistory = useMemo(
+    () => history.filter((h) => h.pieceId === activePiece.id),
+    [activePiece.id, history]
+  );
+
+  const activeMeasure = Math.max(
+    1,
+    Math.min(
+      activePiece.totalMeasures,
+      Math.floor(playheadBeat / Math.max(1, activePiece.timeSignatureBeats)) + 1
+    )
+  );
+
+  return {
+    pieces,
+    userPieces,
+    activePiece,
+    practiceSettings,
+    isPracticing,
+    isPlayingPiece,
+    countInBeat,
+    playheadBeat,
+    activeMeasure,
+    activeStepIndex,
+    totalSteps: steps.length,
+    noteStatuses,
+    liveErrors,
+    lastRunReport,
+    pieceHistory,
+    pianoGuideState,
+    selectPiece,
+    addPiece,
+    deletePiece,
+    updatePracticeSettings,
+    updateNoteInActivePiece,
+    deleteNoteInActivePiece,
+    updateActivePieceBpm,
+    startListenPlayback,
+    stopListenPlayback,
+    startPractice,
+    stopPractice,
+    resetPractice,
+    jumpToMeasure,
+    loopProblemMeasures,
+    clearHistoryForActivePiece,
+    handlePlayedNote,
+  };
+}

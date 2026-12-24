@@ -6,32 +6,54 @@
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+:root {
+  --studio-bg: #f5f7fb;
+  --studio-fg: #0f172a;
+  --slider-track: #cbd5e1;
+  --slider-thumb: #0284c7;
+  --slider-thumb-border: #ffffff;
+  --scroll-track: #e2e8f0;
+  --scroll-thumb: #94a3b8;
+  --scroll-thumb-hover: #64748b;
+}
+
+.dark {
+  --studio-bg: #0a0c10;
+  --studio-fg: #f1f5f9;
+  --slider-track: #1b2230;
+  --slider-thumb: #38bdf8;
+  --slider-thumb-border: #0a0c10;
+  --scroll-track: #0d1017;
+  --scroll-thumb: #273145;
+  --scroll-thumb-hover: #384662;
+}
+
 @layer base {
   html {
     scroll-behavior: smooth;
     font-family: var(--font-sans);
-    background-color: #0a0c10;
-    color: #f1f5f9;
+    background-color: var(--studio-bg);
+    color: var(--studio-fg);
   }
 
   body {
     margin: 0;
     min-height: 100vh;
-    background-color: #0a0c10;
-    color: #f1f5f9;
+    background-color: var(--studio-bg);
+    color: var(--studio-fg);
     letter-spacing: 0.01em;
     -webkit-tap-highlight-color: transparent;
   }
 }
 
-/* Precision studio fader styling */
+/* Precision studio fader styling (light & dark aware, touch-friendly thumb) */
 input[type="range"].studio-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
   height: 6px;
   border-radius: 9999px;
-  background: #1b2230;
+  background: var(--slider-track);
   outline: none;
   cursor: pointer;
 }
@@ -39,46 +61,48 @@ input[type="range"].studio-slider {
 input[type="range"].studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   border-radius: 9999px;
-  background: #38bdf8;
-  border: 2px solid #0a0c10;
+  background: var(--slider-thumb);
+  border: 2px solid var(--slider-thumb-border);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
   cursor: pointer;
   transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 input[type="range"].studio-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.12);
+  transform: scale(1.1);
 }
 
 input[type="range"].studio-slider::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   border-radius: 9999px;
-  background: #38bdf8;
-  border: 2px solid #0a0c10;
+  background: var(--slider-thumb);
+  border: 2px solid var(--slider-thumb-border);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
   cursor: pointer;
 }
 
-/* Subtle dark scrollbar for 88-key strip & MIDI monitor */
+/* Subtle dual-theme scrollbar for 88-key strip & MIDI monitor */
 .studio-scroll::-webkit-scrollbar {
   height: 8px;
   width: 6px;
 }
 
 .studio-scroll::-webkit-scrollbar-track {
-  background: #0d1017;
+  background: var(--scroll-track);
   border-radius: 9999px;
 }
 
 .studio-scroll::-webkit-scrollbar-thumb {
-  background: #273145;
+  background: var(--scroll-thumb);
   border-radius: 9999px;
 }
 
 .studio-scroll::-webkit-scrollbar-thumb:hover {
-  background: #384662;
+  background: var(--scroll-thumb-hover);
 }
 
 @media (prefers-reduced-motion: reduce) {

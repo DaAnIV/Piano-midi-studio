@@ -87,7 +87,13 @@ export interface MidiOutSoundPreset {
   category: string;
 }
 
-export type StudioView = 'play' | 'settings';
+export type StudioView = 'play' | 'train' | 'settings';
+
+export type SettingsTab = 'connections' | 'sound' | 'pedals';
+
+export type ThemeMode = 'dark' | 'light';
+
+export type KeyboardZoomMode = 'full' | 'touch';
 
 export interface PreferredMidiPorts {
   keyboardInputName: string;
@@ -96,6 +102,8 @@ export interface PreferredMidiPorts {
 }
 
 export interface StudioSettings {
+  theme: ThemeMode;
+  keyboardZoom: KeyboardZoomMode;
   liveMode: LivePlayMode;
   soundPreset: SoundPresetId;
   showWaterfall: boolean;
