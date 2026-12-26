@@ -72,7 +72,9 @@ function getMsPerScoreBeat(piece: TrainingPiece, tempoScale: number): number {
   return (60000 / effectiveQuarterBpm) * beatQuarterFactor;
 }
 
-function buildSteps(notes: ScoreNote[]): ChordStep[] {
+const CROSS_STEP_PITCH_DEBOUNCE_MS = 55;
+
+export function buildSteps(notes: ScoreNote[]): ChordStep[] {
   const sorted = [...notes].sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
   const steps: ChordStep[] = [];
   for (const n of sorted) {
@@ -89,6 +91,39 @@ function buildSteps(notes: ScoreNote[]): ChordStep[] {
     }
   }
   return steps;
+}
+
+function computePracticeScope(piece: TrainingPiece, settings: PracticeSettings) {
+  const maxM = Math.max(1, piece.totalMeasures);
+  const range = settings.sectionEnabled
+    ? {
+        start: Math.max(1, Math.min(maxM, settings.loopStartMeasure)),
+        end: Math.max(
+          Math.max(1, Math.min(maxM, settings.loopStartMeasure)),
+          Math.min(maxM, settings.loopEndMeasure)
+        ),
+      }
+    : { start: 1, end: maxM };
+
+  const practiceNotes = piece.notes.filter(
+    (n) =>
+      n.measure >= range.start &&
+      n.measure <= range.end &&
+      matchesHand(n, settings.handFilter)
+  );
+
+  const inactiveHandNotes =
+    settings.handFilter === 'both'
+      ? []
+      : piece.notes.filter(
+          (n) =>
+            n.measure >= range.start &&
+            n.measure <= range.end &&
+            !matchesHand(n, settings.handFilter)
+        );
+
+  const steps = buildSteps(practiceNotes);
+  return { range, practiceNotes, inactiveHandNotes, steps };
 }
 
 export function useTrainingSession({
@@ -148,6 +183,7 @@ export function useTrainingSession({
   const activeStepIndexRef = useRef(0);
   const matchedInStepRef = useRef<Set<string>>(new Set());
   const recentlyHitMidiInStepRef = useRef<Map<number, number>>(new Map());
+  const lastAcceptedPitchAtRef = useRef<Map<number, number>>(new Map());
   const rafRef = useRef<number | null>(null);
   const tempoStartTimeRef = useRef<number>(0);
   const tempoStartBeatRef = useRef<number>(0);
@@ -552,13 +588,20 @@ export function useTrainingSession({
       setCountInBeat(0);
 
       const p = pieceRef.current;
-      const range = measureRangeRef.current;
+      const s = settingsRef.current;
+      const scope = computePracticeScope(p, s);
+      measureRangeRef.current = scope.range;
+      practiceNotesRef.current = scope.practiceNotes;
+      inactiveHandNotesRef.current = scope.inactiveHandNotes;
+      stepsRef.current = scope.steps;
+
+      const range = scope.range;
       const startM = fromMeasure
         ? Math.max(range.start, Math.min(range.end, fromMeasure))
         : range.start;
       const startBeat = (startM - 1) * p.timeSignatureBeats;
 
-      if (practiceNotesRef.current.length === 0) {
+      if (scope.practiceNotes.length === 0) {
         onNotify('No notes in the selected hand/measure range to play');
         return;
       }
@@ -579,9 +622,16 @@ export function useTrainingSession({
       onStopScheduledNotes();
       setIsPlayingPiece(false);
       isPlayingPieceRef.current = false;
+
       const p = pieceRef.current;
       const s = settingsRef.current;
-      const range = measureRangeRef.current;
+      const scope = computePracticeScope(p, s);
+      measureRangeRef.current = scope.range;
+      practiceNotesRef.current = scope.practiceNotes;
+      inactiveHandNotesRef.current = scope.inactiveHandNotes;
+      stepsRef.current = scope.steps;
+
+      const range = scope.range;
       const startM = fromMeasure
         ? Math.max(range.start, Math.min(range.end, fromMeasure))
         : range.start;
@@ -596,16 +646,17 @@ export function useTrainingSession({
       setLastRunReport(null);
       matchedInStepRef.current = new Set();
       recentlyHitMidiInStepRef.current = new Map();
+      lastAcceptedPitchAtRef.current = new Map();
 
-      if (stepsRef.current.length === 0) {
+      if (scope.steps.length === 0) {
         onNotify('No notes in the selected hand/measure range to practice');
         return;
       }
 
-      const initialStepIdx = Math.max(
-        0,
-        stepsRef.current.findIndex((st) => st.startBeat >= startBeat - 0.05)
+      const foundIdx = scope.steps.findIndex(
+        (st) => st.measure >= startM && st.startBeat >= startBeat - 0.05
       );
+      const initialStepIdx = foundIdx >= 0 ? foundIdx : 0;
       activeStepIndexRef.current = initialStepIdx;
       setActiveStepIndex(initialStepIdx);
 
@@ -613,7 +664,7 @@ export function useTrainingSession({
       isPracticingRef.current = true;
 
       if (s.mode === 'wait') {
-        const firstStep = stepsRef.current[initialStepIdx];
+        const firstStep = scope.steps[initialStepIdx];
         setPlayheadBeat(firstStep ? firstStep.startBeat : startBeat);
         setCountInBeat(0);
       } else {
@@ -644,6 +695,8 @@ export function useTrainingSession({
     liveErrorsRef.current = [];
     setLiveErrors([]);
     matchedInStepRef.current = new Set();
+    recentlyHitMidiInStepRef.current = new Map();
+    lastAcceptedPitchAtRef.current = new Map();
     activeStepIndexRef.current = 0;
     setActiveStepIndex(0);
     const startBeat = (measureRangeRef.current.start - 1) * pieceRef.current.timeSignatureBeats;
@@ -684,19 +737,30 @@ export function useTrainingSession({
         const step = stepList[idx];
         if (!step) return;
 
+        const nowMs = performance.now();
+        // Ignore rapid duplicate triggers of the exact same MIDI pitch across step transitions
+        // (e.g. hardware key bounce, dual BLE+USB ports, or MIDI loopback echo)
+        const lastAccepted = lastAcceptedPitchAtRef.current.get(midi);
+        if (lastAccepted !== undefined && nowMs - lastAccepted < CROSS_STEP_PITCH_DEBOUNCE_MS) {
+          return;
+        }
+
         const transpose = s.transposeSemitones || 0;
-        // Check if midi matches an unhit expected note in current chord step
-        const matchingNote = step.notes.find(
+        // Match all unhit expected notes in the current chord step that share this pitch (handles RH+LH unisons cleanly)
+        const matchingNotes = step.notes.filter(
           (n) => clampMidi(n.midi + transpose) === midi && !matchedInStepRef.current.has(n.id)
         );
 
-        if (matchingNote) {
-          matchedInStepRef.current.add(matchingNote.id);
-          recentlyHitMidiInStepRef.current.set(midi, performance.now());
+        if (matchingNotes.length > 0) {
           const nextStatuses: Record<string, NoteGradeStatus> = {
             ...noteStatusesRef.current,
-            [matchingNote.id]: 'hit',
           };
+          for (const matchingNote of matchingNotes) {
+            matchedInStepRef.current.add(matchingNote.id);
+            nextStatuses[matchingNote.id] = 'hit';
+          }
+          recentlyHitMidiInStepRef.current.set(midi, nowMs);
+          lastAcceptedPitchAtRef.current.set(midi, nowMs);
           noteStatusesRef.current = nextStatuses;
           setNoteStatuses(nextStatuses);
           flashKey('hit', midi);
@@ -743,7 +807,7 @@ export function useTrainingSession({
 
         // Ignore quick accidental double-bounce of an already-hit note in the same chord
         const recentHitTime = recentlyHitMidiInStepRef.current.get(midi);
-        if (recentHitTime && performance.now() - recentHitTime < 220) {
+        if (recentHitTime && nowMs - recentHitTime < 220) {
           return;
         }
 
@@ -870,20 +934,33 @@ export function useTrainingSession({
       setCountInBeat(0);
       setSelectedPieceId(pieceId);
       const found = pieces.find((p) => p.id === pieceId);
-      setPracticeSettings((prev) => ({
-        ...prev,
+      const nextSettings: PracticeSettings = {
+        ...settingsRef.current,
         transposeSemitones: 0,
         sectionEnabled: false,
         focusSectionOnly: false,
         loopEnabled: false,
         loopStartMeasure: 1,
         loopEndMeasure: found?.totalMeasures ?? 8,
-      }));
+      };
+      settingsRef.current = nextSettings;
+      if (found) {
+        pieceRef.current = found;
+        const scope = computePracticeScope(found, nextSettings);
+        measureRangeRef.current = scope.range;
+        practiceNotesRef.current = scope.practiceNotes;
+        inactiveHandNotesRef.current = scope.inactiveHandNotes;
+        stepsRef.current = scope.steps;
+      }
+      setPracticeSettings(nextSettings);
       noteStatusesRef.current = {};
       setNoteStatuses({});
       liveErrorsRef.current = [];
       setLiveErrors([]);
       setLastRunReport(null);
+      matchedInStepRef.current = new Set();
+      recentlyHitMidiInStepRef.current = new Map();
+      lastAcceptedPitchAtRef.current = new Map();
       activeStepIndexRef.current = 0;
       setActiveStepIndex(0);
       setPlayheadBeat(0);
@@ -902,20 +979,31 @@ export function useTrainingSession({
       setIsPlayingPiece(false);
       isPlayingPieceRef.current = false;
       setCountInBeat(0);
-      setPracticeSettings((prev) => ({
-        ...prev,
+      const nextSettings: PracticeSettings = {
+        ...settingsRef.current,
         transposeSemitones: 0,
         sectionEnabled: false,
         focusSectionOnly: false,
         loopEnabled: false,
         loopStartMeasure: 1,
         loopEndMeasure: piece.totalMeasures,
-      }));
+      };
+      pieceRef.current = piece;
+      settingsRef.current = nextSettings;
+      const scope = computePracticeScope(piece, nextSettings);
+      measureRangeRef.current = scope.range;
+      practiceNotesRef.current = scope.practiceNotes;
+      inactiveHandNotesRef.current = scope.inactiveHandNotes;
+      stepsRef.current = scope.steps;
+      setPracticeSettings(nextSettings);
       noteStatusesRef.current = {};
       setNoteStatuses({});
       liveErrorsRef.current = [];
       setLiveErrors([]);
       setLastRunReport(null);
+      matchedInStepRef.current = new Set();
+      recentlyHitMidiInStepRef.current = new Map();
+      lastAcceptedPitchAtRef.current = new Map();
       activeStepIndexRef.current = 0;
       setActiveStepIndex(0);
       setPlayheadBeat(0);
@@ -1025,28 +1113,26 @@ export function useTrainingSession({
       }
 
       settingsRef.current = next;
-      const nextRange = next.sectionEnabled
-        ? { start: next.loopStartMeasure, end: next.loopEndMeasure }
-        : { start: 1, end: maxM };
-      measureRangeRef.current = nextRange;
-      practiceNotesRef.current = pieceRef.current.notes.filter(
-        (n) =>
-          n.measure >= nextRange.start &&
-          n.measure <= nextRange.end &&
-          matchesHand(n, next.handFilter)
-      );
+      const scope = computePracticeScope(pieceRef.current, next);
+      measureRangeRef.current = scope.range;
+      practiceNotesRef.current = scope.practiceNotes;
+      inactiveHandNotesRef.current = scope.inactiveHandNotes;
+      stepsRef.current = scope.steps;
       setPracticeSettings(next);
 
-      // Update playhead to section start when user selects a section while idle
+      // Update playhead & step index cleanly when section or hand changes while idle
       if (
         !isPracticingRef.current &&
         !isPlayingPieceRef.current &&
         (partial.sectionEnabled !== undefined ||
           partial.loopStartMeasure !== undefined ||
-          partial.loopEndMeasure !== undefined)
+          partial.loopEndMeasure !== undefined ||
+          partial.handFilter !== undefined)
       ) {
         const targetMeasure = next.sectionEnabled ? next.loopStartMeasure : 1;
         const targetBeat = (targetMeasure - 1) * pieceRef.current.timeSignatureBeats;
+        activeStepIndexRef.current = 0;
+        setActiveStepIndex(0);
         setPlayheadBeat(targetBeat);
       }
 
@@ -1064,6 +1150,11 @@ export function useTrainingSession({
         setIsPracticing(false);
         isPracticingRef.current = false;
         setCountInBeat(0);
+        matchedInStepRef.current = new Set();
+        recentlyHitMidiInStepRef.current = new Map();
+        lastAcceptedPitchAtRef.current = new Map();
+        activeStepIndexRef.current = 0;
+        setActiveStepIndex(0);
       }
     },
     [onStopScheduledNotes, stopRaf]
@@ -1082,10 +1173,13 @@ export function useTrainingSession({
         loopEndMeasure: end,
       };
       settingsRef.current = nextSettings;
+      const scope = computePracticeScope(pieceRef.current, nextSettings);
+      measureRangeRef.current = scope.range;
+      practiceNotesRef.current = scope.practiceNotes;
+      inactiveHandNotesRef.current = scope.inactiveHandNotes;
+      stepsRef.current = scope.steps;
       setPracticeSettings(nextSettings);
-      measureRangeRef.current = { start, end };
-      // Allow state & filtered steps to refresh then start cleanly
-      window.setTimeout(() => startPractice(start), 30);
+      startPractice(start);
       onNotify(`Looping section M${start}–M${end}`);
     },
     [onNotify, startPractice]
@@ -1163,13 +1257,33 @@ export function useTrainingSession({
     [activePiece.id, history]
   );
 
-  const activeMeasure = Math.max(
-    1,
-    Math.min(
-      activePiece.totalMeasures,
-      Math.floor(playheadBeat / Math.max(1, activePiece.timeSignatureBeats)) + 1
-    )
-  );
+  const activeStepNoteIds = useMemo<Set<string>>(() => {
+    const ids = new Set<string>();
+    if (!isPracticing || practiceSettings.mode !== 'wait' || isPlayingPiece) return ids;
+    const step = steps[activeStepIndex];
+    if (!step) return ids;
+    for (const n of step.notes) {
+      if (noteStatuses[n.id] !== 'hit') {
+        ids.add(n.id);
+      }
+    }
+    return ids;
+  }, [activeStepIndex, isPlayingPiece, isPracticing, noteStatuses, practiceSettings.mode, steps]);
+
+  const currentWaitStep =
+    isPracticing && practiceSettings.mode === 'wait' && !isPlayingPiece
+      ? steps[activeStepIndex] ?? null
+      : null;
+
+  const activeMeasure = currentWaitStep
+    ? Math.max(1, Math.min(activePiece.totalMeasures, currentWaitStep.measure))
+    : Math.max(
+        1,
+        Math.min(
+          activePiece.totalMeasures,
+          Math.floor(playheadBeat / Math.max(1, activePiece.timeSignatureBeats)) + 1
+        )
+      );
 
   return {
     pieces,
@@ -1182,6 +1296,7 @@ export function useTrainingSession({
     playheadBeat,
     activeMeasure,
     activeStepIndex,
+    activeStepNoteIds,
     totalSteps: steps.length,
     noteStatuses,
     liveErrors,

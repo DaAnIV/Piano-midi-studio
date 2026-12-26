@@ -211,16 +211,16 @@ export default function App() {
     onIncomingMidi: (source, data) => handleIncomingMidiRef.current(source, data),
   });
 
-  // Derive real connected piano & pedal hardware names
+  // Derive real connected piano (keyboard + built-in pedal) & separate external pedal interface names
   const usbKeyboardName =
     midi.midiInputs.find((i) => i.id === midi.selectedPorts.keyboardInputId)?.name ?? null;
   const usbPedalName =
     midi.midiInputs.find((i) => i.id === midi.selectedPorts.pedalInputId)?.name ?? null;
   const activePianoName =
     (midi.bleConnected ? midi.bleDeviceName ?? 'Bluetooth MIDI' : null) ?? usbKeyboardName;
-  const activePedalDeviceName =
-    usbPedalName ?? (midi.bleConnected ? midi.bleDeviceName ?? 'Bluetooth MIDI' : null);
-  const activeProfileDeviceName = activePianoName ?? activePedalDeviceName;
+  const externalPedalDeviceName = usbPedalName;
+  const activePedalDeviceName = externalPedalDeviceName ?? activePianoName;
+  const activeProfileDeviceName = activePianoName ?? externalPedalDeviceName;
 
   // Automatic per-device profile recall on connect
   const lastLoadedProfileIdRef = useRef<string | null>(null);
@@ -253,11 +253,11 @@ export default function App() {
       saveProfile(activeProfileDeviceName, {
         settings: settingsRef.current,
         pedals: dualPedals.pedalsRef.current,
-        pedalDeviceName: activePedalDeviceName,
+        pedalDeviceName: externalPedalDeviceName,
       });
     }
   }, [
-    activePedalDeviceName,
+    externalPedalDeviceName,
     activeProfileDeviceName,
     dualPedals.pedalsRef,
     getProfileByName,
@@ -276,10 +276,10 @@ export default function App() {
     saveProfile(activeProfileDeviceName, {
       settings,
       pedals: dualPedals.pedals,
-      pedalDeviceName: activePedalDeviceName,
+      pedalDeviceName: externalPedalDeviceName,
     });
   }, [
-    activePedalDeviceName,
+    externalPedalDeviceName,
     activeProfileDeviceName,
     dualPedals.pedals,
     saveProfile,
@@ -291,6 +291,7 @@ export default function App() {
   const trainingNoteHandlerRef = useRef<(midi: number) => void>(() => {});
   const activeTrainingMidiRef = useRef<Set<number>>(new Set());
   const trainingNoteTimersRef = useRef<Map<number, number>>(new Map());
+  const recentlySentMidiOutAtRef = useRef<Map<number, number>>(new Map());
 
   const activeMidiOutName =
     midi.midiOutputs.find((o) => o.id === midi.selectedPorts.outputId)?.name ??
@@ -351,6 +352,7 @@ export default function App() {
         audio.noteOn(clamped, velocity);
       }
       if (sendToPiano) {
+        recentlySentMidiOutAtRef.current.set(clamped, performance.now());
         midi.sendThruNote(clamped, velocity);
       }
 
@@ -389,7 +391,10 @@ export default function App() {
 
       if (velocity > 0) {
         if (playLocal) audio.noteOn(clampedNote, velocity);
-        if (sendThru) midi.sendThruNote(clampedNote, velocity);
+        if (sendThru) {
+          recentlySentMidiOutAtRef.current.set(clampedNote, performance.now());
+          midi.sendThruNote(clampedNote, velocity);
+        }
         if (!skipRecord) {
           recordEventRef.current(0x90, clampedNote, velocity);
           if (activeViewRef.current === 'train') {
@@ -464,6 +469,13 @@ export default function App() {
         const transposed = d1 + settingsRef.current.transpose;
         const isNoteOn = cmd === 0x90 && d2 > 0;
         const shapedVel = isNoteOn ? applyVelocityCurve(d2, settingsRef.current.velocityCurve) : 0;
+        // Ignore MIDI Out loopback echoes (e.g. hardware Thru or Auto-Accompaniment echoing back within 55ms)
+        if (isNoteOn) {
+          const sentAt = recentlySentMidiOutAtRef.current.get(Math.max(21, Math.min(108, transposed)));
+          if (sentAt !== undefined && performance.now() - sentAt < 55) {
+            return;
+          }
+        }
         dispatchNote(transposed, shapedVel, false);
         midi.appendLog(source, describeMidiMessage([status, transposed, shapedVel]));
         return;
@@ -747,6 +759,7 @@ export default function App() {
               sampleProgress={audio.sampleProgress}
               midiOutProgram={settings.midiOutProgram}
               activePianoName={activePianoName}
+              externalPedalDeviceName={externalPedalDeviceName}
               activeMidiOutName={activeMidiOutName}
               bleConnected={midi.bleConnected}
               usbConnected={midi.usbConnected}
@@ -849,6 +862,7 @@ export default function App() {
             countInBeat={training.countInBeat}
             playheadBeat={training.playheadBeat}
             activeMeasure={training.activeMeasure}
+            activeStepNoteIds={training.activeStepNoteIds}
             noteStatuses={training.noteStatuses}
             liveErrors={training.liveErrors}
             lastRunReport={training.lastRunReport}
@@ -901,6 +915,7 @@ export default function App() {
             preferredPorts={midi.preferredPorts}
             ledState={midi.ledState}
             activePianoName={activePianoName}
+            externalPedalDeviceName={externalPedalDeviceName}
             activePedalDeviceName={activePedalDeviceName}
             activeProfileDeviceName={activeProfileDeviceName}
             deviceProfiles={deviceProfiles.profiles}

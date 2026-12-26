@@ -10,6 +10,7 @@ interface ModeSelectorBarProps {
   sampleProgress: number;
   midiOutProgram: number;
   activePianoName: string | null;
+  externalPedalDeviceName: string | null;
   activeMidiOutName: string | null;
   bleConnected: boolean;
   usbConnected: boolean;
@@ -33,6 +34,7 @@ export function ModeSelectorBar({
   sampleProgress,
   midiOutProgram,
   activePianoName,
+  externalPedalDeviceName,
   activeMidiOutName,
   bleConnected,
   usbConnected,
@@ -43,12 +45,16 @@ export function ModeSelectorBar({
 }: ModeSelectorBarProps) {
   const activePreset = getDeviceSoundPreset(soundPreset);
   const midiOutSoundName = getMidiSoundName(midiOutProgram);
-  const isHardwareConnected = Boolean(activePianoName || bleConnected || usbConnected);
+  const isHardwareConnected = Boolean(
+    activePianoName || externalPedalDeviceName || bleConnected || usbConnected
+  );
   const connectionText = activePianoName
     ? activePianoName
-    : usbConnected
-      ? 'USB Pedal Connected'
-      : 'Connect MIDI';
+    : externalPedalDeviceName
+      ? `External Pedal: ${externalPedalDeviceName}`
+      : usbConnected
+        ? 'USB MIDI Connected'
+        : 'Connect MIDI';
 
   const loadingSuffix =
     activePreset.usesSamples && sampleStatus === 'loading'

@@ -8,6 +8,7 @@ import type {
 } from '../types/midi';
 
 const STORAGE_PEDALS_KEY = 'concert_midi_studio_pedals_v1';
+const STORAGE_PEDALS_MIGRATED_KEY = 'concert_midi_studio_pedals_migrated_v2';
 
 export const DEFAULT_PEDALS: PedalConfig[] = [
   {
@@ -19,16 +20,24 @@ export const DEFAULT_PEDALS: PedalConfig[] = [
     invert: false,
     continuous: true,
   },
-  {
-    id: 2,
-    label: 'Pedal 2',
-    hardwareTag: 'Switch',
-    fn: 'sostenuto',
-    cc: 66,
-    invert: false,
-    continuous: false,
-  },
 ];
+
+export function isLegacyDefaultTwoPedals(list: PedalConfig[]): boolean {
+  if (list.length !== 2) return false;
+  const [p1, p2] = list;
+  return (
+    p1.fn === 'sustain' &&
+    p1.cc === 64 &&
+    p1.continuous &&
+    !p1.invert &&
+    !p1.autoDetected &&
+    p2.fn === 'sostenuto' &&
+    p2.cc === 66 &&
+    !p2.continuous &&
+    !p2.invert &&
+    !p2.autoDetected
+  );
+}
 
 const STANDARD_PEDAL_CCS: Record<number, { fn: PedalFunction; label: string; defaultContinuous: boolean }> = {
   64: { fn: 'sustain', label: 'Half-Damper Sustain', defaultContinuous: true },
@@ -67,9 +76,18 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
       if (raw) {
         const parsed = JSON.parse(raw) as PedalConfig[];
         if (Array.isArray(parsed) && parsed.length >= 1 && parsed.length <= 3) {
-          return normalizePedalList(parsed);
+          const normalized = normalizePedalList(parsed);
+          const alreadyMigrated = localStorage.getItem(STORAGE_PEDALS_MIGRATED_KEY) === '1';
+          if (!alreadyMigrated) {
+            localStorage.setItem(STORAGE_PEDALS_MIGRATED_KEY, '1');
+            if (isLegacyDefaultTwoPedals(normalized)) {
+              return DEFAULT_PEDALS;
+            }
+          }
+          return normalized;
         }
       }
+      localStorage.setItem(STORAGE_PEDALS_MIGRATED_KEY, '1');
     } catch {
       // Ignore storage errors
     }

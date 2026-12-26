@@ -16,6 +16,8 @@ interface DualPedalEngineProps {
   learningPedalId: PedalId | null;
   isDetectingPedals: boolean;
   detectedCandidates: PedalDetectionCandidate[];
+  activePianoName: string | null;
+  externalPedalDeviceName: string | null;
   activePedalDeviceName: string | null;
   settings: StudioSettings;
   currentDamperTau: number;
@@ -99,6 +101,8 @@ export function DualPedalEngine({
   learningPedalId,
   isDetectingPedals,
   detectedCandidates,
+  activePianoName,
+  externalPedalDeviceName,
   activePedalDeviceName,
   settings,
   currentDamperTau,
@@ -122,9 +126,21 @@ export function DualPedalEngine({
   };
 
   const hasAutoDetected = pedals.some((p) => p.autoDetected);
-  const pedalCountLabel = `${pedals.length} ${pedals.length === 1 ? 'Pedal' : 'Pedals'}${
-    hasAutoDetected ? ' (Auto-Detected)' : ''
-  }`;
+  const pedalCountLabel = externalPedalDeviceName
+    ? `${pedals.length} ${pedals.length === 1 ? 'Pedal' : 'Pedals'} · 1 External Interface${
+        hasAutoDetected ? ' (Auto)' : ''
+      }`
+    : `${pedals.length} Piano ${pedals.length === 1 ? 'Pedal' : 'Pedals'} · 0 External Pedals${
+        hasAutoDetected ? ' (Auto)' : ''
+      }`;
+  const sourceLabel =
+    activePianoName && externalPedalDeviceName
+      ? `${activePianoName} + ${externalPedalDeviceName}`
+      : externalPedalDeviceName
+        ? `${externalPedalDeviceName} (External)`
+        : activePianoName
+          ? `${activePianoName} (Built-in)`
+          : activePedalDeviceName;
 
   const gridColsClass =
     pedals.length === 1
@@ -139,20 +155,20 @@ export function DualPedalEngine({
       aria-label="Pedal engine, auto-detection wizard, and continuous half-damper physics"
       className="flex flex-col rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
     >
-      {/* Header: Pedal Engine + Connected Pedal Device Name + Detected Pedal Count */}
+      {/* Header: Pedal Engine + Connected Pedal Source + Piano/External Pedal Count */}
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-200">Pedal Engine</h2>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
           <span>
-            Device:{' '}
+            Source:{' '}
             <strong
               className={
-                activePedalDeviceName
+                sourceLabel
                   ? 'font-medium text-emerald-700 dark:text-emerald-400'
                   : 'font-normal text-slate-400 dark:text-slate-500'
               }
             >
-              {activePedalDeviceName ?? 'Not connected'}
+              {sourceLabel ?? 'Not connected'}
             </strong>
           </span>
           <span aria-hidden="true">·</span>

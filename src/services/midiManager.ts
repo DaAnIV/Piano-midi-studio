@@ -36,6 +36,161 @@ interface BleDeviceLike extends EventTarget {
   };
 }
 
+const KNOWN_KEYBOARD_PORT_PATTERN =
+  /\b(roland|fp-?\d+\w*|rd-?\d+\w*|rp-?\d+\w*|hp-?\d+\w*|lx-?\d+\w*|gp-?\d+\w*|go:piano|yamaha|p-?\d+\w*|clp-?\d*\w*|cvp-?\d*\w*|dgx-?\d*\w*|psr-?\w+|cp\d+|yc\d+|kawai|es-?\d+\w*|ca-?\d+\w*|cn-?\d+\w*|mp\d+|casio|px-?\w+|cdp-?\w+|ct-?s\d+|korg|sv-?\d+\w*|d1|b[12]\b|nord|piano|keyboard|keystation|keylab|komplete|novation|arturia|akai|studiologic|kurzweil|dexibell|synth|stage|keys|digital\s*piano)\b/i;
+
+const DEDICATED_EXTERNAL_PEDAL_PORT_PATTERN =
+  /\b(pedal|foot|doremidi|mpc-?\d*\w*|audiofront|midi\s*expression|beatbars|airturn|pageflip|fcb\s*1010|morningstar|disaster\s*area|pirate\s*midi|sustain\s*(adapter|interface|box)|exp\s*pedal|expression\s*pedal)\b/i;
+
+const STANDARD_PEDAL_CCS = new Set([64, 66, 67]);
+
+export function isKnownKeyboardPort(port: Pick<MidiPortInfo, 'name' | 'manufacturer'>): boolean {
+  const combined = `${port.name} ${port.manufacturer}`.trim();
+  return KNOWN_KEYBOARD_PORT_PATTERN.test(combined);
+}
+
+export function isDedicatedExternalPedalPort(
+  port: Pick<MidiPortInfo, 'name' | 'manufacturer'>
+): boolean {
+  if (isKnownKeyboardPort(port)) return false;
+  const combined = `${port.name} ${port.manufacturer}`.trim();
+  return DEDICATED_EXTERNAL_PEDAL_PORT_PATTERN.test(combined);
+}
+
+export function classifyIncomingMidiSource(
+  portRole: 'keyboard' | 'external-pedal' | 'both',
+  data: Uint8Array
+): MidiSource {
+  if (portRole === 'external-pedal') return 'pedal';
+  const status = data[0] ?? 0;
+  const cmd = status & 0xf0;
+  const cc = data[1] ?? -1;
+  // Built-in piano sustain/sostenuto/soft pedals send CC 64/66/67 on the keyboard port
+  if (cmd === 0xb0 && STANDARD_PEDAL_CCS.has(cc)) {
+    return 'pedal';
+  }
+  return 'keys';
+}
+
+export function resolveAutoPortRouting(params: {
+  inputs: MidiPortInfo[];
+  outputs: MidiPortInfo[];
+  current: { keyboardInputId: string; pedalInputId: string; outputId: string };
+  preferred: PreferredMidiPorts;
+  bleConnected: boolean;
+  bleDeviceName?: string | null;
+}): { keyboardInputId: string; pedalInputId: string; outputId: string } {
+  const { inputs, outputs, current, preferred, bleConnected, bleDeviceName } = params;
+
+  const normalizeDeviceToken = (name: string): string =>
+    name
+      .toLowerCase()
+      .replace(/\b(roland|yamaha|kawai|casio|korg|nord|bluetooth|ble|midi|usb|input|output|in|out|port)\b/gi, ' ')
+      .replace(/[^a-z0-9]+/g, '')
+      .trim();
+
+  const bleLower = bleDeviceName?.trim().toLowerCase() ?? '';
+  const bleToken = bleLower ? normalizeDeviceToken(bleLower) : '';
+
+  const isSameAsBlePort = (port: MidiPortInfo): boolean => {
+    if (!bleConnected) return false;
+    const lower = port.name.toLowerCase();
+    if (bleLower) {
+      if (lower === bleLower || lower.includes(bleLower) || bleLower.includes(lower)) {
+        return true;
+      }
+      const portToken = normalizeDeviceToken(port.name);
+      if (bleToken.length >= 3 && portToken.length >= 3) {
+        if (portToken === bleToken || portToken.includes(bleToken) || bleToken.includes(portToken)) {
+          return true;
+        }
+      }
+    }
+    return /\b(bluetooth|ble)\b/i.test(port.name);
+  };
+
+  // Detect stale preference where a known digital piano (e.g. Roland FP-10) was previously saved as pedal input
+  const savedPedalPort = preferred.pedalInputName
+    ? inputs.find((p) => p.name === preferred.pedalInputName)
+    : undefined;
+  const isStaleMisclassifiedPedalPref = Boolean(
+    savedPedalPort &&
+      isKnownKeyboardPort(savedPedalPort) &&
+      (!preferred.keyboardInputName || preferred.keyboardInputName === preferred.pedalInputName)
+  );
+
+  // 1. Assign Keyboard Input FIRST (digital pianos & generic USB MIDI devices default to Keyboard)
+  const currentKbPort = current.keyboardInputId
+    ? inputs.find((p) => p.id === current.keyboardInputId)
+    : undefined;
+  let keyboardInputId =
+    currentKbPort && !isSameAsBlePort(currentKbPort) ? currentKbPort.id : '';
+
+  if (!keyboardInputId) {
+    const savedKb = preferred.keyboardInputName
+      ? inputs.find((p) => p.name === preferred.keyboardInputName && !isSameAsBlePort(p))
+      : undefined;
+    const knownKb = inputs.find((p) => !isSameAsBlePort(p) && isKnownKeyboardPort(p));
+    const genericNonPedalKb = !bleConnected
+      ? inputs.find((p) => !isDedicatedExternalPedalPort(p))
+      : undefined;
+
+    keyboardInputId = savedKb?.id ?? knownKb?.id ?? genericNonPedalKb?.id ?? '';
+  }
+
+  // 2. Assign External Pedal Interface Input SECOND (only dedicated external pedal boxes, NEVER single-port pianos)
+  let pedalInputId =
+    current.pedalInputId &&
+    current.pedalInputId !== keyboardInputId &&
+    inputs.some((p) => p.id === current.pedalInputId)
+      ? current.pedalInputId
+      : '';
+
+  // If the current pedalInputId was a known piano that isn't an external pedal box and no keyboard was set, clear it
+  if (pedalInputId) {
+    const currentPedalPort = inputs.find((p) => p.id === pedalInputId);
+    if (
+      currentPedalPort &&
+      isKnownKeyboardPort(currentPedalPort) &&
+      preferred.pedalInputName !== currentPedalPort.name
+    ) {
+      pedalInputId = '';
+    }
+  }
+
+  if (!pedalInputId) {
+    const validSavedPedal =
+      !isStaleMisclassifiedPedalPref && savedPedalPort && savedPedalPort.id !== keyboardInputId
+        ? savedPedalPort
+        : undefined;
+    const autoExternalPedal = inputs.find(
+      (p) => p.id !== keyboardInputId && !isSameAsBlePort(p) && isDedicatedExternalPedalPort(p)
+    );
+    pedalInputId = validSavedPedal?.id ?? autoExternalPedal?.id ?? '';
+  }
+
+  // 3. Assign Hardware MIDI Output (prefer matching output of the connected keyboard)
+  let outputId =
+    current.outputId && outputs.some((p) => p.id === current.outputId) ? current.outputId : '';
+
+  if (!outputId) {
+    const savedOut = preferred.outputName
+      ? outputs.find((p) => p.name === preferred.outputName)
+      : undefined;
+    const activeKbPort = inputs.find((p) => p.id === keyboardInputId);
+    const matchingKbOut = activeKbPort
+      ? outputs.find((p) => p.name === activeKbPort.name)
+      : undefined;
+    const knownKbOut = outputs.find((p) => !isSameAsBlePort(p) && isKnownKeyboardPort(p));
+    const nonPedalOut = outputs.find(
+      (p) => !isSameAsBlePort(p) && !isDedicatedExternalPedalPort(p)
+    );
+    outputId = savedOut?.id ?? matchingKbOut?.id ?? knownKbOut?.id ?? nonPedalOut?.id ?? '';
+  }
+
+  return { keyboardInputId, pedalInputId, outputId };
+}
+
 export class StudioMidiManager {
   private midiAccess: MIDIAccess | null = null;
   private keyboardInputId = '';
@@ -121,7 +276,8 @@ export class StudioMidiManager {
         if (!target?.value) return;
         const msgs = parseBleMidiPacket(target.value);
         for (const msg of msgs) {
-          this.callbacks.onMidiMessage('keys', msg);
+          const source = classifyIncomingMidiSource('keyboard', msg);
+          this.callbacks.onMidiMessage(source, msg);
         }
       });
 
@@ -130,6 +286,10 @@ export class StudioMidiManager {
       const name = device.name || 'Bluetooth MIDI';
       this.callbacks.onBleStateChanged(true, name);
       this.callbacks.onLog('sys', `Connected BLE MIDI: ${name}`);
+      // Unbind any OS-bridged Web MIDI port mirroring this exact BLE device to avoid double notes
+      if (this.midiAccess) {
+        this.refreshUsbPorts();
+      }
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Bluetooth pairing cancelled';
@@ -139,16 +299,20 @@ export class StudioMidiManager {
   }
 
   public disconnectBluetooth(): void {
+    const wasConnected = Boolean(this.bleDevice || this.bleChar);
     if (this.bleDevice?.gatt?.connected) {
       this.bleDevice.gatt.disconnect();
     }
     this.bleDevice = null;
     this.bleChar = null;
     this.callbacks.onBleStateChanged(false, null);
+    if (wasConnected && this.midiAccess) {
+      this.refreshUsbPorts();
+    }
   }
 
   /**
-   * Connects USB Web MIDI devices (keyboards, controllers, and pedal interfaces).
+   * Connects USB Web MIDI devices (keyboards, controllers, and external pedal interfaces).
    */
   public async connectUsbMidi(): Promise<boolean> {
     if (!this.isWebMidiSupported()) {
@@ -253,37 +417,22 @@ export class StudioMidiManager {
       });
     }
 
-    // Prioritize saved preferred port names first, then auto-match dedicated pedal/keyboard ports
-    if (!this.pedalInputId || !inputs.some((p) => p.id === this.pedalInputId)) {
-      const savedPedal = this.preferredPorts.pedalInputName
-        ? inputs.find((p) => p.name === this.preferredPorts.pedalInputName)
-        : undefined;
-      const autoPedal = inputs.find((p) =>
-        /pedal|foot|controller|mpc/i.test(`${p.name} ${p.manufacturer}`)
-      );
-      this.pedalInputId = savedPedal?.id ?? autoPedal?.id ?? (inputs.length === 1 ? inputs[0].id : '');
-    }
+    const resolved = resolveAutoPortRouting({
+      inputs,
+      outputs,
+      current: {
+        keyboardInputId: this.keyboardInputId,
+        pedalInputId: this.pedalInputId,
+        outputId: this.outputId,
+      },
+      preferred: this.preferredPorts,
+      bleConnected: Boolean(this.bleDevice?.gatt?.connected),
+      bleDeviceName: this.bleDevice?.name ?? null,
+    });
 
-    if (!this.keyboardInputId || !inputs.some((p) => p.id === this.keyboardInputId)) {
-      const savedKb = this.preferredPorts.keyboardInputName
-        ? inputs.find((p) => p.name === this.preferredPorts.keyboardInputName)
-        : undefined;
-      const autoKb = inputs.find(
-        (p) => p.id !== this.pedalInputId && /piano|keyboard|synth|stage|keys/i.test(`${p.name} ${p.manufacturer}`)
-      );
-      const fallback = inputs.find((p) => p.id !== this.pedalInputId);
-      this.keyboardInputId = savedKb?.id ?? autoKb?.id ?? fallback?.id ?? '';
-    }
-
-    if (!this.outputId || !outputs.some((p) => p.id === this.outputId)) {
-      const savedOut = this.preferredPorts.outputName
-        ? outputs.find((p) => p.name === this.preferredPorts.outputName)
-        : undefined;
-      const autoOut = outputs.find((p) =>
-        /piano|keyboard|synth|stage|keys/i.test(`${p.name} ${p.manufacturer}`)
-      );
-      this.outputId = savedOut?.id ?? autoOut?.id ?? outputs[0]?.id ?? '';
-    }
+    this.keyboardInputId = resolved.keyboardInputId;
+    this.pedalInputId = resolved.pedalInputId;
+    this.outputId = resolved.outputId;
 
     this.bindInputListeners();
     this.callbacks.onPortsChanged(inputs, outputs, {
@@ -293,10 +442,14 @@ export class StudioMidiManager {
     });
 
     if (inputs.length > 0) {
-      this.callbacks.onLog(
-        'sys',
-        `USB MIDI ready: ${inputs.map((i) => i.name).join(', ')}`
-      );
+      const kbName = inputs.find((i) => i.id === this.keyboardInputId)?.name;
+      const extPedalName = inputs.find((i) => i.id === this.pedalInputId)?.name;
+      const summaryParts: string[] = [];
+      if (kbName) summaryParts.push(`Keyboard: ${kbName}`);
+      if (extPedalName) summaryParts.push(`External Pedal: ${extPedalName}`);
+      const detail =
+        summaryParts.length > 0 ? summaryParts.join(' · ') : inputs.map((i) => i.name).join(', ');
+      this.callbacks.onLog('sys', `USB MIDI ready: ${detail}`);
     } else {
       this.callbacks.onLog('sys', 'USB MIDI scanned: no USB MIDI devices currently plugged in.');
     }
@@ -306,13 +459,15 @@ export class StudioMidiManager {
     if (!this.midiAccess) return;
 
     for (const input of this.midiAccess.inputs.values()) {
-      const isPedalPort = input.id === this.pedalInputId;
       const isKbPort = input.id === this.keyboardInputId;
+      const isPedalPort = input.id === this.pedalInputId;
 
-      if (isPedalPort || isKbPort) {
+      if (isKbPort || isPedalPort) {
+        const role: 'keyboard' | 'external-pedal' | 'both' =
+          isKbPort && isPedalPort ? 'both' : isKbPort ? 'keyboard' : 'external-pedal';
         input.onmidimessage = (ev: MIDIMessageEvent) => {
           if (!ev.data || ev.data.length === 0) return;
-          const source: MidiSource = isPedalPort ? 'pedal' : 'keys';
+          const source = classifyIncomingMidiSource(role, ev.data);
           this.callbacks.onMidiMessage(source, ev.data);
         };
       } else {
