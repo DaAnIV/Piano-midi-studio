@@ -8,6 +8,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Pencil,
   Play,
   Repeat,
   RotateCcw,
@@ -101,6 +102,7 @@ interface IndexedMeasureBox {
   width: number;
   height: number;
   anchors: BeatAnchor[];
+  svgElements: SVGGElement[];
 }
 
 interface IndexedNoteEntry {
@@ -234,10 +236,14 @@ export function GrandStaffView({
   const nativeFsActiveRef = useRef(false);
 
   const noteSvgMapRef = useRef<Map<string, IndexedNoteEntry>>(new Map());
+  const measureBoxMapRef = useRef<Map<number, IndexedMeasureBox>>(new Map());
   const measureBoxesRef = useRef<IndexedMeasureBox[]>([]);
   const lastScrolledTopRef = useRef<number>(-1);
+  const lastFollowBeatRef = useRef<number>(-1);
+  const lastFollowLayoutRef = useRef<ScoreLayoutMode>('page');
   const renderGenerationRef = useRef<number>(0);
 
+  const [isEditMode, setIsEditMode] = useState(false);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [selectedNoteBox, setSelectedNoteBox] = useState<{
     left: number;
@@ -262,11 +268,46 @@ export function GrandStaffView({
     done: false,
   });
 
-  // Reset selected note when piece changes
+  const handleToggleEditMode = useCallback(() => {
+    setIsEditMode((prev) => {
+      const next = !prev;
+      if (!next) {
+        setSelectedNoteId(null);
+        setSelectedNoteBox(null);
+      }
+      return next;
+    });
+  }, []);
+
+  // Reset selected note when piece changes or edit mode is turned off
   useEffect(() => {
     setSelectedNoteId(null);
     setSelectedNoteBox(null);
   }, [piece.id]);
+
+  useEffect(() => {
+    if (!isEditMode) {
+      setSelectedNoteId(null);
+      setSelectedNoteBox(null);
+    }
+  }, [isEditMode]);
+
+  // Auto-disarm edit mode when picking an A–B section or starting live play/practice
+  useEffect(() => {
+    if (pickingSectionStep !== null) {
+      setIsEditMode(false);
+      setSelectedNoteId(null);
+      setSelectedNoteBox(null);
+    }
+  }, [pickingSectionStep]);
+
+  useEffect(() => {
+    if (isPracticingActive || isPlayingPiece) {
+      setIsEditMode(false);
+      setSelectedNoteId(null);
+      setSelectedNoteBox(null);
+    }
+  }, [isPracticingActive, isPlayingPiece]);
 
   // Debounced ResizeObserver for responsive OSMD re-layout
   useEffect(() => {
@@ -364,6 +405,7 @@ export function GrandStaffView({
     noteStatuses,
     activeExpectedIds,
     selectedNoteId,
+    isEditMode,
   });
   liveStylePropsRef.current = {
     piece,
@@ -375,6 +417,7 @@ export function GrandStaffView({
     noteStatuses,
     activeExpectedIds,
     selectedNoteId,
+    isEditMode,
   };
 
   /**
@@ -393,6 +436,7 @@ export function GrandStaffView({
       noteStatuses: curStatuses,
       activeExpectedIds: curActive,
       selectedNoteId: curSelected,
+      isEditMode: curEditMode,
     } = liveStylePropsRef.current;
 
     const isDark = curTheme === 'dark';
@@ -415,7 +459,7 @@ export function GrandStaffView({
       const isInSection = !curSection || (note.measure >= curStart && note.measure <= curEnd);
       const status = curStatuses[noteId];
       const isTarget = curActive.has(noteId) || status === 'active';
-      const isSelected = curSelected === noteId;
+      const isSelected = curEditMode && curSelected === noteId;
 
       let color = defaultInk;
       let opacity = 1;
@@ -452,6 +496,7 @@ export function GrandStaffView({
 
       for (const svgGroup of entry.svgGroups) {
         if (!svgGroup.isConnected) continue;
+        svgGroup.style.cursor = curEditMode ? 'pointer' : '';
         styleVexFlowNoteGroup(svgGroup, color, opacity, glow);
       }
 
@@ -474,6 +519,12 @@ export function GrandStaffView({
   /**
    * Scans OSMD's rendered GraphicSheet.MeasureList after each render / incremental batch
    * to index pixel-accurate measure bounds, beat-to-X anchors, and ScoreNote ↔ SVGGElement links.
+   *
+   * CRITICAL for OSMD v3 incremental rendering:
+   * On batch 2+, `renderAppendGrowing` recalculates `MeasureList` while only redrawing the newly
+   * appended systems (leaving earlier systems' SVG nodes intact in the DOM, while their new
+   * `GraphicalMeasure` objects have `getSVGGElement() === undefined`). We therefore preserve
+   * still-connected earlier measure boxes & note SVGs and merge newly drawn batches on top.
    */
   const rebuildDomIndex = useCallback(() => {
     const osmd = osmdInstanceRef.current;
@@ -492,12 +543,55 @@ export function GrandStaffView({
       else notesByMeasure.set(n.measure, [n]);
     }
 
-    const nextMeasureBoxes: IndexedMeasureBox[] = [];
-    const nextNoteMap = new Map<string, IndexedNoteEntry>();
-    const claimedNoteIds = new Set<string>();
+    // 1. Preserve previously indexed measure boxes & note SVGs whose DOM nodes are still connected
+    const nextBoxMap = new Map<number, IndexedMeasureBox>();
+    measureBoxMapRef.current.forEach((existing, mNum) => {
+      const connectedEls = existing.svgElements.filter((el) => el.isConnected);
+      if (connectedEls.length === 0) return;
 
+      let minLeft = Infinity;
+      let minTop = Infinity;
+      let maxRight = -Infinity;
+      let maxBottom = -Infinity;
+      for (const el of connectedEls) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        minLeft = Math.min(minLeft, rect.left - hostRect.left);
+        minTop = Math.min(minTop, rect.top - hostRect.top);
+        maxRight = Math.max(maxRight, rect.right - hostRect.left);
+        maxBottom = Math.max(maxBottom, rect.bottom - hostRect.top);
+      }
+
+      if (Number.isFinite(minLeft) && maxRight > minLeft && maxBottom > minTop) {
+        const dx = minLeft - existing.left;
+        const shiftedAnchors =
+          Math.abs(dx) > 0.5
+            ? existing.anchors.map((a) => ({ beatOffset: a.beatOffset, x: a.x + dx }))
+            : existing.anchors;
+        nextBoxMap.set(mNum, {
+          measureNum: mNum,
+          left: minLeft,
+          top: minTop,
+          width: maxRight - minLeft,
+          height: maxBottom - minTop,
+          anchors: shiftedAnchors,
+          svgElements: connectedEls,
+        });
+      }
+    });
+
+    const nextNoteMap = new Map<string, IndexedNoteEntry>();
+    noteSvgMapRef.current.forEach((entry, noteId) => {
+      const connectedGroups = entry.svgGroups.filter((g) => g.isConnected);
+      if (connectedGroups.length > 0) {
+        nextNoteMap.set(noteId, { noteId, svgGroups: connectedGroups });
+      }
+    });
+
+    const claimedNoteIds = new Set<string>();
     const measureList: GraphicalMeasure[][] = osmd.GraphicSheet.MeasureList;
 
+    // 2. Index every measure newly drawn in this render pass (and overwrite stale entries if redrawn)
     for (let mIdx = 0; mIdx < measureList.length; mIdx++) {
       const staffMeasures = measureList[mIdx];
       if (!staffMeasures || staffMeasures.length === 0) continue;
@@ -508,6 +602,7 @@ export function GrandStaffView({
       let maxRight = -Infinity;
       let maxBottom = -Infinity;
       const anchorBuckets = new Map<number, number[]>();
+      const measureSvgElements: SVGGElement[] = [];
 
       for (let staffIdx = 0; staffIdx < staffMeasures.length; staffIdx++) {
         const gm = staffMeasures[staffIdx];
@@ -522,6 +617,7 @@ export function GrandStaffView({
         const rect = gmSvg.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) continue;
 
+        measureSvgElements.push(gmSvg);
         minLeft = Math.min(minLeft, rect.left - hostRect.left);
         minTop = Math.min(minTop, rect.top - hostRect.top);
         maxRight = Math.max(maxRight, rect.right - hostRect.left);
@@ -584,7 +680,7 @@ export function GrandStaffView({
               if (bestMatch) {
                 claimedNoteIds.add(bestMatch.id);
                 svgGroup.dataset.scoreNoteId = bestMatch.id;
-                svgGroup.style.cursor = 'pointer';
+                svgGroup.style.cursor = liveStylePropsRef.current.isEditMode ? 'pointer' : '';
                 const existing = nextNoteMap.get(bestMatch.id);
                 if (existing) {
                   if (!existing.svgGroups.includes(svgGroup)) {
@@ -602,7 +698,12 @@ export function GrandStaffView({
         }
       }
 
-      if (Number.isFinite(minLeft) && maxRight > minLeft && maxBottom > minTop) {
+      if (
+        measureSvgElements.length > 0 &&
+        Number.isFinite(minLeft) &&
+        maxRight > minLeft &&
+        maxBottom > minTop
+      ) {
         const anchors: BeatAnchor[] = Array.from(anchorBuckets.entries())
           .sort((a, b) => a[0] - b[0])
           .map(([beatOffset, xs]) => ({
@@ -610,18 +711,22 @@ export function GrandStaffView({
             x: xs.reduce((s, v) => s + v, 0) / xs.length,
           }));
 
-        nextMeasureBoxes.push({
+        nextBoxMap.set(measureNum, {
           measureNum,
           left: minLeft,
           top: minTop,
           width: maxRight - minLeft,
           height: maxBottom - minTop,
           anchors,
+          svgElements: measureSvgElements,
         });
       }
     }
 
-    nextMeasureBoxes.sort((a, b) => a.measureNum - b.measureNum);
+    const nextMeasureBoxes = Array.from(nextBoxMap.values()).sort(
+      (a, b) => a.measureNum - b.measureNum
+    );
+    measureBoxMapRef.current = nextBoxMap;
     measureBoxesRef.current = nextMeasureBoxes;
     noteSvgMapRef.current = nextNoteMap;
     setMeasureBoxes(nextMeasureBoxes);
@@ -671,7 +776,7 @@ export function GrandStaffView({
         const osmdMod = await loadOsmdModule();
         if (renderGenerationRef.current !== myGen) return;
 
-        // Clean up previous OSMD instance cleanly before re-creating
+        // Clean up previous OSMD instance & cached DOM indexes cleanly before re-creating
         if (osmdInstanceRef.current) {
           try {
             osmdInstanceRef.current.disableIncrementalRenderingOnScroll();
@@ -681,6 +786,12 @@ export function GrandStaffView({
           }
           osmdInstanceRef.current = null;
         }
+        measureBoxMapRef.current.clear();
+        measureBoxesRef.current = [];
+        noteSvgMapRef.current.clear();
+        setMeasureBoxes([]);
+        lastScrolledTopRef.current = -1;
+        lastFollowBeatRef.current = -1;
         host.innerHTML = '';
 
         const isDark = theme === 'dark';
@@ -773,6 +884,7 @@ export function GrandStaffView({
               );
 
         osmd.renderNext({ measures: firstBatchCount });
+        rebuildDomIndex();
 
         if (!osmd.IncrementalRenderingComplete && scrollRef.current) {
           osmd.enableIncrementalRenderingOnScroll({
@@ -819,13 +931,14 @@ export function GrandStaffView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   ]);
 
-  // Apply zero-reflow grading colors whenever live statuses, hand filter, section, or selection change
+  // Apply zero-reflow grading colors whenever live statuses, hand filter, section, edit mode, or selection change
   useEffect(() => {
     applyLiveNoteStyles();
   }, [
     activeExpectedIds,
     applyLiveNoteStyles,
     handFilter,
+    isEditMode,
     loopEndMeasure,
     loopStartMeasure,
     noteStatuses,
@@ -840,8 +953,10 @@ export function GrandStaffView({
     if (!osmd || isLoadingScore || osmd.IncrementalRenderingComplete) return;
 
     const boxes = measureBoxesRef.current;
-    const maxRenderedMeasure = boxes.length > 0 ? boxes[boxes.length - 1].measureNum : 0;
-    const lookaheadTarget = Math.min(piece.totalMeasures, activeMeasure + 6);
+    if (boxes.length === 0) return;
+
+    const maxRenderedMeasure = boxes[boxes.length - 1].measureNum;
+    const lookaheadTarget = Math.min(piece.totalMeasures, activeMeasure + 4);
 
     if (lookaheadTarget > maxRenderedMeasure) {
       let guard = 0;
@@ -849,12 +964,16 @@ export function GrandStaffView({
         const res = osmd.renderNext({ measures: INCREMENTAL_BATCH_MEASURES });
         guard++;
         if (res.done) break;
+        const lastGm = res.lastRenderedMeasure?.[0];
         const latestMeasure =
-          osmd.GraphicSheet?.MeasureList?.length ?? maxRenderedMeasure + guard * INCREMENTAL_BATCH_MEASURES;
+          lastGm && lastGm.MeasureNumber > 0
+            ? lastGm.MeasureNumber
+            : maxRenderedMeasure + guard * INCREMENTAL_BATCH_MEASURES;
         if (latestMeasure >= lookaheadTarget) break;
       }
+      rebuildDomIndex();
     }
-  }, [activeMeasure, isLoadingScore, piece.totalMeasures]);
+  }, [activeMeasure, isLoadingScore, piece.totalMeasures, rebuildDomIndex]);
 
   // Compute exact pixel coordinates for the live playhead column
   const playheadRect = useMemo(() => {
@@ -863,13 +982,18 @@ export function GrandStaffView({
     const clampedBeat = Math.max(0, playheadBeat);
     const mNum = Math.max(
       1,
-      Math.min(piece.totalMeasures, Math.floor(clampedBeat / timeBeats) + 1)
+      Math.min(
+        piece.totalMeasures,
+        activeMeasure > 0 ? activeMeasure : Math.floor(clampedBeat / timeBeats) + 1
+      )
     );
-    const beatOffsetInMeasure = clampedBeat - (mNum - 1) * timeBeats;
+    const beatOffsetInMeasure = Math.max(
+      0,
+      Math.min(timeBeats, clampedBeat - (mNum - 1) * timeBeats)
+    );
 
-    const box =
-      measureBoxes.find((b) => b.measureNum === mNum) ??
-      measureBoxes[measureBoxes.length - 1];
+    // Match the exact measure box; never jump ahead to the last rendered measure if mNum isn't ready yet
+    const box = measureBoxes.find((b) => b.measureNum === mNum) ?? null;
     if (!box) return null;
 
     const x = interpolatePlayheadX(box, beatOffsetInMeasure, timeBeats);
@@ -879,12 +1003,19 @@ export function GrandStaffView({
       height: box.height + 16,
       measureNum: box.measureNum,
     };
-  }, [measureBoxes, piece.timeSignatureBeats, piece.totalMeasures, playheadBeat]);
+  }, [activeMeasure, measureBoxes, piece.timeSignatureBeats, piece.totalMeasures, playheadBeat]);
 
   // Smooth auto-follow scrolling in Page Mode (vertical) and Strip Mode (horizontal)
   useEffect(() => {
     const container = scrollRef.current;
     if (!container || !playheadRect) return;
+
+    const beatChanged =
+      Math.abs(lastFollowBeatRef.current - playheadBeat) > 0.001 ||
+      lastFollowLayoutRef.current !== layoutMode;
+    if (!beatChanged) return;
+    lastFollowBeatRef.current = playheadBeat;
+    lastFollowLayoutRef.current = layoutMode;
 
     if (layoutMode === 'strip') {
       const viewW = container.clientWidth;
@@ -930,46 +1061,111 @@ export function GrandStaffView({
       }
       lastScrolledTopRef.current = sysTop;
     }
-  }, [continuousFollow, isFullScreen, isPlayingPiece, isPracticing, layoutMode, playheadRect]);
+  }, [
+    continuousFollow,
+    isFullScreen,
+    isPlayingPiece,
+    isPracticing,
+    layoutMode,
+    playheadBeat,
+    playheadRect,
+  ]);
 
-  // Delegated click handler on OSMD SVG for tapping any individual notehead
+  // Delegated click handler on OSMD SVG:
+  // 1) Pick on Staff mode -> select section start/end measure
+  // 2) Edit Sheet mode -> tap individual notehead to audition & edit (empty space clears selection)
+  // 3) Default mode -> tap anywhere on a measure bar to jump the playhead there
   const handleOsmdClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       const target = e.target as Element | null;
       if (!target) return;
 
-      // In Pick on Staff mode, clicking anywhere on a measure selects that measure
-      if (pickingSectionStep) {
+      const findHitMeasureBox = (): IndexedMeasureBox | null => {
         const host = osmdHostRef.current;
-        if (!host) return;
+        if (!host) return null;
         const rect = host.getBoundingClientRect();
         const clickX = e.clientX - rect.left;
         const clickY = e.clientY - rect.top;
-        const hitBox = measureBoxesRef.current.find(
-          (b) =>
+
+        // Direct hit within measure bounds (with touch-friendly padding)
+        let bestBox: IndexedMeasureBox | null = null;
+        let bestDist = Infinity;
+        for (const b of measureBoxesRef.current) {
+          if (
             clickX >= b.left - 8 &&
             clickX <= b.left + b.width + 8 &&
-            clickY >= b.top - 16 &&
-            clickY <= b.top + b.height + 16
-        );
+            clickY >= b.top - 18 &&
+            clickY <= b.top + b.height + 18
+          ) {
+            const centerX = b.left + b.width / 2;
+            const dist = Math.abs(clickX - centerX);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestBox = b;
+            }
+          }
+        }
+        if (bestBox) return bestBox;
+
+        // Generous fallback: nearest bar on the same staff row within 28px horizontally
+        for (const b of measureBoxesRef.current) {
+          if (clickY >= b.top - 24 && clickY <= b.top + b.height + 24) {
+            const dx =
+              clickX < b.left
+                ? b.left - clickX
+                : clickX > b.left + b.width
+                  ? clickX - (b.left + b.width)
+                  : 0;
+            if (dx <= 28 && dx < bestDist) {
+              bestDist = dx;
+              bestBox = b;
+            }
+          }
+        }
+        return bestBox;
+      };
+
+      // 1. Pick on Staff mode
+      if (pickingSectionStep) {
+        const hitBox = findHitMeasureBox();
         if (hitBox) {
           onPickSectionMeasure(hitBox.measureNum);
         }
         return;
       }
 
-      const noteEl = target.closest<SVGElement>('[data-score-note-id]');
-      if (noteEl?.dataset.scoreNoteId) {
-        const noteId = noteEl.dataset.scoreNoteId;
-        const found = piece.notes.find((n) => n.id === noteId);
-        if (found) {
-          setSelectedNoteId((curr) => (curr === noteId ? null : noteId));
-          onAuditionNote(clampMidi(found.midi + transposeSemitones));
-          return;
+      // 2. Edit Sheet mode: tap individual noteheads to audition/edit
+      if (isEditMode) {
+        const noteEl = target.closest<SVGElement>('[data-score-note-id]');
+        if (noteEl?.dataset.scoreNoteId) {
+          const noteId = noteEl.dataset.scoreNoteId;
+          const found = piece.notes.find((n) => n.id === noteId);
+          if (found) {
+            setSelectedNoteId((curr) => (curr === noteId ? null : noteId));
+            onAuditionNote(clampMidi(found.midi + transposeSemitones));
+            return;
+          }
         }
+        setSelectedNoteId(null);
+        setSelectedNoteBox(null);
+        return;
+      }
+
+      // 3. Default mode: tap anywhere on a bar to jump there
+      const hitBox = findHitMeasureBox();
+      if (hitBox) {
+        onJumpToMeasure(hitBox.measureNum);
       }
     },
-    [onAuditionNote, onPickSectionMeasure, pickingSectionStep, piece.notes, transposeSemitones]
+    [
+      isEditMode,
+      onAuditionNote,
+      onJumpToMeasure,
+      onPickSectionMeasure,
+      pickingSectionStep,
+      piece.notes,
+      transposeSemitones,
+    ]
   );
 
   const handleRenderRemaining = useCallback(() => {
@@ -1021,6 +1217,44 @@ export function GrandStaffView({
     }
     return bands;
   }, [loopEndMeasure, loopStartMeasure, measureBoxes, sectionEnabled]);
+
+  const renderEditSheetSwitch = (isFullScreenBar: boolean) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={isEditMode}
+      onClick={handleToggleEditMode}
+      title={
+        isEditMode
+          ? 'Sheet editing is on — tap notes to edit pitch, octave, hand, or delete'
+          : 'Turn on sheet editing to adjust note pitch, octave, hand, or delete notes'
+      }
+      className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 ${
+        isFullScreenBar ? 'min-h-[40px]' : 'min-h-[36px]'
+      } ${
+        isEditMode
+          ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100/80 dark:border-amber-400/70 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25'
+          : 'border-slate-300 bg-white text-slate-700 hover:border-slate-400 hover:text-slate-950 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-200 dark:hover:border-slate-500 dark:hover:text-white'
+      }`}
+    >
+      <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span>Edit Sheet</span>
+      <span
+        aria-hidden="true"
+        className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors duration-150 ${
+          isEditMode ? 'bg-amber-500 dark:bg-amber-400' : 'bg-slate-300 dark:bg-slate-600'
+        }`}
+      >
+        <span
+          className={`h-3 w-3 rounded-full shadow-xs transition-transform duration-150 ${
+            isEditMode
+              ? 'translate-x-3 bg-white dark:bg-slate-950'
+              : 'translate-x-0 bg-white'
+          }`}
+        />
+      </span>
+    </button>
+  );
 
   return (
     <section
@@ -1243,6 +1477,8 @@ export function GrandStaffView({
               </button>
             </div>
 
+            {renderEditSheetSwitch(true)}
+
             <button
               type="button"
               onClick={exitFullScreen}
@@ -1259,12 +1495,20 @@ export function GrandStaffView({
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Engraved Grand Staff
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p
+              className={`text-xs ${
+                isEditMode
+                  ? 'font-medium text-amber-700 dark:text-amber-300'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
               {pickingSectionStep === 'start'
                 ? 'Tap the first measure of your section on the sheet below.'
                 : pickingSectionStep === 'end'
                   ? `Start set to M${loopStartMeasure} — tap the ending measure on the sheet.`
-                  : 'Tap any measure number to jump · Tap any notehead to audition or fine-tune'}
+                  : isEditMode
+                    ? 'Edit mode active — tap any notehead to audition or fine-tune'
+                    : 'Tap anywhere on a bar to jump · Turn on Edit Sheet to fine-tune notes'}
             </p>
           </div>
 
@@ -1302,6 +1546,8 @@ export function GrandStaffView({
                 Strip
               </button>
             </div>
+
+            {renderEditSheetSwitch(false)}
 
             {/* Section Slice Focus toggle (uses OSMD drawFromMeasureNumber / drawUpToMeasureNumber) */}
             {sectionEnabled && (
@@ -1419,9 +1665,15 @@ export function GrandStaffView({
         className={
           isFullScreen
             ? `studio-scroll relative flex-1 bg-[#fffefa] px-2 py-3 sm:px-6 dark:bg-[#0b0e15] ${
+                isEditMode ? 'border-t-2 border-t-amber-400/80 dark:border-t-amber-500/60' : ''
+              } ${
                 layoutMode === 'page' ? 'overflow-y-auto overflow-x-hidden' : 'overflow-x-auto overflow-y-auto'
               }`
-            : `studio-scroll relative rounded-xl border border-slate-200 bg-[#fffefa] px-1.5 py-3 shadow-inner sm:px-3 dark:border-[#1f2636] dark:bg-[#0b0e15] dark:shadow-none ${
+            : `studio-scroll relative rounded-xl border bg-[#fffefa] px-1.5 py-3 shadow-inner transition-colors sm:px-3 dark:bg-[#0b0e15] dark:shadow-none ${
+                isEditMode
+                  ? 'border-amber-400/80 dark:border-amber-500/50'
+                  : 'border-slate-200 dark:border-[#1f2636]'
+              } ${
                 layoutMode === 'page'
                   ? 'max-h-[560px] overflow-y-auto overflow-x-hidden'
                   : 'max-h-[420px] overflow-x-auto overflow-y-auto'
@@ -1438,7 +1690,9 @@ export function GrandStaffView({
 
         {/* OSMD SVG Canvas + Aligned Interactive Overlay Layer */}
         <div
-          className={`relative ${layoutMode === 'strip' ? 'w-max min-w-full' : 'w-full'}`}
+          className={`relative ${layoutMode === 'strip' ? 'w-max min-w-full' : 'w-full'} ${
+            pickingSectionStep ? 'cursor-crosshair' : !isEditMode ? 'cursor-pointer' : ''
+          }`}
           onClick={handleOsmdClick}
         >
           {/* OSMD Target Mount */}
@@ -1508,8 +1762,8 @@ export function GrandStaffView({
             </div>
           )}
 
-          {/* 3. Amber Focus Ring around Tapped Notehead */}
-          {!isLoadingScore && selectedNoteBox && (
+          {/* 3. Amber Focus Ring around Tapped Notehead (Edit Sheet mode only) */}
+          {!isLoadingScore && isEditMode && selectedNoteBox && (
             <div
               aria-hidden="true"
               className="pointer-events-none absolute rounded-full border-2 border-amber-500"
@@ -1594,8 +1848,31 @@ export function GrandStaffView({
         )}
       </div>
 
-      {/* Inline Quick-Fix Note Editor Bar (shown when user taps any engraved notehead) */}
-      {selectedNote && (
+      {/* Edit Sheet Mode Prompt (when Edit Sheet is on and no notehead is selected yet) */}
+      {isEditMode && !selectedNote && !isLoadingScore && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 border border-amber-300/80 bg-amber-50/75 px-3.5 py-2 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-100 ${
+            isFullScreen ? 'mx-3 my-2 rounded-xl sm:mx-6' : 'mt-3 rounded-xl'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <Pencil className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+            <span>
+              <strong>Sheet Editing On</strong> — tap any notehead to adjust pitch, octave, hand, or delete it.
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={handleToggleEditMode}
+            className="inline-flex min-h-[32px] items-center rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 transition-colors hover:border-amber-500 dark:border-amber-500/40 dark:bg-[#151b28] dark:text-amber-200"
+          >
+            Done
+          </button>
+        </div>
+      )}
+
+      {/* Inline Quick-Fix Note Editor Bar (shown when Edit Sheet is on and user taps a notehead) */}
+      {isEditMode && selectedNote && (
         <div
           className={`flex flex-wrap items-center justify-between gap-2.5 border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs dark:border-amber-500/40 dark:bg-amber-500/10 ${
             isFullScreen ? 'mx-3 my-2 rounded-xl sm:mx-6' : 'mt-3 rounded-xl'

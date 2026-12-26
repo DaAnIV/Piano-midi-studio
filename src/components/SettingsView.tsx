@@ -37,6 +37,7 @@ interface SettingsViewProps {
   preferredPorts: PreferredMidiPorts;
   ledState: { keys: boolean; pedal: boolean; out: boolean };
   activePianoName: string | null;
+  externalPedalDeviceName: string | null;
   activePedalDeviceName: string | null;
   activeProfileDeviceName: string | null;
   deviceProfiles: DeviceProfile[];
@@ -103,6 +104,7 @@ export function SettingsView({
   preferredPorts,
   ledState,
   activePianoName,
+  externalPedalDeviceName,
   activePedalDeviceName,
   activeProfileDeviceName,
   deviceProfiles,
@@ -270,7 +272,8 @@ export function SettingsView({
             preferredPorts={preferredPorts}
             ledState={ledState}
             activePianoName={activePianoName}
-            activePedalDeviceName={activePedalDeviceName}
+            externalPedalDeviceName={externalPedalDeviceName}
+            pianoPedalCount={pedals.length}
             activeProfileDeviceName={activeProfileDeviceName}
             deviceProfiles={deviceProfiles}
             onConnectBle={onConnectBle}
@@ -318,6 +321,8 @@ export function SettingsView({
             learningPedalId={learningPedalId}
             isDetectingPedals={isDetectingPedals}
             detectedCandidates={detectedCandidates}
+            activePianoName={activePianoName}
+            externalPedalDeviceName={externalPedalDeviceName}
             activePedalDeviceName={activePedalDeviceName}
             settings={settings}
             currentDamperTau={currentDamperTau}

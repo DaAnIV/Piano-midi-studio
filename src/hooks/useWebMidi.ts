@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { StudioMidiManager } from '../services/midiManager';
+import { isKnownKeyboardPort, StudioMidiManager } from '../services/midiManager';
 import type {
   MidiLogEntry,
   MidiPortInfo,
@@ -54,7 +54,23 @@ export function useWebMidi({
     try {
       const raw = localStorage.getItem(STORAGE_PORTS_KEY);
       if (raw) {
-        return { ...DEFAULT_PREFERRED_PORTS, ...(JSON.parse(raw) as Partial<PreferredMidiPorts>) };
+        const parsed: PreferredMidiPorts = {
+          ...DEFAULT_PREFERRED_PORTS,
+          ...(JSON.parse(raw) as Partial<PreferredMidiPorts>),
+        };
+        // Heal legacy misrouting where a single USB digital piano (e.g. Roland FP-10) was saved as pedal input
+        if (
+          parsed.pedalInputName &&
+          isKnownKeyboardPort({ name: parsed.pedalInputName, manufacturer: '' }) &&
+          (!parsed.keyboardInputName || parsed.keyboardInputName === parsed.pedalInputName)
+        ) {
+          return {
+            ...parsed,
+            keyboardInputName: parsed.pedalInputName,
+            pedalInputName: '',
+          };
+        }
+        return parsed;
       }
     } catch {
       // Ignore storage errors
@@ -252,8 +268,20 @@ export function useWebMidi({
 
   const updatePortRouting = useCallback(
     (partial: Partial<{ keyboardInputId: string; pedalInputId: string; outputId: string }>) => {
+      let clearedPedal = false;
+      let clearedKeyboard = false;
+
       setSelectedPorts((prev) => {
         const next = { ...prev, ...partial };
+        // Keep Keyboard Input and External Pedal Interface mutually exclusive
+        if (partial.keyboardInputId && next.pedalInputId === partial.keyboardInputId) {
+          next.pedalInputId = '';
+          clearedPedal = true;
+        }
+        if (partial.pedalInputId && next.keyboardInputId === partial.pedalInputId) {
+          next.keyboardInputId = '';
+          clearedKeyboard = true;
+        }
         managerRef.current?.setPortRouting(next);
         return next;
       });
@@ -261,13 +289,15 @@ export function useWebMidi({
       // Persist chosen port names so returning sessions restore exact hardware choices
       setPreferredPorts((prev) => {
         const next = { ...prev };
-        if (partial.keyboardInputId !== undefined) {
-          next.keyboardInputName =
-            midiInputsRef.current.find((p) => p.id === partial.keyboardInputId)?.name ?? '';
+        if (partial.keyboardInputId !== undefined || clearedKeyboard) {
+          next.keyboardInputName = clearedKeyboard
+            ? ''
+            : midiInputsRef.current.find((p) => p.id === partial.keyboardInputId)?.name ?? '';
         }
-        if (partial.pedalInputId !== undefined) {
-          next.pedalInputName =
-            midiInputsRef.current.find((p) => p.id === partial.pedalInputId)?.name ?? '';
+        if (partial.pedalInputId !== undefined || clearedPedal) {
+          next.pedalInputName = clearedPedal
+            ? ''
+            : midiInputsRef.current.find((p) => p.id === partial.pedalInputId)?.name ?? '';
         }
         if (partial.outputId !== undefined) {
           next.outputName =

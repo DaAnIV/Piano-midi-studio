@@ -62,6 +62,7 @@ interface TrainingViewProps {
   countInBeat: number;
   playheadBeat: number;
   activeMeasure: number;
+  activeStepNoteIds: Set<string>;
   noteStatuses: Record<string, NoteGradeStatus>;
   liveErrors: TrainingError[];
   lastRunReport: PracticeRunRecord | null;
@@ -134,6 +135,7 @@ export function TrainingView({
   countInBeat,
   playheadBeat,
   activeMeasure,
+  activeStepNoteIds,
   noteStatuses,
   liveErrors,
   lastRunReport,
@@ -234,6 +236,9 @@ export function TrainingView({
   const lhNoteCount = activePiece.notes.length - rhNoteCount;
 
   const activeExpectedIds = useMemo(() => {
+    if (isPracticing && practiceSettings.mode === 'wait' && !isPlayingPiece) {
+      return activeStepNoteIds;
+    }
     const ids = new Set<string>();
     const activeMidiSet = new Set<number>([
       ...pianoGuideState.expectedRh,
@@ -259,6 +264,9 @@ export function TrainingView({
     return ids;
   }, [
     activePiece.notes,
+    activeStepNoteIds,
+    isPlayingPiece,
+    isPracticing,
     noteStatuses,
     pianoGuideState.expectedLh,
     pianoGuideState.expectedRh,

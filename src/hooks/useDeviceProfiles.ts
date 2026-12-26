@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeviceProfile, PedalConfig, StudioSettings } from '../types/midi';
+import { DEFAULT_PEDALS, isLegacyDefaultTwoPedals } from './useDualPedals';
 
 const STORAGE_PROFILES_KEY = 'concert_midi_studio_profiles_v1';
+const STORAGE_PROFILES_MIGRATED_KEY = 'concert_midi_studio_profiles_migrated_v2';
 
 export function normalizeDeviceProfileId(deviceName: string): string {
   return deviceName.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -14,9 +16,26 @@ export function useDeviceProfiles() {
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, DeviceProfile>;
         if (parsed && typeof parsed === 'object') {
+          const alreadyMigrated = localStorage.getItem(STORAGE_PROFILES_MIGRATED_KEY) === '1';
+          if (!alreadyMigrated) {
+            localStorage.setItem(STORAGE_PROFILES_MIGRATED_KEY, '1');
+            const migrated: Record<string, DeviceProfile> = {};
+            for (const [id, profile] of Object.entries(parsed)) {
+              if (!profile.pedalDeviceName && isLegacyDefaultTwoPedals(profile.pedals)) {
+                migrated[id] = {
+                  ...profile,
+                  pedals: DEFAULT_PEDALS.map((p) => ({ ...p })),
+                };
+              } else {
+                migrated[id] = profile;
+              }
+            }
+            return migrated;
+          }
           return parsed;
         }
       }
+      localStorage.setItem(STORAGE_PROFILES_MIGRATED_KEY, '1');
     } catch {
       // Ignore storage errors
     }

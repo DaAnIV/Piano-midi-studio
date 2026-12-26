@@ -16,7 +16,8 @@ interface MidiConnectionsPanelProps {
   preferredPorts: PreferredMidiPorts;
   ledState: { keys: boolean; pedal: boolean; out: boolean };
   activePianoName: string | null;
-  activePedalDeviceName: string | null;
+  externalPedalDeviceName: string | null;
+  pianoPedalCount: number;
   activeProfileDeviceName: string | null;
   deviceProfiles: DeviceProfile[];
   onConnectBle: () => void;
@@ -39,7 +40,8 @@ export function MidiConnectionsPanel({
   preferredPorts,
   ledState,
   activePianoName,
-  activePedalDeviceName,
+  externalPedalDeviceName,
+  pianoPedalCount,
   activeProfileDeviceName,
   deviceProfiles,
   onConnectBle,
@@ -145,14 +147,14 @@ export function MidiConnectionsPanel({
             <Usb className="h-4 w-4 shrink-0" aria-hidden="true" />
             {usbConnected
               ? `Refresh USB MIDI (${midiInputs.length} In · ${midiOutputs.length} Out)`
-              : 'Connect USB MIDI / Pedals'}
+              : 'Connect USB MIDI'}
           </button>
         </div>
 
-        {/* Quiet inline active device names summary */}
+        {/* Clear hardware counts: Keyboard · Piano Pedal · External Pedals */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
           <span>
-            Piano:{' '}
+            Keyboard:{' '}
             <strong
               className={
                 activePianoName
@@ -160,20 +162,37 @@ export function MidiConnectionsPanel({
                   : 'font-normal text-slate-400 dark:text-slate-500'
               }
             >
-              {activePianoName ?? 'Not connected'}
+              {activePianoName ? `1 (${activePianoName})` : '0'}
             </strong>
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            Pedals:{' '}
+            Piano {activePianoName && pianoPedalCount > 1 && !externalPedalDeviceName ? 'Pedals' : 'Pedal'}:{' '}
             <strong
               className={
-                activePedalDeviceName
+                activePianoName
                   ? 'font-medium text-slate-800 dark:text-slate-200'
                   : 'font-normal text-slate-400 dark:text-slate-500'
               }
             >
-              {activePedalDeviceName ?? 'Not connected'}
+              {activePianoName
+                ? externalPedalDeviceName
+                  ? '1 (Built-in)'
+                  : `${pianoPedalCount} (Built-in)`
+                : '0'}
+            </strong>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            External Pedals:{' '}
+            <strong
+              className={
+                externalPedalDeviceName
+                  ? 'font-medium text-violet-700 dark:text-violet-300'
+                  : 'font-normal text-slate-400 dark:text-slate-500'
+              }
+            >
+              {externalPedalDeviceName ? `1 (${externalPedalDeviceName})` : '0'}
             </strong>
           </span>
         </div>
@@ -274,7 +293,7 @@ export function MidiConnectionsPanel({
             htmlFor="pedal-port"
             className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
           >
-            Pedal Interface Input (USB)
+            External Pedal Interface (USB)
           </label>
           <select
             id="pedal-port"
@@ -282,7 +301,7 @@ export function MidiConnectionsPanel({
             onChange={(e) => onUpdatePortRouting({ pedalInputId: e.target.value })}
             className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
           >
-            <option value="">None</option>
+            <option value="">None (use piano&apos;s built-in pedal)</option>
             {midiInputs.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
