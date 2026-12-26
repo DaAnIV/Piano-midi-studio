@@ -10,9 +10,14 @@ import type {
   TrainingPiece,
 } from '../types/training';
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
+import { deleteRawMusicXml } from '../utils/musicXmlCache';
 
 const STORAGE_PIECES_KEY = 'concert_midi_studio_training_pieces_v1';
 const STORAGE_HISTORY_KEY = 'concert_midi_studio_training_history_v1';
+
+function clampMidi(midi: number): number {
+  return Math.max(21, Math.min(108, Math.round(midi)));
+}
 
 const CHORD_GROUP_TOLERANCE_BEATS = 0.08;
 const TEMPO_HIT_WINDOW_MS = 150;
@@ -56,6 +61,15 @@ function loadPracticeHistory(): PracticeRunRecord[] {
 function matchesHand(note: ScoreNote, filter: HandFilter): boolean {
   if (filter === 'both') return true;
   return note.hand === filter;
+}
+
+/**
+ * Converts quarter-note BPM into milliseconds per score beat (e.g. in 9/8, 1 score beat = 1 eighth note = 0.5 quarter note).
+ */
+function getMsPerScoreBeat(piece: TrainingPiece, tempoScale: number): number {
+  const effectiveQuarterBpm = Math.max(24, piece.bpm * tempoScale);
+  const beatQuarterFactor = 4 / (piece.timeSignatureBeatType || 4);
+  return (60000 / effectiveQuarterBpm) * beatQuarterFactor;
 }
 
 function buildSteps(notes: ScoreNote[]): ChordStep[] {
@@ -103,7 +117,9 @@ export function useTrainingSession({
     mode: 'wait',
     handFilter: 'both',
     tempoScale: 1.0,
+    transposeSemitones: 0,
     sectionEnabled: false,
+    focusSectionOnly: false,
     loopEnabled: false,
     loopStartMeasure: 1,
     loopEndMeasure: activePiece?.totalMeasures ?? 8,
@@ -327,8 +343,7 @@ export function useTrainingSession({
       const p = pieceRef.current;
       const s = settingsRef.current;
       const range = measureRangeRef.current;
-      const effectiveBpm = Math.max(24, p.bpm * s.tempoScale);
-      const msPerBeat = 60000 / effectiveBpm;
+      const msPerBeat = getMsPerScoreBeat(p, s.tempoScale);
       const countInBeats = withCountIn ? p.timeSignatureBeats : 0;
       const now = performance.now();
 
@@ -358,6 +373,7 @@ export function useTrainingSession({
 
         // Trigger soft accompaniment for inactive hand if enabled
         if (settingsRef.current.playInactiveHand && settingsRef.current.handFilter !== 'both') {
+          const transpose = settingsRef.current.transposeSemitones || 0;
           for (const accomp of inactiveHandNotesRef.current) {
             if (
               !playedAccompIdsRef.current.has(accomp.id) &&
@@ -366,7 +382,7 @@ export function useTrainingSession({
             ) {
               playedAccompIdsRef.current.add(accomp.id);
               onPlayAccompanimentNote(
-                accomp.midi,
+                clampMidi(accomp.midi + transpose),
                 56,
                 Math.max(140, accomp.durationBeats * msPerBeat * 0.9)
               );
@@ -395,7 +411,7 @@ export function useTrainingSession({
               kind: 'missed-note',
               measure: n.measure,
               beat: n.beat,
-              expectedMidi: [n.midi],
+              expectedMidi: [clampMidi(n.midi + (settingsRef.current.transposeSemitones || 0))],
               hand: n.hand,
               timestampMs: Date.now(),
             });
@@ -457,8 +473,7 @@ export function useTrainingSession({
         const p = pieceRef.current;
         const s = settingsRef.current;
         const range = measureRangeRef.current;
-        const effectiveBpm = Math.max(24, p.bpm * s.tempoScale);
-        const msPerBeat = 60000 / effectiveBpm;
+        const msPerBeat = getMsPerScoreBeat(p, s.tempoScale);
 
         const deltaMs = Math.max(0, Math.min(120, frameNow - lastFrameNow));
         lastFrameNow = frameNow;
@@ -479,6 +494,7 @@ export function useTrainingSession({
         const nextStatuses: Record<string, NoteGradeStatus> = {};
         let anyChanged = false;
 
+        const transpose = s.transposeSemitones || 0;
         for (const n of practiceNotesRef.current) {
           if (n.startBeat < tempoStartBeatRef.current - 0.05) continue;
 
@@ -486,7 +502,7 @@ export function useTrainingSession({
             playedListenIdsRef.current.add(n.id);
             const velocity = n.hand === 'rh' ? 80 : 64;
             const durMs = Math.max(120, n.durationBeats * msPerBeat * 0.92);
-            onPlayAccompanimentNote(n.midi, velocity, durMs);
+            onPlayAccompanimentNote(clampMidi(n.midi + transpose), velocity, durMs);
           }
 
           if (currentBeat >= n.startBeat && currentBeat <= n.startBeat + Math.max(0.35, n.durationBeats)) {
@@ -668,9 +684,10 @@ export function useTrainingSession({
         const step = stepList[idx];
         if (!step) return;
 
+        const transpose = s.transposeSemitones || 0;
         // Check if midi matches an unhit expected note in current chord step
         const matchingNote = step.notes.find(
-          (n) => n.midi === midi && !matchedInStepRef.current.has(n.id)
+          (n) => clampMidi(n.midi + transpose) === midi && !matchedInStepRef.current.has(n.id)
         );
 
         if (matchingNote) {
@@ -688,12 +705,11 @@ export function useTrainingSession({
           if (matchedInStepRef.current.size >= step.notes.length) {
             // Play inactive hand accompaniment at this beat if isolating one hand
             if (s.playInactiveHand && s.handFilter !== 'both') {
-              const effectiveBpm = Math.max(24, p.bpm * s.tempoScale);
-              const msPerBeat = 60000 / effectiveBpm;
+              const msPerBeat = getMsPerScoreBeat(p, s.tempoScale);
               for (const accomp of inactiveHandNotesRef.current) {
                 if (Math.abs(accomp.startBeat - step.startBeat) <= CHORD_GROUP_TOLERANCE_BEATS) {
                   onPlayAccompanimentNote(
-                    accomp.midi,
+                    clampMidi(accomp.midi + transpose),
                     56,
                     Math.max(180, accomp.durationBeats * msPerBeat * 0.9)
                   );
@@ -735,7 +751,7 @@ export function useTrainingSession({
         flashKey('error', midi);
         const remainingExpected = step.notes
           .filter((n) => !matchedInStepRef.current.has(n.id))
-          .map((n) => n.midi);
+          .map((n) => clampMidi(n.midi + transpose));
         const err: TrainingError = {
           id: `err-wrong-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
           kind: 'wrong-note',
@@ -758,14 +774,14 @@ export function useTrainingSession({
         return;
       }
 
-      const effectiveBpm = Math.max(24, p.bpm * s.tempoScale);
-      const msPerBeat = 60000 / effectiveBpm;
+      const msPerBeat = getMsPerScoreBeat(p, s.tempoScale);
 
+      const transpose = s.transposeSemitones || 0;
       let bestNote: ScoreNote | null = null;
       let bestDeltaMs = Infinity;
 
       for (const n of practiceNotesRef.current) {
-        if (n.midi !== midi) continue;
+        if (clampMidi(n.midi + transpose) !== midi) continue;
         const currStatus = noteStatusesRef.current[n.id];
         if (currStatus && currStatus !== 'pending' && currStatus !== 'active') continue;
 
@@ -793,7 +809,7 @@ export function useTrainingSession({
             kind: nextStatus,
             measure: bestNote.measure,
             beat: bestNote.beat,
-            expectedMidi: [bestNote.midi],
+            expectedMidi: [clampMidi(bestNote.midi + transpose)],
             playedMidi: midi,
             timingDeltaMs: Math.round(bestDeltaMs),
             hand: bestNote.hand,
@@ -823,7 +839,7 @@ export function useTrainingSession({
         const approxBeat = Math.round(((currentBeat % p.timeSignatureBeats) + 1) * 4) / 4;
         const nearbyExpected = practiceNotesRef.current
           .filter((n) => Math.abs(n.startBeat - currentBeat) <= 0.75)
-          .map((n) => n.midi);
+          .map((n) => clampMidi(n.midi + transpose));
 
         const wrongErr: TrainingError = {
           id: `err-t-wrong-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -856,7 +872,9 @@ export function useTrainingSession({
       const found = pieces.find((p) => p.id === pieceId);
       setPracticeSettings((prev) => ({
         ...prev,
+        transposeSemitones: 0,
         sectionEnabled: false,
+        focusSectionOnly: false,
         loopEnabled: false,
         loopStartMeasure: 1,
         loopEndMeasure: found?.totalMeasures ?? 8,
@@ -886,7 +904,9 @@ export function useTrainingSession({
       setCountInBeat(0);
       setPracticeSettings((prev) => ({
         ...prev,
+        transposeSemitones: 0,
         sectionEnabled: false,
+        focusSectionOnly: false,
         loopEnabled: false,
         loopStartMeasure: 1,
         loopEndMeasure: piece.totalMeasures,
@@ -905,6 +925,7 @@ export function useTrainingSession({
 
   const deletePiece = useCallback(
     (pieceId: string) => {
+      void deleteRawMusicXml(pieceId);
       setUserPieces((prev) => prev.filter((p) => p.id !== pieceId));
       setHistory((prev) => prev.filter((h) => h.pieceId !== pieceId));
       if (selectedPieceId === pieceId) {
@@ -928,6 +949,7 @@ export function useTrainingSession({
           id: `custom-${Date.now()}`,
           title: `${current.title} (Edited)`,
           sourceType: 'musicxml',
+          hasRawMusicXml: false,
           createdAt: Date.now(),
         });
         setUserPieces((prev) => [cloned, ...prev]);
@@ -939,33 +961,45 @@ export function useTrainingSession({
 
   const updateNoteInActivePiece = useCallback(
     (noteId: string, partial: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>>) => {
-      mutateActivePiece((p) => ({
-        ...p,
-        notes: p.notes
-          .map((n) =>
-            n.id === noteId
-              ? {
-                  ...n,
-                  ...partial,
-                  midi:
-                    partial.midi !== undefined
-                      ? Math.max(21, Math.min(108, partial.midi))
-                      : n.midi,
-                }
-              : n
-          )
-          .sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi),
-      }));
+      mutateActivePiece((p) => {
+        if (p.hasRawMusicXml) {
+          void deleteRawMusicXml(p.id);
+        }
+        return {
+          ...p,
+          hasRawMusicXml: false,
+          notes: p.notes
+            .map((n) =>
+              n.id === noteId
+                ? {
+                    ...n,
+                    ...partial,
+                    midi:
+                      partial.midi !== undefined
+                        ? Math.max(21, Math.min(108, partial.midi))
+                        : n.midi,
+                  }
+                : n
+            )
+            .sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi),
+        };
+      });
     },
     [mutateActivePiece]
   );
 
   const deleteNoteInActivePiece = useCallback(
     (noteId: string) => {
-      mutateActivePiece((p) => ({
-        ...p,
-        notes: p.notes.filter((n) => n.id !== noteId),
-      }));
+      mutateActivePiece((p) => {
+        if (p.hasRawMusicXml) {
+          void deleteRawMusicXml(p.id);
+        }
+        return {
+          ...p,
+          hasRawMusicXml: false,
+          notes: p.notes.filter((n) => n.id !== noteId),
+        };
+      });
     },
     [mutateActivePiece]
   );
@@ -985,6 +1019,10 @@ export function useTrainingSession({
       const next: PracticeSettings = { ...prevSettings, ...partial };
       next.loopStartMeasure = Math.max(1, Math.min(maxM, next.loopStartMeasure));
       next.loopEndMeasure = Math.max(next.loopStartMeasure, Math.min(maxM, next.loopEndMeasure));
+      next.transposeSemitones = Math.max(-6, Math.min(6, Math.round(next.transposeSemitones || 0)));
+      if (!next.sectionEnabled) {
+        next.focusSectionOnly = false;
+      }
 
       settingsRef.current = next;
       const nextRange = next.sectionEnabled
@@ -1059,17 +1097,19 @@ export function useTrainingSession({
     onNotify('Cleared practice history for this piece');
   }, [activePiece.id, onNotify]);
 
-  // Compute live keyboard guide highlights
+  // Compute live keyboard guide highlights (shifted by active transposeSemitones)
   const pianoGuideState = useMemo<PianoGuideState>(() => {
     const expectedRh = new Set<number>();
     const expectedLh = new Set<number>();
+    const transpose = practiceSettings.transposeSemitones || 0;
 
     if (isPlayingPiece) {
       // Animate currently sounding RH & LH keys live during Play Piece (including Piano Out mode)
       for (const n of practiceNotes) {
         if (noteStatuses[n.id] === 'active') {
-          if (n.hand === 'rh') expectedRh.add(n.midi);
-          else expectedLh.add(n.midi);
+          const midi = clampMidi(n.midi + transpose);
+          if (n.hand === 'rh') expectedRh.add(midi);
+          else expectedLh.add(midi);
         }
       }
     } else if (practiceSettings.showKeyGuides && steps.length > 0) {
@@ -1078,8 +1118,9 @@ export function useTrainingSession({
         if (currentStep) {
           for (const n of currentStep.notes) {
             if (noteStatuses[n.id] === 'hit') continue;
-            if (n.hand === 'rh') expectedRh.add(n.midi);
-            else expectedLh.add(n.midi);
+            const midi = clampMidi(n.midi + transpose);
+            if (n.hand === 'rh') expectedRh.add(midi);
+            else expectedLh.add(midi);
           }
         }
       } else {
@@ -1089,8 +1130,9 @@ export function useTrainingSession({
           if (st && st !== 'pending' && st !== 'active') continue;
           const dist = n.startBeat - playheadBeat;
           if (dist >= -0.35 && dist <= 1.25) {
-            if (n.hand === 'rh') expectedRh.add(n.midi);
-            else expectedLh.add(n.midi);
+            const midi = clampMidi(n.midi + transpose);
+            if (n.hand === 'rh') expectedRh.add(midi);
+            else expectedLh.add(midi);
           }
         }
       }
@@ -1112,6 +1154,7 @@ export function useTrainingSession({
     practiceNotes,
     practiceSettings.mode,
     practiceSettings.showKeyGuides,
+    practiceSettings.transposeSemitones,
     steps,
   ]);
 

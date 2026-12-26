@@ -33,11 +33,12 @@ import {
   renderPdfPageHighRes,
   type PdfDocumentHandle,
 } from '../utils/pdfSheetRenderer';
+import { saveRawMusicXml } from '../utils/musicXmlCache';
 import {
   mergeAnalyzedPages,
   parseMidiFile,
   parseMusicXmlText,
-  parseMxlFile,
+  parseMxlFileWithRaw,
   type AnalyzedPageResult,
 } from '../utils/sheetParsers';
 import { GrandStaffView } from './GrandStaffView';
@@ -239,6 +240,7 @@ export function TrainingView({
       ...pianoGuideState.expectedLh,
     ]);
     if (activeMidiSet.size === 0) return ids;
+    const transpose = practiceSettings.transposeSemitones || 0;
 
     for (const n of activePiece.notes) {
       if (practiceSettings.handFilter !== 'both' && n.hand !== practiceSettings.handFilter) {
@@ -246,9 +248,10 @@ export function TrainingView({
       }
       const st = noteStatuses[n.id];
       if (st && st !== 'pending' && st !== 'active') continue;
+      const shiftedMidi = Math.max(21, Math.min(108, Math.round(n.midi + transpose)));
       if (
         Math.abs(n.startBeat - playheadBeat) <= (practiceSettings.mode === 'wait' ? 0.08 : 0.75) &&
-        activeMidiSet.has(n.midi)
+        activeMidiSet.has(shiftedMidi)
       ) {
         ids.add(n.id);
       }
@@ -262,6 +265,7 @@ export function TrainingView({
     playheadBeat,
     practiceSettings.handFilter,
     practiceSettings.mode,
+    practiceSettings.transposeSemitones,
   ]);
 
   const callSheetAnalysisApi = async (payload: {
@@ -297,12 +301,13 @@ export function TrainingView({
     const lower = file.name.toLowerCase();
 
     try {
-      // 1. Compressed MusicXML (.mxl) — 100% local in-browser
+      // 1. Compressed MusicXML (.mxl) — 100% local in-browser + raw XML cached for native OSMD engraving
       if (lower.endsWith('.mxl')) {
         setIsAnalyzing(true);
         setAnalysisStatus('Extracting compressed MusicXML (.mxl)…');
         const buffer = await file.arrayBuffer();
-        const piece = await parseMxlFile(buffer, file.name);
+        const { piece, rawXml } = await parseMxlFileWithRaw(buffer, file.name);
+        await saveRawMusicXml(piece.id, rawXml);
         onAddPiece(piece);
         setPendingPdf(null);
         setReferenceSheetUrl(null);
@@ -311,12 +316,13 @@ export function TrainingView({
         return;
       }
 
-      // 2. Plain MusicXML (.musicxml / .xml) — 100% local in-browser
+      // 2. Plain MusicXML (.musicxml / .xml) — 100% local in-browser + raw XML cached for native OSMD engraving
       if (lower.endsWith('.musicxml') || lower.endsWith('.xml')) {
         setIsAnalyzing(true);
         setAnalysisStatus('Parsing MusicXML score…');
         const text = await file.text();
         const piece = parseMusicXmlText(text, file.name);
+        await saveRawMusicXml(piece.id, text);
         onAddPiece(piece);
         setPendingPdf(null);
         setReferenceSheetUrl(null);
@@ -1293,7 +1299,9 @@ export function TrainingView({
         countInBeat={countInBeat}
         liveErrorCount={liveErrors.length}
         tempoScale={practiceSettings.tempoScale}
+        transposeSemitones={practiceSettings.transposeSemitones}
         sectionEnabled={practiceSettings.sectionEnabled}
+        focusSectionOnly={practiceSettings.focusSectionOnly}
         loopEnabled={practiceSettings.loopEnabled}
         loopStartMeasure={practiceSettings.loopStartMeasure}
         loopEndMeasure={practiceSettings.loopEndMeasure}
@@ -1311,7 +1319,15 @@ export function TrainingView({
         onToggleLoop={() =>
           onUpdatePracticeSettings({ loopEnabled: !practiceSettings.loopEnabled })
         }
+        onToggleFocusSectionOnly={() =>
+          onUpdatePracticeSettings({
+            focusSectionOnly: !practiceSettings.focusSectionOnly,
+          })
+        }
         onChangeTempoScale={(scale) => onUpdatePracticeSettings({ tempoScale: scale })}
+        onChangeTranspose={(semitones) =>
+          onUpdatePracticeSettings({ transposeSemitones: semitones })
+        }
         onUpdateNote={onUpdateNote}
         onDeleteNote={onDeleteNote}
         onAuditionNote={onAuditionNote}

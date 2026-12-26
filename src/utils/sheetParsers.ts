@@ -2,6 +2,7 @@ import { unzipSync, strFromU8 } from 'fflate';
 import type {
   AccidentalKind,
   HandId,
+  KeySignatureChange,
   ScoreNote,
   ScoreSourceType,
   TrainingPiece,
@@ -87,6 +88,7 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
   let bpm = 96;
   let maxMeasureCount = 1;
   const notes: ScoreNote[] = [];
+  const keyChangesMap = new Map<number, number>();
 
   // Process up to 2 piano parts (either 1 grand-staff part with staff 1 & 2, or 2 separate hand parts)
   const activeParts = parts.slice(0, 2);
@@ -114,9 +116,13 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
           if (Number.isFinite(parsedDiv) && parsedDiv > 0) divisions = parsedDiv;
         }
         const fifthsText = attrEl.querySelector('key > fifths')?.textContent;
-        if (fifthsText && mIdx === 0 && partIndex === 0) {
+        if (fifthsText && partIndex === 0) {
           const f = parseInt(fifthsText, 10);
-          if (Number.isFinite(f)) keyFifths = clamp(f, -7, 7);
+          if (Number.isFinite(f)) {
+            const clampedF = clamp(f, -7, 7);
+            if (mIdx === 0) keyFifths = clampedF;
+            keyChangesMap.set(measureNum, clampedF);
+          }
         }
         const beatsText = attrEl.querySelector('time > beats')?.textContent;
         const beatTypeText = attrEl.querySelector('time > beat-type')?.textContent;
@@ -256,6 +262,10 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
   const rhCount = notes.filter((n) => n.hand === 'rh').length;
   const lhCount = notes.filter((n) => n.hand === 'lh').length;
 
+  const keyChanges: KeySignatureChange[] = Array.from(keyChangesMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([measure, fifths]) => ({ measure, fifths }));
+
   return {
     id: `mxml-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title,
@@ -263,6 +273,7 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
     sourceType: 'musicxml',
     keySignatureFifths: keyFifths,
     keySignatureLabel: fifthsToKeyLabel(keyFifths),
+    keyChanges: keyChanges.length > 0 ? keyChanges : undefined,
     timeSignatureBeats: timeBeats,
     timeSignatureBeatType: timeBeatType,
     bpm,
@@ -273,17 +284,18 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
     notes,
     analysisNotes: `Parsed locally from MusicXML · ${notes.length} notes (${rhCount} RH, ${lhCount} LH) with exact score timing.`,
     createdAt: Date.now(),
+    hasRawMusicXml: true,
   };
 }
 
 /**
  * Decompresses a .mxl (Compressed MusicXML ZIP archive) 100% locally in the browser
- * and parses the root MusicXML score inside.
+ * and returns both the parsed TrainingPiece and the unmodified MusicXML string for OSMD.
  */
-export async function parseMxlFile(
+export async function parseMxlFileWithRaw(
   arrayBuffer: ArrayBuffer,
   fileName: string
-): Promise<TrainingPiece> {
+): Promise<{ piece: TrainingPiece; rawXml: string }> {
   let archive: Record<string, Uint8Array>;
   try {
     archive = unzipSync(new Uint8Array(arrayBuffer));
@@ -316,8 +328,17 @@ export async function parseMxlFile(
     throw new Error('No MusicXML score found inside this .mxl archive.');
   }
 
-  const xmlText = strFromU8(archive[rootPath]);
-  return parseMusicXmlText(xmlText, fileName);
+  const rawXml = strFromU8(archive[rootPath]);
+  const piece = parseMusicXmlText(rawXml, fileName);
+  return { piece, rawXml };
+}
+
+export async function parseMxlFile(
+  arrayBuffer: ArrayBuffer,
+  fileName: string
+): Promise<TrainingPiece> {
+  const { piece } = await parseMxlFileWithRaw(arrayBuffer, fileName);
+  return piece;
 }
 
 /**
@@ -342,10 +363,13 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
 
   let offset = 8 + headerLen;
   let bpm = 104;
+  let hasOpeningTempo = false;
+  let hasOpeningTimeSig = false;
   let timeBeats = 4;
   let timeBeatType = 4;
-  let keyFifths = 0;
   let foundTrackName = '';
+
+  const rawKeyEvents: Array<{ tick: number; fifths: number }> = [];
 
   interface RawMidiNote {
     trackIndex: number;
@@ -408,19 +432,27 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
         if (metaType === 0x51 && len === 3 && pos.idx + 3 <= trackEnd) {
           const usPerQuarter =
             (bytes[pos.idx] << 16) | (bytes[pos.idx + 1] << 8) | bytes[pos.idx + 2];
-          if (usPerQuarter > 0) {
+          // Keep the opening tempo rather than letting trailing ritardandos overwrite base BPM
+          if (usPerQuarter > 0 && !hasOpeningTempo) {
             bpm = clamp(Math.round(60_000_000 / usPerQuarter), 36, 220);
+            hasOpeningTempo = true;
           }
         } else if (metaType === 0x58 && len >= 2 && pos.idx + 2 <= trackEnd) {
-          timeBeats = clamp(bytes[pos.idx], 1, 12);
-          const denomPow = bytes[pos.idx + 1];
-          const denom = Math.pow(2, denomPow);
-          timeBeatType = [2, 4, 8, 16].includes(denom) ? denom : 4;
+          if (!hasOpeningTimeSig) {
+            timeBeats = clamp(bytes[pos.idx], 1, 12);
+            const denomPow = bytes[pos.idx + 1];
+            const denom = Math.pow(2, denomPow);
+            timeBeatType = [2, 4, 8, 16].includes(denom) ? denom : 4;
+            hasOpeningTimeSig = true;
+          }
         } else if (metaType === 0x59 && len >= 1 && pos.idx < trackEnd) {
           const signedFifths = bytes[pos.idx] > 127 ? bytes[pos.idx] - 256 : bytes[pos.idx];
-          keyFifths = clamp(signedFifths, -7, 7);
+          rawKeyEvents.push({ tick: absTick, fifths: clamp(signedFifths, -7, 7) });
         } else if (metaType === 0x03 && !foundTrackName && len > 0) {
-          const decoded = new TextDecoder().decode(bytes.slice(pos.idx, metaEnd)).trim();
+          const decoded = new TextDecoder()
+            .decode(bytes.slice(pos.idx, metaEnd))
+            .replace(/\0/g, '')
+            .trim();
           if (decoded && decoded.length > 1) foundTrackName = decoded;
         }
 
@@ -462,7 +494,7 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
             trackIndex: t,
             midi,
             startTick,
-            endTick: Math.max(startTick + Math.round(ticksPerQuarter / 4), absTick),
+            endTick: Math.max(startTick + Math.round(ticksPerQuarter / 6), absTick),
           });
           tracksWithNotes.add(t);
         }
@@ -495,40 +527,78 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
   }
 
   const ticksPerBeat = ticksPerQuarter * (4 / timeBeatType);
+  const ticksPerMeasure = ticksPerBeat * timeBeats;
+
   // Shift earliest note to beat 0 if the MIDI starts with long leading silence (> 2 measures)
   const minTick = rawNotes.reduce((min, n) => Math.min(min, n.startTick), Infinity);
-  const trimTicks = minTick > ticksPerBeat * timeBeats * 2 ? minTick : 0;
+  const trimTicks = minTick > ticksPerMeasure * 2 ? Math.floor(minTick / ticksPerMeasure) * ticksPerMeasure : 0;
 
-  // Quantize to 16th-note grid (0.25 beat) for clean staff readability
-  const notes: ScoreNote[] = rawNotes
-    .map((n, idx) => {
-      const startBeatRaw = (n.startTick - trimTicks) / ticksPerBeat;
-      const quantizedStart = Math.max(0, Math.round(startBeatRaw * 4) / 4);
-      const durRaw = (n.endTick - n.startTick) / ticksPerBeat;
-      const durationBeats = clamp(Math.round(durRaw * 4) / 4 || 0.5, 0.25, timeBeats * 2);
+  // Resolve opening key signature & all mid-piece key signature changes (e.g. Db Major -> E Major -> Db Major)
+  const keyByMeasure = new Map<number, number>();
+  for (const ke of rawKeyEvents) {
+    const measureNum = Math.max(1, Math.floor(Math.max(0, ke.tick - trimTicks) / ticksPerMeasure) + 1);
+    keyByMeasure.set(measureNum, ke.fifths);
+  }
+  const keyChanges: KeySignatureChange[] = Array.from(keyByMeasure.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([measure, fifths]) => ({ measure, fifths }));
+  const keyFifths = keyChanges[0]?.fifths ?? 0;
 
-      const measure = Math.floor(quantizedStart / timeBeats) + 1;
-      const beat = roundBeat((quantizedStart % timeBeats) + 1);
-
-      let hand: HandId;
-      if (rhTrackIdx !== null && lhTrackIdx !== null) {
-        hand = n.trackIndex === lhTrackIdx ? 'lh' : 'rh';
-      } else {
-        hand = n.midi < 60 ? 'lh' : 'rh';
+  // Snap expressive MIDI durations cleanly to standard musical values (in quarter-note equivalents)
+  const STANDARD_QUARTER_DURS = [0.25, 0.375, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 4.5, 6.0];
+  const snapScoreDuration = (rawScoreBeats: number): number => {
+    const quarterFactor = 4 / timeBeatType;
+    const rawQuarters = rawScoreBeats * quarterFactor;
+    let bestQ = rawQuarters;
+    let bestDiff = Infinity;
+    for (const candidate of STANDARD_QUARTER_DURS) {
+      const diff = Math.abs(rawQuarters - candidate);
+      if (diff < bestDiff && diff <= candidate * 0.2) {
+        bestDiff = diff;
+        bestQ = candidate;
       }
+    }
+    const snappedScoreBeats = bestQ / quarterFactor;
+    return clamp(Math.round(snappedScoreBeats * 4) / 4 || 0.5, 0.25, timeBeats * 2);
+  };
 
-      return {
-        id: `mid-${idx}`,
-        midi: n.midi,
-        measure,
-        beat,
-        startBeat: roundBeat(quantizedStart),
-        durationBeats,
-        hand,
-        accidental: null,
-      };
-    })
-    .sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
+  // Quantize to 16th/32nd musical grid for clean staff engraving
+  const seenNoteKeys = new Set<string>();
+  const notes: ScoreNote[] = [];
+
+  rawNotes.forEach((n, idx) => {
+    const startBeatRaw = (n.startTick - trimTicks) / ticksPerBeat;
+    const quantizedStart = Math.max(0, Math.round(startBeatRaw * 4) / 4);
+    const durRaw = (n.endTick - n.startTick) / ticksPerBeat;
+    const durationBeats = snapScoreDuration(durRaw);
+
+    const measure = Math.floor(quantizedStart / timeBeats) + 1;
+    const beat = roundBeat((quantizedStart % timeBeats) + 1);
+
+    let hand: HandId;
+    if (rhTrackIdx !== null && lhTrackIdx !== null) {
+      hand = n.trackIndex === lhTrackIdx ? 'lh' : 'rh';
+    } else {
+      hand = n.midi < 60 ? 'lh' : 'rh';
+    }
+
+    const dedupKey = `${hand}-${roundBeat(quantizedStart)}-${n.midi}`;
+    if (seenNoteKeys.has(dedupKey)) return;
+    seenNoteKeys.add(dedupKey);
+
+    notes.push({
+      id: `mid-${idx}`,
+      midi: n.midi,
+      measure,
+      beat,
+      startBeat: roundBeat(quantizedStart),
+      durationBeats,
+      hand,
+      accidental: null,
+    });
+  });
+
+  notes.sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
 
   const totalMeasures = notes.reduce((m, n) => Math.max(m, n.measure), 1);
   const rhCount = notes.filter((n) => n.hand === 'rh').length;
@@ -541,6 +611,7 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
     sourceType: 'midi',
     keySignatureFifths: keyFifths,
     keySignatureLabel: fifthsToKeyLabel(keyFifths),
+    keyChanges: keyChanges.length > 0 ? keyChanges : undefined,
     timeSignatureBeats: timeBeats,
     timeSignatureBeatType: timeBeatType,
     bpm,
@@ -548,7 +619,7 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
     notes,
     analysisNotes: `Parsed locally from Standard MIDI · ${notes.length} notes (${rhCount} RH, ${lhCount} LH)${
       rhTrackIdx !== null ? ' using 2-track hand split' : ' split at Middle C'
-    }.`,
+    }${keyChanges.length > 1 ? ` · ${keyChanges.length} key sections` : ''}.`,
     createdAt: Date.now(),
   };
 }
