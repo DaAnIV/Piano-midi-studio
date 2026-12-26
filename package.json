@@ -19,6 +19,7 @@
     "express": "^4.21.2",
     "fflate": "^0.8.4",
     "lucide-react": "^0.546.0",
+    "opensheetmusicdisplay": "^3.0.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

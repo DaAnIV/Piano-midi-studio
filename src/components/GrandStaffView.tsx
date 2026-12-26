@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BookOpen,
+  Focus,
+  GalleryHorizontalEnd,
+  Loader2,
   Maximize2,
   Minimize2,
   Play,
@@ -14,14 +18,33 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import type {
+  OpenSheetMusicDisplay as OsmdInstance,
+  GraphicalMeasure,
+  GraphicalNote,
+  VexFlowGraphicalNote,
+} from 'opensheetmusicdisplay';
 import type { ThemeMode } from '../types/midi';
 import type {
   HandFilter,
+  HandId,
   NoteGradeStatus,
   ScoreNote,
   TrainingPiece,
 } from '../types/training';
 import { midiToNoteName } from '../utils/midiProtocol';
+import { getRawMusicXml } from '../utils/musicXmlCache';
+import { trainingPieceToMusicXml } from '../utils/musicXmlSerializer';
+
+type OsmdModule = typeof import('opensheetmusicdisplay');
+
+let cachedOsmdModulePromise: Promise<OsmdModule> | null = null;
+function loadOsmdModule(): Promise<OsmdModule> {
+  if (!cachedOsmdModulePromise) {
+    cachedOsmdModulePromise = import('opensheetmusicdisplay');
+  }
+  return cachedOsmdModulePromise;
+}
 
 interface GrandStaffViewProps {
   piece: TrainingPiece;
@@ -37,7 +60,9 @@ interface GrandStaffViewProps {
   countInBeat: number;
   liveErrorCount: number;
   tempoScale: number;
+  transposeSemitones: number;
   sectionEnabled: boolean;
+  focusSectionOnly: boolean;
   loopEnabled: boolean;
   loopStartMeasure: number;
   loopEndMeasure: number;
@@ -51,7 +76,9 @@ interface GrandStaffViewProps {
   onResetPractice: () => void;
   onChangeHandFilter: (hand: HandFilter) => void;
   onToggleLoop: () => void;
+  onToggleFocusSectionOnly: () => void;
   onChangeTempoScale: (scale: number) => void;
+  onChangeTranspose: (semitones: number) => void;
   onUpdateNote: (
     noteId: string,
     partial: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>>
@@ -60,106 +87,107 @@ interface GrandStaffViewProps {
   onAuditionNote: (midi: number) => void;
 }
 
-// Diatonic step lookup from pitch class (0..11) for sharp keys vs flat keys
-// C=0, D=1, E=2, F=3, G=4, A=5, B=6
-const SHARP_PITCH_MAP: Array<{ step: number; acc: 'sharp' | null }> = [
-  { step: 0, acc: null },
-  { step: 0, acc: 'sharp' },
-  { step: 1, acc: null },
-  { step: 1, acc: 'sharp' },
-  { step: 2, acc: null },
-  { step: 3, acc: null },
-  { step: 3, acc: 'sharp' },
-  { step: 4, acc: null },
-  { step: 4, acc: 'sharp' },
-  { step: 5, acc: null },
-  { step: 5, acc: 'sharp' },
-  { step: 6, acc: null },
-];
+type ScoreLayoutMode = 'page' | 'strip';
 
-const FLAT_PITCH_MAP: Array<{ step: number; acc: 'flat' | null }> = [
-  { step: 0, acc: null },
-  { step: 1, acc: 'flat' },
-  { step: 1, acc: null },
-  { step: 2, acc: 'flat' },
-  { step: 2, acc: null },
-  { step: 3, acc: null },
-  { step: 4, acc: 'flat' },
-  { step: 4, acc: null },
-  { step: 5, acc: 'flat' },
-  { step: 5, acc: null },
-  { step: 6, acc: 'flat' },
-  { step: 6, acc: null },
-];
-
-// Order of diatonic steps affected by key signature fifths
-const SHARP_ORDER_STEPS = [3, 0, 4, 1, 5, 2, 6]; // F C G D A E B
-const FLAT_ORDER_STEPS = [6, 2, 5, 1, 4, 0, 3]; // B E A D G C F
-
-// Treble & bass key signature vertical positions (diatonic step relative to C0)
-const TREBLE_SHARP_DIATONIC = [38, 35, 39, 36, 33, 37, 34]; // F5 C5 G5 D5 A4 E5 B4
-const TREBLE_FLAT_DIATONIC = [34, 37, 33, 36, 32, 35, 31]; // B4 E5 A4 D5 G4 C5 F4
-const BASS_SHARP_DIATONIC = [24, 21, 25, 22, 19, 23, 20]; // F3 C3 G3 D3 A2 E3 B2
-const BASS_FLAT_DIATONIC = [20, 23, 19, 22, 18, 21, 17]; // B2 E3 A2 D3 G2 C3 F2
-
-const LINE_SPACING = 10; // px between staff lines
-const HALF_STEP_Y = LINE_SPACING / 2; // 5px per diatonic step
-const TREBLE_TOP_Y = 46; // F5 (diatonic 38)
-const TREBLE_BOTTOM_Y = TREBLE_TOP_Y + LINE_SPACING * 4; // E4 (diatonic 30) = 86
-const BASS_TOP_Y = 148; // A3 (diatonic 26)
-const BASS_BOTTOM_Y = BASS_TOP_Y + LINE_SPACING * 4; // G2 (diatonic 18) = 188
-const SVG_HEIGHT = 236;
-
-function midiToDiatonic(
-  midi: number,
-  keyFifths: number
-): { diatonic: number; displayedAccidental: '♯' | '♭' | '♮' | null } {
-  const pc = ((midi % 12) + 12) % 12;
-  const octave = Math.floor(midi / 12) - 1;
-  const useFlats = keyFifths < 0;
-  const mapped = useFlats ? FLAT_PITCH_MAP[pc] : SHARP_PITCH_MAP[pc];
-  const diatonic = octave * 7 + mapped.step;
-
-  const keySharps = new Set(
-    keyFifths > 0 ? SHARP_ORDER_STEPS.slice(0, Math.min(7, keyFifths)) : []
-  );
-  const keyFlats = new Set(
-    keyFifths < 0 ? FLAT_ORDER_STEPS.slice(0, Math.min(7, Math.abs(keyFifths))) : []
-  );
-
-  let displayedAccidental: '♯' | '♭' | '♮' | null = null;
-  if (mapped.acc === 'sharp' && !keySharps.has(mapped.step)) {
-    displayedAccidental = '♯';
-  } else if (mapped.acc === 'flat' && !keyFlats.has(mapped.step)) {
-    displayedAccidental = '♭';
-  } else if (mapped.acc === null && (keySharps.has(mapped.step) || keyFlats.has(mapped.step))) {
-    displayedAccidental = '♮';
-  }
-
-  return { diatonic, displayedAccidental };
+interface BeatAnchor {
+  beatOffset: number;
+  x: number;
 }
 
-function diatonicToY(diatonic: number, hand: 'rh' | 'lh'): number {
-  if (hand === 'rh') {
-    // E4 (diatonic 30) sits on TREBLE_BOTTOM_Y
-    return TREBLE_BOTTOM_Y - (diatonic - 30) * HALF_STEP_Y;
-  }
-  // G2 (diatonic 18) sits on BASS_BOTTOM_Y
-  return BASS_BOTTOM_Y - (diatonic - 18) * HALF_STEP_Y;
+interface IndexedMeasureBox {
+  measureNum: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  anchors: BeatAnchor[];
 }
 
-function getLedgerLinesY(diatonic: number, hand: 'rh' | 'lh'): number[] {
-  const ys: number[] = [];
-  if (hand === 'rh') {
-    // Staff covers 30 (E4) to 38 (F5)
-    for (let d = 28; d >= diatonic; d -= 2) ys.push(diatonicToY(d, 'rh'));
-    for (let d = 40; d <= diatonic; d += 2) ys.push(diatonicToY(d, 'rh'));
-  } else {
-    // Staff covers 18 (G2) to 26 (A3)
-    for (let d = 16; d >= diatonic; d -= 2) ys.push(diatonicToY(d, 'lh'));
-    for (let d = 28; d <= diatonic; d += 2) ys.push(diatonicToY(d, 'lh'));
+interface IndexedNoteEntry {
+  noteId: string;
+  svgGroups: SVGGElement[];
+}
+
+interface RenderProgressState {
+  rendered: number;
+  total: number;
+  done: boolean;
+}
+
+const INCREMENTAL_BATCH_MEASURES = 12;
+
+function clampMidi(midi: number): number {
+  return Math.max(21, Math.min(108, Math.round(midi)));
+}
+
+function getDefaultZoomForWidth(widthPx: number): number {
+  if (widthPx < 440) return 0.72;
+  if (widthPx < 680) return 0.84;
+  if (widthPx < 960) return 0.94;
+  return 1.0;
+}
+
+function interpolatePlayheadX(
+  box: IndexedMeasureBox,
+  beatOffsetInMeasure: number,
+  timeBeats: number
+): number {
+  const safeLeft = box.left + Math.min(26, box.width * 0.14);
+  const safeRight = box.left + box.width - Math.min(14, box.width * 0.08);
+  const clampedBeat = Math.max(0, Math.min(timeBeats, beatOffsetInMeasure));
+
+  if (box.anchors.length === 0) {
+    const frac = timeBeats > 0 ? clampedBeat / timeBeats : 0;
+    return safeLeft + frac * Math.max(8, safeRight - safeLeft);
   }
-  return ys;
+
+  const anchors = box.anchors;
+  if (clampedBeat <= anchors[0].beatOffset) {
+    return anchors[0].x;
+  }
+
+  for (let i = 0; i < anchors.length - 1; i++) {
+    const a = anchors[i];
+    const b = anchors[i + 1];
+    if (clampedBeat >= a.beatOffset && clampedBeat <= b.beatOffset) {
+      const span = b.beatOffset - a.beatOffset;
+      if (span <= 0.0001) return a.x;
+      const t = (clampedBeat - a.beatOffset) / span;
+      return a.x + t * (b.x - a.x);
+    }
+  }
+
+  const last = anchors[anchors.length - 1];
+  const remainingBeats = Math.max(0.25, timeBeats - last.beatOffset);
+  const frac = Math.max(0, Math.min(1, (clampedBeat - last.beatOffset) / remainingBeats));
+  return last.x + frac * Math.max(0, safeRight - last.x);
+}
+
+/**
+ * Applies color and opacity cleanly to a VexFlow-rendered note SVG group in < 1ms
+ * with zero OSMD layout reflow.
+ */
+function styleVexFlowNoteGroup(
+  group: SVGGElement,
+  color: string,
+  opacity: number,
+  isHighlighted: boolean
+) {
+  group.style.opacity = String(opacity);
+  group.style.color = color;
+  group.style.filter = isHighlighted ? `drop-shadow(0 0 3px ${color})` : '';
+
+  const shapes = group.querySelectorAll<SVGElement>('path, ellipse, circle, rect, line, polygon, text');
+  shapes.forEach((shape) => {
+    const fill = shape.getAttribute('fill');
+    const stroke = shape.getAttribute('stroke');
+    if (fill !== 'none') {
+      shape.style.fill = color;
+    }
+    if (stroke && stroke !== 'none') {
+      shape.style.stroke = color;
+    }
+  });
 }
 
 export function GrandStaffView({
@@ -176,7 +204,9 @@ export function GrandStaffView({
   countInBeat,
   liveErrorCount,
   tempoScale,
+  transposeSemitones,
   sectionEnabled,
+  focusSectionOnly,
   loopEnabled,
   loopStartMeasure,
   loopEndMeasure,
@@ -190,17 +220,74 @@ export function GrandStaffView({
   onResetPractice,
   onChangeHandFilter,
   onToggleLoop,
+  onToggleFocusSectionOnly,
   onChangeTempoScale,
+  onChangeTranspose,
   onUpdateNote,
   onDeleteNote,
   onAuditionNote,
 }: GrandStaffViewProps) {
   const containerRef = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const osmdHostRef = useRef<HTMLDivElement | null>(null);
+  const osmdInstanceRef = useRef<OsmdInstance | null>(null);
   const nativeFsActiveRef = useRef(false);
+
+  const noteSvgMapRef = useRef<Map<string, IndexedNoteEntry>>(new Map());
+  const measureBoxesRef = useRef<IndexedMeasureBox[]>([]);
+  const lastScrolledTopRef = useRef<number>(-1);
+  const renderGenerationRef = useRef<number>(0);
+
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [selectedNoteBox, setSelectedNoteBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [layoutMode, setLayoutMode] = useState<ScoreLayoutMode>('page');
   const [isFullScreen, setIsFullScreen] = useState(false);
-  const [fullScreenZoom, setFullScreenZoom] = useState<number>(1.45);
+  const [zoomScale, setZoomScale] = useState<number>(() =>
+    typeof window !== 'undefined' ? getDefaultZoomForWidth(window.innerWidth) : 0.95
+  );
+  const [containerWidth, setContainerWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.max(320, window.innerWidth - 40) : 920
+  );
+  const [isLoadingScore, setIsLoadingScore] = useState<boolean>(true);
+  const [renderNotice, setRenderNotice] = useState<string | null>(null);
+  const [measureBoxes, setMeasureBoxes] = useState<IndexedMeasureBox[]>([]);
+  const [renderProgress, setRenderProgress] = useState<RenderProgressState>({
+    rendered: 0,
+    total: piece.totalMeasures,
+    done: false,
+  });
+
+  // Reset selected note when piece changes
+  useEffect(() => {
+    setSelectedNoteId(null);
+    setSelectedNoteBox(null);
+  }, [piece.id]);
+
+  // Debounced ResizeObserver for responsive OSMD re-layout
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let timer: number | null = null;
+    const handleResize = () => {
+      const nextW = Math.max(300, Math.round(el.clientWidth));
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        setContainerWidth((prev) => (Math.abs(prev - nextW) >= 18 ? nextW : prev));
+      }, 180);
+    };
+    handleResize();
+    const ro = new ResizeObserver(handleResize);
+    ro.observe(el);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, [isFullScreen]);
 
   const exitFullScreen = useCallback(() => {
     setIsFullScreen(false);
@@ -220,13 +307,11 @@ export function GrandStaffView({
           nativeFsActiveRef.current = true;
         })
         .catch(() => {
-          // Fallback gracefully to fixed full-viewport music stand overlay (iOS / iframe)
           nativeFsActiveRef.current = false;
         });
     }
   }, []);
 
-  // Sync native browser fullscreen exit (e.g. Esc or system gesture)
   useEffect(() => {
     const handleFsChange = () => {
       const isNativeFs = Boolean(document.fullscreenElement);
@@ -239,19 +324,14 @@ export function GrandStaffView({
     return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
 
-  // Escape key & body scroll lock while full-screen music stand is open
   useEffect(() => {
     if (!isFullScreen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        exitFullScreen();
-      }
+      if (e.key === 'Escape') exitFullScreen();
     };
     window.addEventListener('keydown', handleKeyDown);
-
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
@@ -263,171 +343,709 @@ export function GrandStaffView({
     [piece.notes, selectedNoteId]
   );
 
-  // Horizontal spacing calibrated for legible reading on mobile, tablet, and desktop
-  const keySigWidth = Math.abs(piece.keySignatureFifths) * 9;
-  const headerWidth = 86 + keySigWidth;
-  const beatWidth = 56;
-  const measureWidth = Math.max(150, piece.timeSignatureBeats * beatWidth);
-  const totalWidth = headerWidth + piece.totalMeasures * measureWidth + 32;
+  // Stable content signature so Quick-Fix note edits trigger a clean re-engrave
+  const pieceRenderSignature = useMemo(() => {
+    let hash = piece.notes.length * 31 + piece.bpm * 7 + piece.totalMeasures * 13;
+    for (let i = 0; i < piece.notes.length; i++) {
+      const n = piece.notes[i];
+      hash = (hash * 33 + n.midi + (n.hand === 'rh' ? 1 : 2) * 19 + Math.round(n.startBeat * 8)) >>> 0;
+    }
+    return `${piece.id}|${piece.hasRawMusicXml ? 'raw' : 'gen'}|${piece.title}|${hash}`;
+  }, [piece]);
 
-  const staffScale = isFullScreen ? fullScreenZoom : 1;
-  const renderedWidth = Math.round(totalWidth * staffScale);
-  const renderedHeight = Math.round(SVG_HEIGHT * staffScale);
-
-  const beatToX = (globalBeat: number): number => {
-    const measureIdx = Math.floor(globalBeat / piece.timeSignatureBeats);
-    const beatInMeasure = globalBeat - measureIdx * piece.timeSignatureBeats;
-    return (
-      headerWidth +
-      measureIdx * measureWidth +
-      22 +
-      (beatInMeasure / piece.timeSignatureBeats) * (measureWidth - 30)
-    );
+  // Keep latest live-styling state in refs so OSMD's OnRender callback always applies fresh colors
+  const liveStylePropsRef = useRef({
+    piece,
+    theme,
+    handFilter,
+    sectionEnabled,
+    loopStartMeasure,
+    loopEndMeasure,
+    noteStatuses,
+    activeExpectedIds,
+    selectedNoteId,
+  });
+  liveStylePropsRef.current = {
+    piece,
+    theme,
+    handFilter,
+    sectionEnabled,
+    loopStartMeasure,
+    loopEndMeasure,
+    noteStatuses,
+    activeExpectedIds,
+    selectedNoteId,
   };
 
-  const playheadX = beatToX(Math.max(0, playheadBeat));
-  const scaledPlayheadX = playheadX * staffScale;
+  /**
+   * Direct zero-reflow SVG DOM coloring pass (< 1ms).
+   * Colors hits green, missed red, early/late amber, active targets sky/violet,
+   * and dims inactive hands or out-of-section measures.
+   */
+  const applyLiveNoteStyles = useCallback(() => {
+    const {
+      piece: curPiece,
+      theme: curTheme,
+      handFilter: curHand,
+      sectionEnabled: curSection,
+      loopStartMeasure: curStart,
+      loopEndMeasure: curEnd,
+      noteStatuses: curStatuses,
+      activeExpectedIds: curActive,
+      selectedNoteId: curSelected,
+    } = liveStylePropsRef.current;
 
-  // Live-following auto-scroll: continuous 60fps glide during Play Piece / Tempo Mode, smooth step in Wait Mode
-  useEffect(() => {
-    const container = scrollRef.current;
-    if (!container) return;
-    const viewW = container.clientWidth;
-    const currentLeft = container.scrollLeft;
-    const leadRatio = isFullScreen ? 0.28 : 0.32;
-    const targetLeft = Math.max(0, scaledPlayheadX - viewW * leadRatio);
+    const isDark = curTheme === 'dark';
+    const defaultInk = isDark ? '#eef2f7' : '#0f172a';
+    const inactiveInk = isDark ? '#64748b' : '#94a3b8';
+    const map = noteSvgMapRef.current;
+    if (map.size === 0) return;
 
-    if (continuousFollow) {
-      // Smooth 60fps teleprompter-style tracking once playhead passes the lead point
-      if (scaledPlayheadX > viewW * leadRatio || currentLeft > 0) {
-        container.scrollLeft = targetLeft;
-      }
-      return;
-    }
+    const noteById = new Map<string, ScoreNote>();
+    for (const n of curPiece.notes) noteById.set(n.id, n);
 
-    if (scaledPlayheadX < currentLeft + 48 || scaledPlayheadX > currentLeft + viewW * 0.72) {
-      container.scrollTo({
-        left: targetLeft,
-        behavior: isPracticing ? 'smooth' : 'auto',
-      });
-    }
-  }, [continuousFollow, isFullScreen, isPracticing, scaledPlayheadX]);
+    let nextSelectedRect: { left: number; top: number; width: number; height: number } | null = null;
+    const hostRect = osmdHostRef.current?.getBoundingClientRect() ?? null;
 
-  // Re-center playhead immediately when entering full screen or changing zoom
-  useEffect(() => {
-    const container = scrollRef.current;
-    if (!container) return;
-    const viewW = container.clientWidth;
-    const leadRatio = isFullScreen ? 0.28 : 0.32;
-    container.scrollLeft = Math.max(0, scaledPlayheadX - viewW * leadRatio);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFullScreen, fullScreenZoom]);
+    map.forEach((entry, noteId) => {
+      const note = noteById.get(noteId);
+      if (!note) return;
 
-  // Dual-theme palette tokens for crisp music-stand contrast
-  const isDark = theme === 'dark';
-  const staffLineColor = isDark ? '#334155' : '#94a3b8';
-  const barlineColor = isDark ? '#475569' : '#64748b';
-  const clefColor = isDark ? '#cbd5e1' : '#1e293b';
-  const measureLabelColor = isDark ? '#94a3b8' : '#64748b';
-  const defaultNoteColor = isDark ? '#e2e8f0' : '#0f172a';
-  const inactiveNoteColor = isDark ? '#475569' : '#94a3b8';
+      const isPracticeHand = curHand === 'both' || note.hand === curHand;
+      const isInSection = !curSection || (note.measure >= curStart && note.measure <= curEnd);
+      const status = curStatuses[noteId];
+      const isTarget = curActive.has(noteId) || status === 'active';
+      const isSelected = curSelected === noteId;
 
-  const getNoteVisual = (note: ScoreNote) => {
-    const isPracticeHand = handFilter === 'both' || note.hand === handFilter;
-    const isInSection =
-      !sectionEnabled ||
-      (note.measure >= loopStartMeasure && note.measure <= loopEndMeasure);
-    const status = noteStatuses[note.id];
-    const isTarget = activeExpectedIds.has(note.id);
+      let color = defaultInk;
+      let opacity = 1;
+      let glow = false;
 
-    if (!isPracticeHand || !isInSection) {
-      return {
-        color: inactiveNoteColor,
-        opacity: !isPracticeHand && !isInSection ? 0.2 : 0.32,
-        badge: null as string | null,
-        halo: false,
-      };
-    }
-
-    if (status === 'hit') {
-      return {
-        color: isDark ? '#34d399' : '#059669',
-        opacity: 1,
-        badge: '✓',
-        halo: false,
-      };
-    }
-    if (status === 'missed') {
-      return {
-        color: isDark ? '#fb7185' : '#dc2626',
-        opacity: 0.95,
-        badge: '−',
-        halo: false,
-      };
-    }
-    if (status === 'early') {
-      return {
-        color: isDark ? '#fbbf24' : '#d97706',
-        opacity: 1,
-        badge: '◂',
-        halo: false,
-      };
-    }
-    if (status === 'late') {
-      return {
-        color: isDark ? '#fbbf24' : '#d97706',
-        opacity: 1,
-        badge: '▸',
-        halo: false,
-      };
-    }
-    if (isTarget || status === 'active') {
-      return {
-        color:
+      if (isSelected) {
+        color = '#f59e0b';
+        opacity = 1;
+        glow = true;
+      } else if (!isPracticeHand || !isInSection) {
+        color = inactiveInk;
+        opacity = !isPracticeHand && !isInSection ? 0.2 : 0.28;
+      } else if (status === 'hit') {
+        color = isDark ? '#34d399' : '#059669';
+        opacity = 1;
+      } else if (status === 'missed' || status === 'wrong') {
+        color = isDark ? '#fb7185' : '#dc2626';
+        opacity = 0.96;
+      } else if (status === 'early' || status === 'late') {
+        color = isDark ? '#fbbf24' : '#d97706';
+        opacity = 1;
+      } else if (isTarget) {
+        color =
           note.hand === 'rh'
             ? isDark
               ? '#38bdf8'
               : '#0284c7'
             : isDark
               ? '#a78bfa'
-              : '#7c3aed',
-        opacity: 1,
-        badge: null,
-        halo: true,
-      };
+              : '#7c3aed';
+        opacity = 1;
+        glow = true;
+      }
+
+      for (const svgGroup of entry.svgGroups) {
+        if (!svgGroup.isConnected) continue;
+        styleVexFlowNoteGroup(svgGroup, color, opacity, glow);
+      }
+
+      if (isSelected && hostRect && entry.svgGroups[0]?.isConnected) {
+        const nr = entry.svgGroups[0].getBoundingClientRect();
+        if (nr.width > 0 && nr.height > 0) {
+          nextSelectedRect = {
+            left: nr.left - hostRect.left - 5,
+            top: nr.top - hostRect.top - 5,
+            width: nr.width + 10,
+            height: nr.height + 10,
+          };
+        }
+      }
+    });
+
+    setSelectedNoteBox(nextSelectedRect);
+  }, []);
+
+  /**
+   * Scans OSMD's rendered GraphicSheet.MeasureList after each render / incremental batch
+   * to index pixel-accurate measure bounds, beat-to-X anchors, and ScoreNote ↔ SVGGElement links.
+   */
+  const rebuildDomIndex = useCallback(() => {
+    const osmd = osmdInstanceRef.current;
+    const host = osmdHostRef.current;
+    if (!osmd || !host || !osmd.GraphicSheet?.MeasureList) return;
+
+    const curPiece = liveStylePropsRef.current.piece;
+    const hostRect = host.getBoundingClientRect();
+    if (hostRect.width <= 0) return;
+
+    const timeBeatType = curPiece.timeSignatureBeatType || 4;
+    const notesByMeasure = new Map<number, ScoreNote[]>();
+    for (const n of curPiece.notes) {
+      const list = notesByMeasure.get(n.measure);
+      if (list) list.push(n);
+      else notesByMeasure.set(n.measure, [n]);
     }
 
-    return {
-      color: defaultNoteColor,
-      opacity: 1,
-      badge: null,
-      halo: false,
-    };
-  };
+    const nextMeasureBoxes: IndexedMeasureBox[] = [];
+    const nextNoteMap = new Map<string, IndexedNoteEntry>();
+    const claimedNoteIds = new Set<string>();
 
+    const measureList: GraphicalMeasure[][] = osmd.GraphicSheet.MeasureList;
+
+    for (let mIdx = 0; mIdx < measureList.length; mIdx++) {
+      const staffMeasures = measureList[mIdx];
+      if (!staffMeasures || staffMeasures.length === 0) continue;
+
+      let measureNum = mIdx + 1;
+      let minLeft = Infinity;
+      let minTop = Infinity;
+      let maxRight = -Infinity;
+      let maxBottom = -Infinity;
+      const anchorBuckets = new Map<number, number[]>();
+
+      for (let staffIdx = 0; staffIdx < staffMeasures.length; staffIdx++) {
+        const gm = staffMeasures[staffIdx];
+        if (!gm) continue;
+        if (gm.MeasureNumber > 0) {
+          measureNum = gm.MeasureNumber;
+        }
+
+        const gmSvg = gm.getSVGGElement?.();
+        if (!gmSvg || !gmSvg.isConnected) continue;
+
+        const rect = gmSvg.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+
+        minLeft = Math.min(minLeft, rect.left - hostRect.left);
+        minTop = Math.min(minTop, rect.top - hostRect.top);
+        maxRight = Math.max(maxRight, rect.right - hostRect.left);
+        maxBottom = Math.max(maxBottom, rect.bottom - hostRect.top);
+
+        const measureCandidates = notesByMeasure.get(measureNum) ?? [];
+        const staffHand: HandId =
+          staffMeasures.length >= 2 ? (staffIdx === 0 ? 'rh' : 'lh') : 'rh';
+
+        const staffEntries = gm.staffEntries ?? [];
+        for (let eIdx = 0; eIdx < staffEntries.length; eIdx++) {
+          const entry = staffEntries[eIdx];
+          const relWhole = entry.relInMeasureTimestamp?.RealValue ?? 0;
+          const beatOffset = Math.max(0, relWhole * timeBeatType);
+          const bucketKey = Math.round(beatOffset * 16) / 16;
+
+          const voiceEntries = entry.graphicalVoiceEntries ?? [];
+          for (let vIdx = 0; vIdx < voiceEntries.length; vIdx++) {
+            const gNotes: GraphicalNote[] = voiceEntries[vIdx].notes ?? [];
+            for (let nIdx = 0; nIdx < gNotes.length; nIdx++) {
+              const gNote = gNotes[nIdx] as VexFlowGraphicalNote;
+              const srcNote = gNote.sourceNote;
+              if (!srcNote || srcNote.isRest()) continue;
+
+              const svgGroup = gNote.getSVGGElement?.();
+              if (!svgGroup || !svgGroup.isConnected) continue;
+
+              const noteRect = svgGroup.getBoundingClientRect();
+              if (noteRect.width > 0) {
+                const centerX = noteRect.left - hostRect.left + noteRect.width * 0.5;
+                const arr = anchorBuckets.get(bucketKey);
+                if (arr) arr.push(centerX);
+                else anchorBuckets.set(bucketKey, [centerX]);
+              }
+
+              // Compute untransposed MIDI pitch directly from OSMD source Pitch (C4 halfTone 48 -> MIDI 60)
+              const untransposedHalfTone =
+                srcNote.Pitch?.getHalfTone?.() ?? srcNote.halfTone;
+              const rawMidi = Math.round(untransposedHalfTone + 12);
+              const inferredHand: HandId =
+                staffMeasures.length >= 2 ? staffHand : rawMidi < 60 ? 'lh' : 'rh';
+              const targetBeat = 1 + beatOffset;
+
+              // Find best matching ScoreNote in this measure (preferring unclaimed exact pitch + hand + closest beat)
+              let bestMatch: ScoreNote | null = null;
+              let bestScore = Infinity;
+
+              for (const cand of measureCandidates) {
+                if (cand.midi !== rawMidi) continue;
+                const handPenalty = cand.hand === inferredHand ? 0 : 1.5;
+                const beatDiff = Math.abs(cand.beat - targetBeat);
+                const claimedPenalty = claimedNoteIds.has(cand.id) ? 0.85 : 0;
+                const score = beatDiff + handPenalty + claimedPenalty;
+                if (score < bestScore && beatDiff <= 2.25) {
+                  bestScore = score;
+                  bestMatch = cand;
+                }
+              }
+
+              if (bestMatch) {
+                claimedNoteIds.add(bestMatch.id);
+                svgGroup.dataset.scoreNoteId = bestMatch.id;
+                svgGroup.style.cursor = 'pointer';
+                const existing = nextNoteMap.get(bestMatch.id);
+                if (existing) {
+                  if (!existing.svgGroups.includes(svgGroup)) {
+                    existing.svgGroups.push(svgGroup);
+                  }
+                } else {
+                  nextNoteMap.set(bestMatch.id, {
+                    noteId: bestMatch.id,
+                    svgGroups: [svgGroup],
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (Number.isFinite(minLeft) && maxRight > minLeft && maxBottom > minTop) {
+        const anchors: BeatAnchor[] = Array.from(anchorBuckets.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([beatOffset, xs]) => ({
+            beatOffset,
+            x: xs.reduce((s, v) => s + v, 0) / xs.length,
+          }));
+
+        nextMeasureBoxes.push({
+          measureNum,
+          left: minLeft,
+          top: minTop,
+          width: maxRight - minLeft,
+          height: maxBottom - minTop,
+          anchors,
+        });
+      }
+    }
+
+    nextMeasureBoxes.sort((a, b) => a.measureNum - b.measureNum);
+    measureBoxesRef.current = nextMeasureBoxes;
+    noteSvgMapRef.current = nextNoteMap;
+    setMeasureBoxes(nextMeasureBoxes);
+
+    // Sync incremental render progress snapshot
+    const progress = osmd.IncrementalRenderProgress;
+    const totalMeasuresCount =
+      focusSectionOnly && sectionEnabled
+        ? Math.max(1, loopEndMeasure - loopStartMeasure + 1)
+        : curPiece.totalMeasures;
+    const renderedCount = nextMeasureBoxes.length;
+    const isDone =
+      osmd.IncrementalRenderingComplete ||
+      !osmd.IncrementalRenderingActive ||
+      (progress?.done ?? false) ||
+      renderedCount >= totalMeasuresCount;
+
+    setRenderProgress({
+      rendered: Math.min(totalMeasuresCount, renderedCount),
+      total: totalMeasuresCount,
+      done: isDone,
+    });
+
+    applyLiveNoteStyles();
+  }, [applyLiveNoteStyles, focusSectionOnly, loopEndMeasure, loopStartMeasure, sectionEnabled]);
+
+  // Effective zoom (slightly larger in Full Screen music stand for stage legibility)
+  const effectiveZoom = isFullScreen
+    ? Math.min(1.45, Math.max(0.72, Number((zoomScale * 1.12).toFixed(2))))
+    : zoomScale;
+
+  const isCompactViewport = containerWidth < 600;
+  const sliceFromMeasure = sectionEnabled && focusSectionOnly ? loopStartMeasure : 0;
+  const sliceUpToMeasure = sectionEnabled && focusSectionOnly ? loopEndMeasure : Number.MAX_VALUE;
+
+  // Primary OSMD v3 load + incremental render lifecycle
+  useEffect(() => {
+    const host = osmdHostRef.current;
+    if (!host) return;
+
+    const myGen = ++renderGenerationRef.current;
+    setIsLoadingScore(true);
+    setRenderNotice(null);
+
+    const runLoadAndRender = async () => {
+      try {
+        const osmdMod = await loadOsmdModule();
+        if (renderGenerationRef.current !== myGen) return;
+
+        // Clean up previous OSMD instance cleanly before re-creating
+        if (osmdInstanceRef.current) {
+          try {
+            osmdInstanceRef.current.disableIncrementalRenderingOnScroll();
+            osmdInstanceRef.current.dispose();
+          } catch {
+            // Ignore disposal errors
+          }
+          osmdInstanceRef.current = null;
+        }
+        host.innerHTML = '';
+
+        const isDark = theme === 'dark';
+        const paperBg = isDark ? '#0b0e15' : '#fffefa';
+        const inkColor = isDark ? '#eef2f7' : '#0f172a';
+
+        const osmd = new osmdMod.OpenSheetMusicDisplay(host, {
+          backend: 'svg',
+          autoResize: false,
+          autoBeam: true,
+          alignRests: 2,
+          coloringEnabled: true,
+          darkMode: isDark,
+          defaultColorMusic: inkColor,
+          defaultColorTitle: inkColor,
+          defaultColorLabel: inkColor,
+          pageBackgroundColor: paperBg,
+          drawingParameters: isCompactViewport ? 'compacttight' : 'default',
+          drawTitle: layoutMode === 'page',
+          drawSubtitle: false,
+          drawComposer: layoutMode === 'page' && !isCompactViewport,
+          drawPartNames: false,
+          drawPartAbbreviations: false,
+          drawMeasureNumbers: true,
+          measureNumberInterval: isCompactViewport ? 2 : 1,
+          drawRestOnlyMeasuresAsWholeMeasureRest: true,
+          autoGenerateMultipleRestMeasuresFromRestMeasures: false,
+          renderSingleHorizontalStaffline: layoutMode === 'strip',
+          drawFromMeasureNumber: sliceFromMeasure,
+          drawUpToMeasureNumber: sliceUpToMeasure,
+          disableCursor: true,
+          spacingFactorSoftmax: isCompactViewport ? 8 : 14,
+          onRender: () => {
+            if (renderGenerationRef.current !== myGen) return;
+            requestAnimationFrame(() => {
+              if (renderGenerationRef.current === myGen) {
+                rebuildDomIndex();
+              }
+            });
+          },
+        });
+
+        osmd.TransposeCalculator = new osmdMod.IntervalTransposeCalculator();
+        osmdInstanceRef.current = osmd;
+
+        // Resolve raw MusicXML from IndexedDB if unmodified MusicXML upload, otherwise serialize cleanly
+        let xmlToLoad: string | null = null;
+        let usedRawXml = false;
+        if (piece.hasRawMusicXml) {
+          xmlToLoad = await getRawMusicXml(piece.id);
+          usedRawXml = Boolean(xmlToLoad);
+        }
+        if (!xmlToLoad) {
+          xmlToLoad = trainingPieceToMusicXml(piece);
+        }
+        if (renderGenerationRef.current !== myGen) return;
+
+        try {
+          await osmd.load(xmlToLoad, piece.title);
+        } catch {
+          if (usedRawXml) {
+            // Fallback gracefully to our generated MusicXML if original file has non-standard XML
+            const fallbackXml = trainingPieceToMusicXml(piece);
+            await osmd.load(fallbackXml, piece.title);
+            setRenderNotice(
+              'Original MusicXML had non-standard tags — engraved cleanly from parsed notes.'
+            );
+          } else {
+            throw new Error('Could not engrave this score with OpenSheetMusicDisplay.');
+          }
+        }
+
+        if (renderGenerationRef.current !== myGen) return;
+
+        // Apply transposition & zoom before first incremental batch
+        if (osmd.Sheet) {
+          osmd.Sheet.Transpose = transposeSemitones;
+        }
+        osmd.Zoom = effectiveZoom;
+
+        // OSMD v3 Native Incremental Rendering: instant first paint + scroll-driven batches!
+        const firstBatchCount =
+          layoutMode === 'strip'
+            ? 14
+            : Math.min(
+                INCREMENTAL_BATCH_MEASURES,
+                sliceUpToMeasure < Number.MAX_VALUE
+                  ? Math.max(4, sliceUpToMeasure - Math.max(1, sliceFromMeasure) + 1)
+                  : INCREMENTAL_BATCH_MEASURES
+              );
+
+        osmd.renderNext({ measures: firstBatchCount });
+
+        if (!osmd.IncrementalRenderingComplete && scrollRef.current) {
+          osmd.enableIncrementalRenderingOnScroll({
+            measures: INCREMENTAL_BATCH_MEASURES,
+            scrollElement: scrollRef.current,
+          });
+        }
+
+        setIsLoadingScore(false);
+      } catch (err) {
+        if (renderGenerationRef.current !== myGen) return;
+        setIsLoadingScore(false);
+        setRenderNotice(
+          err instanceof Error ? err.message : 'Unable to render this sheet music.'
+        );
+      }
+    };
+
+    void runLoadAndRender();
+
+    return () => {
+      if (osmdInstanceRef.current) {
+        try {
+          osmdInstanceRef.current.disableIncrementalRenderingOnScroll();
+          osmdInstanceRef.current.dispose();
+        } catch {
+          // Ignore cleanup errors
+        }
+        osmdInstanceRef.current = null;
+      }
+    };
+  }, [
+    containerWidth,
+    effectiveZoom,
+    isCompactViewport,
+    layoutMode,
+    pieceRenderSignature,
+    rebuildDomIndex,
+    sliceFromMeasure,
+    sliceUpToMeasure,
+    theme,
+    transposeSemitones,
+    // Note: `piece` is captured cleanly via `pieceRenderSignature`
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ]);
+
+  // Apply zero-reflow grading colors whenever live statuses, hand filter, section, or selection change
+  useEffect(() => {
+    applyLiveNoteStyles();
+  }, [
+    activeExpectedIds,
+    applyLiveNoteStyles,
+    handFilter,
+    loopEndMeasure,
+    loopStartMeasure,
+    noteStatuses,
+    sectionEnabled,
+    selectedNoteId,
+    theme,
+  ]);
+
+  // Playhead & measure-jump lookahead: ensure measures ahead of activeMeasure are rendered!
+  useEffect(() => {
+    const osmd = osmdInstanceRef.current;
+    if (!osmd || isLoadingScore || osmd.IncrementalRenderingComplete) return;
+
+    const boxes = measureBoxesRef.current;
+    const maxRenderedMeasure = boxes.length > 0 ? boxes[boxes.length - 1].measureNum : 0;
+    const lookaheadTarget = Math.min(piece.totalMeasures, activeMeasure + 6);
+
+    if (lookaheadTarget > maxRenderedMeasure) {
+      let guard = 0;
+      while (!osmd.IncrementalRenderingComplete && guard < 10) {
+        const res = osmd.renderNext({ measures: INCREMENTAL_BATCH_MEASURES });
+        guard++;
+        if (res.done) break;
+        const latestMeasure =
+          osmd.GraphicSheet?.MeasureList?.length ?? maxRenderedMeasure + guard * INCREMENTAL_BATCH_MEASURES;
+        if (latestMeasure >= lookaheadTarget) break;
+      }
+    }
+  }, [activeMeasure, isLoadingScore, piece.totalMeasures]);
+
+  // Compute exact pixel coordinates for the live playhead column
+  const playheadRect = useMemo(() => {
+    if (measureBoxes.length === 0) return null;
+    const timeBeats = Math.max(1, piece.timeSignatureBeats || 4);
+    const clampedBeat = Math.max(0, playheadBeat);
+    const mNum = Math.max(
+      1,
+      Math.min(piece.totalMeasures, Math.floor(clampedBeat / timeBeats) + 1)
+    );
+    const beatOffsetInMeasure = clampedBeat - (mNum - 1) * timeBeats;
+
+    const box =
+      measureBoxes.find((b) => b.measureNum === mNum) ??
+      measureBoxes[measureBoxes.length - 1];
+    if (!box) return null;
+
+    const x = interpolatePlayheadX(box, beatOffsetInMeasure, timeBeats);
+    return {
+      x,
+      top: Math.max(0, box.top - 8),
+      height: box.height + 16,
+      measureNum: box.measureNum,
+    };
+  }, [measureBoxes, piece.timeSignatureBeats, piece.totalMeasures, playheadBeat]);
+
+  // Smooth auto-follow scrolling in Page Mode (vertical) and Strip Mode (horizontal)
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || !playheadRect) return;
+
+    if (layoutMode === 'strip') {
+      const viewW = container.clientWidth;
+      const currentLeft = container.scrollLeft;
+      const leadRatio = isFullScreen ? 0.26 : 0.3;
+      const targetLeft = Math.max(0, playheadRect.x - viewW * leadRatio);
+
+      if (continuousFollow) {
+        if (playheadRect.x > viewW * leadRatio || currentLeft > 0) {
+          container.scrollLeft = targetLeft;
+        }
+        return;
+      }
+
+      if (playheadRect.x < currentLeft + 44 || playheadRect.x > currentLeft + viewW * 0.72) {
+        container.scrollTo({
+          left: targetLeft,
+          behavior: isPracticing ? 'smooth' : 'auto',
+        });
+      }
+      return;
+    }
+
+    // Page mode vertical follow
+    const sysTop = playheadRect.top;
+    const sysBottom = playheadRect.top + playheadRect.height;
+    const viewTop = container.scrollTop;
+    const viewBottom = viewTop + container.clientHeight;
+
+    const outOfComfortZone = sysTop < viewTop + 28 || sysBottom > viewBottom - 28;
+    const systemRowChanged = Math.abs(lastScrolledTopRef.current - sysTop) > 24;
+
+    if (outOfComfortZone || (systemRowChanged && (isPracticing || isPlayingPiece))) {
+      if (outOfComfortZone) {
+        const targetTop = Math.max(
+          0,
+          sysTop - Math.max(24, (container.clientHeight - playheadRect.height) * 0.32)
+        );
+        container.scrollTo({
+          top: targetTop,
+          behavior: isPracticing || isPlayingPiece ? 'smooth' : 'auto',
+        });
+      }
+      lastScrolledTopRef.current = sysTop;
+    }
+  }, [continuousFollow, isFullScreen, isPlayingPiece, isPracticing, layoutMode, playheadRect]);
+
+  // Delegated click handler on OSMD SVG for tapping any individual notehead
+  const handleOsmdClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as Element | null;
+      if (!target) return;
+
+      // In Pick on Staff mode, clicking anywhere on a measure selects that measure
+      if (pickingSectionStep) {
+        const host = osmdHostRef.current;
+        if (!host) return;
+        const rect = host.getBoundingClientRect();
+        const clickX = e.clientX - rect.left;
+        const clickY = e.clientY - rect.top;
+        const hitBox = measureBoxesRef.current.find(
+          (b) =>
+            clickX >= b.left - 8 &&
+            clickX <= b.left + b.width + 8 &&
+            clickY >= b.top - 16 &&
+            clickY <= b.top + b.height + 16
+        );
+        if (hitBox) {
+          onPickSectionMeasure(hitBox.measureNum);
+        }
+        return;
+      }
+
+      const noteEl = target.closest<SVGElement>('[data-score-note-id]');
+      if (noteEl?.dataset.scoreNoteId) {
+        const noteId = noteEl.dataset.scoreNoteId;
+        const found = piece.notes.find((n) => n.id === noteId);
+        if (found) {
+          setSelectedNoteId((curr) => (curr === noteId ? null : noteId));
+          onAuditionNote(clampMidi(found.midi + transposeSemitones));
+          return;
+        }
+      }
+    },
+    [onAuditionNote, onPickSectionMeasure, pickingSectionStep, piece.notes, transposeSemitones]
+  );
+
+  const handleRenderRemaining = useCallback(() => {
+    const osmd = osmdInstanceRef.current;
+    if (!osmd || osmd.IncrementalRenderingComplete) return;
+    osmd.renderRemaining();
+  }, []);
+
+  const isDark = theme === 'dark';
   const effectiveBpm = Math.round(piece.bpm * tempoScale);
+
+  // Group section-highlighted measures into continuous horizontal bands per system row
+  const sectionBands = useMemo(() => {
+    if (!sectionEnabled || measureBoxes.length === 0) return [];
+    const inSection = measureBoxes.filter(
+      (b) => b.measureNum >= loopStartMeasure && b.measureNum <= loopEndMeasure
+    );
+    if (inSection.length === 0) return [];
+
+    const bands: Array<{
+      key: string;
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+      isFirst: boolean;
+    }> = [];
+
+    for (const box of inSection) {
+      const prev = bands[bands.length - 1];
+      const sameRow = prev && Math.abs(prev.top - box.top) < 38 && box.left >= prev.left;
+      if (sameRow && prev) {
+        const right = Math.max(prev.left + prev.width, box.left + box.width);
+        const top = Math.min(prev.top, box.top);
+        const bottom = Math.max(prev.top + prev.height, box.top + box.height);
+        prev.width = right - prev.left;
+        prev.top = top;
+        prev.height = bottom - top;
+      } else {
+        bands.push({
+          key: `band-${box.measureNum}`,
+          left: box.left,
+          top: box.top,
+          width: box.width,
+          height: box.height,
+          isFirst: bands.length === 0,
+        });
+      }
+    }
+    return bands;
+  }, [loopEndMeasure, loopStartMeasure, measureBoxes, sectionEnabled]);
 
   return (
     <section
       ref={containerRef}
-      aria-label="Live interactive grand staff sheet music"
+      aria-label="Live interactive engraved grand staff sheet music"
       className={
         isFullScreen
-          ? 'fixed inset-0 z-50 flex flex-col bg-[#fcfdff] dark:bg-[#0b0e15]'
+          ? 'fixed inset-0 z-50 flex flex-col bg-[#f8f7f2] dark:bg-[#0b0e15]'
           : 'rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs sm:p-4 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none'
       }
     >
-      {/* Full-Screen Music Stand Top Transport Bar */}
+      {/* Top Bar: Full-Screen Music Stand vs Embedded Header */}
       {isFullScreen ? (
-        <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur-sm sm:px-5 dark:border-[#1f2636] dark:bg-[#11151e]/95">
-          {/* Piece & Live Measure Readout */}
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2 backdrop-blur-sm sm:px-5 dark:border-[#1f2636] dark:bg-[#11151e]/95">
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
             <h2 className="truncate text-sm font-semibold text-slate-900 sm:text-base dark:text-slate-100">
               {piece.title}
             </h2>
             <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-              {piece.keySignatureLabel} · {piece.timeSignatureBeats}/{piece.timeSignatureBeatType} · M
-              {activeMeasure}/{piece.totalMeasures}
+              {piece.keySignatureLabel}
+              {transposeSemitones !== 0
+                ? ` (${transposeSemitones > 0 ? '+' : ''}${transposeSemitones} st)`
+                : ''}{' '}
+              · {piece.timeSignatureBeats}/{piece.timeSignatureBeatType} · M{activeMeasure}/
+              {piece.totalMeasures}
             </span>
             {countInBeat > 0 ? (
               <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
@@ -450,7 +1068,6 @@ export function GrandStaffView({
             ) : null}
           </div>
 
-          {/* Inline Full-Screen Transport, Hand, Speed, Zoom & Exit Controls */}
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
@@ -539,124 +1156,240 @@ export function GrandStaffView({
               ))}
             </div>
 
+            {/* Page / Strip Toggle */}
+            <div
+              role="group"
+              aria-label="Score layout mode"
+              className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
+            >
+              <button
+                type="button"
+                aria-pressed={layoutMode === 'page'}
+                onClick={() => setLayoutMode('page')}
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  layoutMode === 'page'
+                    ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                Page
+              </button>
+              <button
+                type="button"
+                aria-pressed={layoutMode === 'strip'}
+                onClick={() => setLayoutMode('strip')}
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  layoutMode === 'strip'
+                    ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <GalleryHorizontalEnd className="h-3.5 w-3.5" aria-hidden="true" />
+                Strip
+              </button>
+            </div>
+
             <button
               type="button"
               aria-pressed={loopEnabled}
               onClick={onToggleLoop}
-              title="Toggle loop repeat"
-              className={`inline-flex min-h-[40px] items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                 loopEnabled
-                  ? 'border-sky-500/50 bg-sky-50 text-sky-800 dark:bg-sky-500/15 dark:text-sky-200'
-                  : 'border-slate-300 bg-white text-slate-600 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-300'
+                  ? 'border-sky-500 bg-sky-50 text-sky-800 dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
+                  : 'border-slate-300 bg-white text-slate-600 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-400'
               }`}
             >
               <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
               Loop
             </button>
 
-            {/* Quick Speed Adjustment */}
-            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]">
-              <button
-                type="button"
-                aria-label="Decrease playback speed"
-                onClick={() => onChangeTempoScale(Math.max(0.4, Math.round((tempoScale - 0.1) * 100) / 100))}
-                className="min-h-[34px] min-w-[30px] rounded-lg px-1.5 text-xs font-bold text-slate-700 hover:bg-white dark:text-slate-200 dark:hover:bg-[#1a2234]"
-              >
-                −
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeTempoScale(1.0)}
-                title="Reset speed to 100%"
-                className="min-h-[34px] px-1.5 font-mono text-[11px] font-semibold tabular-nums text-sky-700 dark:text-sky-300"
-              >
+            <div className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 sm:inline-flex dark:border-[#232b3d] dark:bg-[#0d1017]">
+              <input
+                type="range"
+                aria-label="Full screen tempo speed"
+                min={0.4}
+                max={1.25}
+                step={0.05}
+                value={tempoScale}
+                onChange={(e) => onChangeTempoScale(parseFloat(e.target.value))}
+                className="studio-slider w-20"
+              />
+              <span className="font-mono text-[11px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
                 {Math.round(tempoScale * 100)}% ({effectiveBpm})
-              </button>
-              <button
-                type="button"
-                aria-label="Increase playback speed"
-                onClick={() => onChangeTempoScale(Math.min(1.25, Math.round((tempoScale + 0.1) * 100) / 100))}
-                className="min-h-[34px] min-w-[30px] rounded-lg px-1.5 text-xs font-bold text-slate-700 hover:bg-white dark:text-slate-200 dark:hover:bg-[#1a2234]"
-              >
-                +
-              </button>
+              </span>
             </div>
 
-            {/* Crisp Vector Staff Zoom */}
-            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]">
+            {/* Zoom Controls */}
+            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white dark:border-[#2a3347] dark:bg-[#151b28]">
               <button
                 type="button"
+                onClick={() => setZoomScale((z) => Math.max(0.55, Number((z - 0.1).toFixed(2))))}
                 aria-label="Zoom out sheet music"
-                onClick={() => setFullScreenZoom((z) => Math.max(0.95, Math.round((z - 0.15) * 100) / 100))}
-                className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg text-slate-700 hover:bg-white dark:text-slate-200 dark:hover:bg-[#1a2234]"
+                className="inline-flex min-h-[38px] min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
               >
-                <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+                <ZoomOut className="h-4 w-4" aria-hidden="true" />
               </button>
-              <span className="px-1.5 font-mono text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
-                {Math.round(fullScreenZoom * 100)}%
+              <span className="px-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                {Math.round(effectiveZoom * 100)}%
               </span>
               <button
                 type="button"
+                onClick={() => setZoomScale((z) => Math.min(1.35, Number((z + 0.1).toFixed(2))))}
                 aria-label="Zoom in sheet music"
-                onClick={() => setFullScreenZoom((z) => Math.min(2.2, Math.round((z + 0.15) * 100) / 100))}
-                className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg text-slate-700 hover:bg-white dark:text-slate-200 dark:hover:bg-[#1a2234]"
+                className="inline-flex min-h-[38px] min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
               >
-                <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+                <ZoomIn className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
             <button
               type="button"
               onClick={exitFullScreen}
-              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-slate-400 hover:bg-slate-50 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-100 dark:hover:border-slate-500"
+              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-slate-400 hover:bg-slate-50 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-100 dark:hover:bg-[#1c2436]"
             >
-              <Minimize2 className="h-4 w-4" aria-hidden="true" />
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
               Exit
             </button>
           </div>
         </header>
       ) : (
-        /* Normal Embedded Header + Legend + Full Screen Trigger */
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+          <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Live Grand Staff
+              Engraved Grand Staff
             </h2>
-            {pickingSectionStep ? (
-              <span className="text-xs font-semibold text-sky-700 dark:text-sky-300">
-                {pickingSectionStep === 'start'
-                  ? 'Tap any measure header below to set section start (A)'
-                  : `Start set at M${loopStartMeasure} — now tap end measure (B)`}
-              </span>
-            ) : (
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                Tap any measure to jump · Tap a note to fine-tune
-              </span>
-            )}
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {pickingSectionStep === 'start'
+                ? 'Tap the first measure of your section on the sheet below.'
+                : pickingSectionStep === 'end'
+                  ? `Start set to M${loopStartMeasure} — tap the ending measure on the sheet.`
+                  : 'Tap any measure number to jump · Tap any notehead to audition or fine-tune'}
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-400">
-            <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300">
-              ● RH Next
-            </span>
-            <span className="inline-flex items-center gap-1 text-violet-700 dark:text-violet-300">
-              ● LH Next
-            </span>
-            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
-              ✓ Hit
-            </span>
-            <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
-              ◂/▸ Timing
-            </span>
-            <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
-              − Missed
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Page vs Strip (Both powered natively by OSMD v3) */}
+            <div
+              role="group"
+              aria-label="Score view layout"
+              className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
+            >
+              <button
+                type="button"
+                aria-pressed={layoutMode === 'page'}
+                onClick={() => setLayoutMode('page')}
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  layoutMode === 'page'
+                    ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                Page
+              </button>
+              <button
+                type="button"
+                aria-pressed={layoutMode === 'strip'}
+                onClick={() => setLayoutMode('strip')}
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  layoutMode === 'strip'
+                    ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <GalleryHorizontalEnd className="h-3.5 w-3.5" aria-hidden="true" />
+                Strip
+              </button>
+            </div>
+
+            {/* Section Slice Focus toggle (uses OSMD drawFromMeasureNumber / drawUpToMeasureNumber) */}
+            {sectionEnabled && (
+              <button
+                type="button"
+                aria-pressed={focusSectionOnly}
+                onClick={onToggleFocusSectionOnly}
+                title="Show only the selected section measures in OSMD"
+                className={`inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  focusSectionOnly
+                    ? 'border-sky-500 bg-sky-50 text-sky-800 dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
+                    : 'border-slate-300 bg-white text-slate-700 hover:border-slate-400 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-300'
+                }`}
+              >
+                <Focus className="h-3.5 w-3.5" aria-hidden="true" />
+                Focus M{loopStartMeasure}–M{loopEndMeasure}
+              </button>
+            )}
+
+            {/* Transpose (-6 to +6 semitones via OSMD IntervalTransposeCalculator) */}
+            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white dark:border-[#2a3347] dark:bg-[#151b28]">
+              <button
+                type="button"
+                onClick={() => onChangeTranspose(Math.max(-6, transposeSemitones - 1))}
+                disabled={transposeSemitones <= -6}
+                aria-label="Transpose down one semitone"
+                className="inline-flex min-h-[36px] min-w-[30px] items-center justify-center text-xs font-semibold text-slate-600 hover:text-slate-950 disabled:opacity-35 dark:text-slate-300 dark:hover:text-white"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeTranspose(0)}
+                title="Click to reset transposition to original key"
+                className="px-1.5 font-mono text-[11px] font-medium tabular-nums text-slate-600 hover:text-sky-700 dark:text-slate-300 dark:hover:text-sky-300"
+              >
+                {transposeSemitones === 0
+                  ? 'Key 0'
+                  : `Key ${transposeSemitones > 0 ? '+' : ''}${transposeSemitones}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeTranspose(Math.min(6, transposeSemitones + 1))}
+                disabled={transposeSemitones >= 6}
+                aria-label="Transpose up one semitone"
+                className="inline-flex min-h-[36px] min-w-[30px] items-center justify-center text-xs font-semibold text-slate-600 hover:text-slate-950 disabled:opacity-35 dark:text-slate-300 dark:hover:text-white"
+              >
+                +
+              </button>
+            </div>
+
+            {/* Zoom */}
+            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white dark:border-[#2a3347] dark:bg-[#151b28]">
+              <button
+                type="button"
+                onClick={() => setZoomScale((z) => Math.max(0.55, Number((z - 0.1).toFixed(2))))}
+                aria-label="Zoom out sheet music"
+                className="inline-flex min-h-[36px] min-w-[34px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+              >
+                <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <span className="px-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                {Math.round(zoomScale * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomScale((z) => Math.min(1.4, Number((z + 0.1).toFixed(2))))}
+                aria-label="Zoom in sheet music"
+                className="inline-flex min-h-[36px] min-w-[34px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+              >
+                <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* Dual-Coded Semantic Legend */}
+            <div className="hidden items-center gap-2.5 text-xs text-slate-500 xl:flex dark:text-slate-400">
+              <span className="font-medium text-emerald-700 dark:text-emerald-400">✓ Hit</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-amber-700 dark:text-amber-400">◂▸ Timing</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-rose-700 dark:text-rose-400">− Missed</span>
+            </div>
 
             <button
               type="button"
               onClick={enterFullScreen}
-              className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-800 transition-colors hover:border-sky-400 hover:text-sky-700 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-100 dark:hover:border-sky-500/60 dark:hover:text-sky-300"
-              title="Open full-screen live-following music stand"
+              className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-sky-500 hover:text-sky-700 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-200 dark:hover:border-sky-400 dark:hover:text-sky-300"
+              title="Expand engraved sheet music to full screen"
             >
               <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
               Full Screen
@@ -665,442 +1398,274 @@ export function GrandStaffView({
         </div>
       )}
 
-      {/* Scrollable Grand Staff Canvas (Centered & Full-Bleed in Full Screen) */}
+      {/* Non-blocking Engraving Notice (e.g. fallback from malformed XML) */}
+      {renderNotice && (
+        <div className="mb-2.5 flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+          <span>{renderNotice}</span>
+          <button
+            type="button"
+            onClick={() => setRenderNotice(null)}
+            aria-label="Dismiss notice"
+            className="shrink-0 text-amber-700 hover:text-amber-950 dark:text-amber-300"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* Scrollable OSMD Engraved Sheet Paper Container */}
       <div
+        ref={scrollRef}
         className={
           isFullScreen
-            ? 'flex flex-1 flex-col justify-center overflow-hidden px-3 py-4 sm:px-6'
-            : ''
+            ? `studio-scroll relative flex-1 bg-[#fffefa] px-2 py-3 sm:px-6 dark:bg-[#0b0e15] ${
+                layoutMode === 'page' ? 'overflow-y-auto overflow-x-hidden' : 'overflow-x-auto overflow-y-auto'
+              }`
+            : `studio-scroll relative rounded-xl border border-slate-200 bg-[#fffefa] px-1.5 py-3 shadow-inner sm:px-3 dark:border-[#1f2636] dark:bg-[#0b0e15] dark:shadow-none ${
+                layoutMode === 'page'
+                  ? 'max-h-[560px] overflow-y-auto overflow-x-hidden'
+                  : 'max-h-[420px] overflow-x-auto overflow-y-auto'
+              }`
         }
       >
+        {/* Lightweight Loading State */}
+        {isLoadingScore && (
+          <div className="flex min-h-[260px] items-center justify-center gap-2.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+            <Loader2 className="h-4 w-4 animate-spin text-sky-600 dark:text-sky-400" aria-hidden="true" />
+            <span>Engraving sheet music…</span>
+          </div>
+        )}
+
+        {/* OSMD SVG Canvas + Aligned Interactive Overlay Layer */}
         <div
-          ref={scrollRef}
-          className={
-            isFullScreen
-              ? 'studio-scroll w-full overflow-x-auto rounded-2xl border border-slate-200 bg-[#fcfdff] py-4 shadow-sm dark:border-[#1f2636] dark:bg-[#0b0e15] dark:shadow-none'
-              : 'studio-scroll overflow-x-auto rounded-xl border border-slate-200 bg-[#fcfdff] dark:border-[#1f2636] dark:bg-[#0b0e15]'
-          }
+          className={`relative ${layoutMode === 'strip' ? 'w-max min-w-full' : 'w-full'}`}
+          onClick={handleOsmdClick}
         >
-          <svg
-            width={renderedWidth}
-            height={renderedHeight}
-            viewBox={`0 0 ${totalWidth} ${SVG_HEIGHT}`}
-            role="img"
-            aria-label={`Grand staff notation for ${piece.title}`}
-            className="block select-none"
-          >
-          {/* Active Section / A-B Loop Highlight Band */}
-          {sectionEnabled && (
-            <g>
-              <rect
-                x={headerWidth + (loopStartMeasure - 1) * measureWidth}
-                y={14}
-                width={(loopEndMeasure - loopStartMeasure + 1) * measureWidth}
-                height={SVG_HEIGHT - 24}
-                rx={6}
-                fill={isDark ? 'rgba(56, 189, 248, 0.08)' : 'rgba(2, 132, 199, 0.07)'}
-                stroke={isDark ? 'rgba(56, 189, 248, 0.42)' : 'rgba(2, 132, 199, 0.38)'}
-                strokeDasharray={loopEnabled ? '4 4' : undefined}
-              />
-              <text
-                x={headerWidth + (loopStartMeasure - 1) * measureWidth + 38}
-                y={20}
-                fontSize={9.5}
-                fontFamily="var(--font-mono)"
-                fontWeight={700}
-                fill={isDark ? '#38bdf8' : '#0284c7'}
-                letterSpacing="0.06em"
-              >
-                {loopEnabled ? 'LOOP' : 'SECTION'} M{loopStartMeasure}
-                {loopEndMeasure > loopStartMeasure ? `–M${loopEndMeasure}` : ''}
-              </text>
-            </g>
-          )}
-
-          {/* Active Playhead Column */}
-          <rect
-            x={playheadX - 11}
-            y={22}
-            width={22}
-            height={SVG_HEIGHT - 36}
-            rx={4}
-            fill={isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(2, 132, 199, 0.11)'}
-          />
-          <line
-            x1={playheadX}
-            y1={20}
-            x2={playheadX}
-            y2={SVG_HEIGHT - 14}
-            stroke={isDark ? '#38bdf8' : '#0284c7'}
-            strokeWidth={1.75}
-            opacity={0.85}
+          {/* OSMD Target Mount */}
+          <div
+            ref={osmdHostRef}
+            className={`osmd-engraved-host select-none ${isLoadingScore ? 'opacity-0' : 'opacity-100 transition-opacity duration-150'}`}
           />
 
-          {/* Grand Staff Left Brace & Barline */}
-          <line
-            x1={12}
-            y1={TREBLE_TOP_Y}
-            x2={12}
-            y2={BASS_BOTTOM_Y}
-            stroke={clefColor}
-            strokeWidth={2.5}
-          />
-          <line
-            x1={16}
-            y1={TREBLE_TOP_Y}
-            x2={16}
-            y2={BASS_BOTTOM_Y}
-            stroke={barlineColor}
-            strokeWidth={1}
-          />
-
-          {/* Treble 5 Staff Lines */}
-          {[0, 1, 2, 3, 4].map((lineIdx) => (
-            <line
-              key={`treble-line-${lineIdx}`}
-              x1={12}
-              y1={TREBLE_TOP_Y + lineIdx * LINE_SPACING}
-              x2={totalWidth - 16}
-              y2={TREBLE_TOP_Y + lineIdx * LINE_SPACING}
-              stroke={staffLineColor}
-              strokeWidth={1}
-            />
-          ))}
-
-          {/* Bass 5 Staff Lines */}
-          {[0, 1, 2, 3, 4].map((lineIdx) => (
-            <line
-              key={`bass-line-${lineIdx}`}
-              x1={12}
-              y1={BASS_TOP_Y + lineIdx * LINE_SPACING}
-              x2={totalWidth - 16}
-              y2={BASS_TOP_Y + lineIdx * LINE_SPACING}
-              stroke={staffLineColor}
-              strokeWidth={1}
-            />
-          ))}
-
-          {/* Clef Symbols */}
-          <text
-            x={21}
-            y={TREBLE_BOTTOM_Y - 2}
-            fontSize={46}
-            fill={clefColor}
-            fontFamily="serif"
-          >
-            𝄞
-          </text>
-          <text
-            x={22}
-            y={BASS_TOP_Y + 34}
-            fontSize={36}
-            fill={clefColor}
-            fontFamily="serif"
-          >
-            𝄢
-          </text>
-
-          {/* Key Signature Accidentals */}
-          {piece.keySignatureFifths !== 0 &&
-            Array.from({ length: Math.min(7, Math.abs(piece.keySignatureFifths)) }).map((_, i) => {
-              const isSharp = piece.keySignatureFifths > 0;
-              const sym = isSharp ? '♯' : '♭';
-              const xPos = 54 + i * 9;
-              const trebleD = isSharp ? TREBLE_SHARP_DIATONIC[i] : TREBLE_FLAT_DIATONIC[i];
-              const bassD = isSharp ? BASS_SHARP_DIATONIC[i] : BASS_FLAT_DIATONIC[i];
-              return (
-                <g key={`ks-${i}`} fill={clefColor} fontSize={14} fontWeight={600}>
-                  <text x={xPos} y={diatonicToY(trebleD, 'rh') + 5}>
-                    {sym}
-                  </text>
-                  <text x={xPos} y={diatonicToY(bassD, 'lh') + 5}>
-                    {sym}
-                  </text>
-                </g>
-              );
-            })}
-
-          {/* Time Signature */}
-          <g
-            fill={clefColor}
-            fontSize={16}
-            fontWeight={700}
-            fontFamily="var(--font-mono)"
-            textAnchor="middle"
-          >
-            <text x={66 + keySigWidth} y={TREBLE_TOP_Y + 17}>
-              {piece.timeSignatureBeats}
-            </text>
-            <text x={66 + keySigWidth} y={TREBLE_TOP_Y + 36}>
-              {piece.timeSignatureBeatType}
-            </text>
-            <text x={66 + keySigWidth} y={BASS_TOP_Y + 17}>
-              {piece.timeSignatureBeats}
-            </text>
-            <text x={66 + keySigWidth} y={BASS_TOP_Y + 36}>
-              {piece.timeSignatureBeatType}
-            </text>
-          </g>
-
-          {/* Measure Headers, Barlines & Click-to-Jump Targets */}
-          {Array.from({ length: piece.totalMeasures }).map((_, mIdx) => {
-            const measureNum = mIdx + 1;
-            const xStart = headerWidth + mIdx * measureWidth;
-            const xEnd = xStart + measureWidth;
-            const isInSection =
-              sectionEnabled && measureNum >= loopStartMeasure && measureNum <= loopEndMeasure;
-
-            return (
-              <g key={`measure-${measureNum}`}>
-                <g
-                  onClick={() =>
-                    pickingSectionStep
-                      ? onPickSectionMeasure(measureNum)
-                      : onJumpToMeasure(measureNum)
-                  }
-                  className="cursor-pointer"
-                  role="button"
-                  tabIndex={0}
-                  aria-label={
-                    pickingSectionStep
-                      ? `Select measure ${measureNum} as section ${pickingSectionStep}`
-                      : `Jump to measure ${measureNum}`
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      if (pickingSectionStep) {
-                        onPickSectionMeasure(measureNum);
-                      } else {
-                        onJumpToMeasure(measureNum);
-                      }
-                    }
-                  }}
-                >
-                  <rect
-                    x={xStart + 2}
-                    y={4}
-                    width={measureWidth - 4}
-                    height={26}
-                    rx={4}
-                    fill={
-                      pickingSectionStep
-                        ? isDark
-                          ? 'rgba(56, 189, 248, 0.08)'
-                          : 'rgba(2, 132, 199, 0.07)'
-                        : 'transparent'
-                    }
-                  />
-                  <text
-                    x={xStart + 8}
-                    y={20}
-                    fontSize={11}
-                    fontFamily="var(--font-mono)"
-                    fontWeight={isInSection || pickingSectionStep ? 700 : 500}
-                    fill={
-                      isInSection || pickingSectionStep
-                        ? isDark
-                          ? '#38bdf8'
-                          : '#0284c7'
-                        : measureLabelColor
-                    }
-                  >
-                    M{measureNum}
-                  </text>
-                </g>
-
-                <line
-                  x1={xEnd}
-                  y1={TREBLE_TOP_Y}
-                  x2={xEnd}
-                  y2={BASS_BOTTOM_Y}
-                  stroke={barlineColor}
-                  strokeWidth={measureNum === piece.totalMeasures ? 2.2 : 1}
-                />
-              </g>
-            );
-          })}
-
-          {/* Musical Notes */}
-          {piece.notes.map((note) => {
-            const { diatonic, displayedAccidental } = midiToDiatonic(
-              note.midi,
-              piece.keySignatureFifths
-            );
-            const cx = beatToX(note.startBeat);
-            const cy = diatonicToY(diatonic, note.hand);
-            const ledgers = getLedgerLinesY(diatonic, note.hand);
-            const visual = getNoteVisual(note);
-            const isSelected = selectedNoteId === note.id;
-            const isHollow = note.durationBeats >= 2;
-            const hasStem = note.durationBeats < 4;
-            const hasFlag = note.durationBeats <= 0.5;
-            const stemUp = note.hand === 'rh' ? diatonic < 34 : diatonic < 22;
-            const stemX = stemUp ? cx + 5.2 : cx - 5.2;
-            const stemEndY = stemUp ? cy - 28 : cy + 28;
-
-            return (
-              <g
-                key={note.id}
-                opacity={visual.opacity}
-                className="cursor-pointer"
-                onClick={() => {
-                  setSelectedNoteId((curr) => (curr === note.id ? null : note.id));
-                  onAuditionNote(note.midi);
+          {/* 1. Active A–B Section Highlight Bands */}
+          {!isLoadingScore &&
+            sectionBands.map((band) => (
+              <div
+                key={band.key}
+                aria-hidden="true"
+                className="pointer-events-none absolute rounded-lg"
+                style={{
+                  left: Math.max(0, band.left - 3),
+                  top: Math.max(0, band.top - 10),
+                  width: band.width + 6,
+                  height: band.height + 20,
+                  backgroundColor: isDark
+                    ? 'rgba(56, 189, 248, 0.09)'
+                    : 'rgba(2, 132, 199, 0.07)',
+                  border: `1px ${loopEnabled ? 'dashed' : 'solid'} ${
+                    isDark ? 'rgba(56, 189, 248, 0.45)' : 'rgba(2, 132, 199, 0.38)'
+                  }`,
                 }}
               >
-                {/* Ledger lines */}
-                {ledgers.map((ly, idx) => (
-                  <line
-                    key={`${note.id}-led-${idx}`}
-                    x1={cx - 10}
-                    y1={ly}
-                    x2={cx + 10}
-                    y2={ly}
-                    stroke={staffLineColor}
-                    strokeWidth={1.1}
-                  />
-                ))}
-
-                {/* Active or Selected Halo */}
-                {(visual.halo || isSelected) && (
-                  <circle
-                    cx={cx}
-                    cy={cy}
-                    r={isSelected ? 10.5 : 9}
-                    fill="none"
-                    stroke={isSelected ? '#f59e0b' : visual.color}
-                    strokeWidth={isSelected ? 2 : 1.5}
-                    opacity={isSelected ? 0.95 : 0.55}
-                  />
-                )}
-
-                {/* Accidental */}
-                {displayedAccidental && (
-                  <text
-                    x={cx - 14}
-                    y={cy + 4}
-                    fontSize={12}
-                    fontWeight={700}
-                    fill={visual.color}
+                {band.isFirst && (
+                  <span
+                    className="absolute -top-4 left-2 font-mono text-[10px] font-bold tracking-wide"
+                    style={{ color: isDark ? '#38bdf8' : '#0284c7' }}
                   >
-                    {displayedAccidental}
-                  </text>
+                    {loopEnabled ? 'LOOP' : 'SECTION'} M{loopStartMeasure}
+                    {loopEndMeasure > loopStartMeasure ? `–M${loopEndMeasure}` : ''}
+                  </span>
                 )}
+              </div>
+            ))}
 
-                {/* Notehead */}
-                <ellipse
-                  cx={cx}
-                  cy={cy}
-                  rx={5.8}
-                  ry={4.2}
-                  transform={`rotate(-18 ${cx} ${cy})`}
-                  fill={isHollow ? (isDark ? '#0b0e15' : '#fcfdff') : visual.color}
-                  stroke={visual.color}
-                  strokeWidth={isHollow ? 1.9 : 1}
-                />
+          {/* 2. Live 60fps Playhead Column */}
+          {!isLoadingScore && playheadRect && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute"
+              style={{
+                left: playheadRect.x - 10,
+                top: playheadRect.top,
+                width: 20,
+                height: playheadRect.height,
+              }}
+            >
+              <div
+                className="h-full w-full rounded-sm"
+                style={{
+                  backgroundColor: isDark
+                    ? 'rgba(56, 189, 248, 0.16)'
+                    : 'rgba(2, 132, 199, 0.13)',
+                }}
+              />
+              <div
+                className="absolute top-0 bottom-0 left-1/2 w-[2px] -translate-x-1/2"
+                style={{
+                  backgroundColor: isDark ? '#38bdf8' : '#0284c7',
+                }}
+              />
+            </div>
+          )}
 
-                {/* Stem & Flag */}
-                {hasStem && (
-                  <>
-                    <line
-                      x1={stemX}
-                      y1={cy}
-                      x2={stemX}
-                      y2={stemEndY}
-                      stroke={visual.color}
-                      strokeWidth={1.35}
-                    />
-                    {hasFlag && (
-                      <path
-                        d={
-                          stemUp
-                            ? `M ${stemX} ${stemEndY} q 7 5 5 12`
-                            : `M ${stemX} ${stemEndY} q 7 -5 5 -12`
-                        }
-                        fill="none"
-                        stroke={visual.color}
-                        strokeWidth={1.45}
-                        strokeLinecap="round"
-                      />
-                    )}
-                  </>
-                )}
+          {/* 3. Amber Focus Ring around Tapped Notehead */}
+          {!isLoadingScore && selectedNoteBox && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute rounded-full border-2 border-amber-500"
+              style={{
+                left: selectedNoteBox.left,
+                top: selectedNoteBox.top,
+                width: selectedNoteBox.width,
+                height: selectedNoteBox.height,
+              }}
+            />
+          )}
 
-                {/* Dual-Coded Semantic Glyph (Check / Missed / Early / Late) */}
-                {visual.badge && (
-                  <text
-                    x={cx}
-                    y={note.hand === 'rh' ? Math.min(cy - 12, TREBLE_TOP_Y - 7) : Math.max(cy + 20, BASS_BOTTOM_Y + 16)}
-                    textAnchor="middle"
-                    fontSize={11}
-                    fontWeight={700}
-                    fill={visual.color}
+          {/* 4. Interactive Measure Top Strips (Jump to Measure / Pick A–B Section) */}
+          {!isLoadingScore &&
+            measureBoxes.map((box) => {
+              const isInSection =
+                sectionEnabled &&
+                box.measureNum >= loopStartMeasure &&
+                box.measureNum <= loopEndMeasure;
+              return (
+                <button
+                  key={`m-hit-${box.measureNum}`}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (pickingSectionStep) {
+                      onPickSectionMeasure(box.measureNum);
+                    } else {
+                      onJumpToMeasure(box.measureNum);
+                    }
+                  }}
+                  aria-label={
+                    pickingSectionStep
+                      ? `Select measure ${box.measureNum} as section ${pickingSectionStep}`
+                      : `Jump to measure ${box.measureNum}`
+                  }
+                  title={
+                    pickingSectionStep
+                      ? `Tap to set M${box.measureNum} as section ${pickingSectionStep}`
+                      : `Jump to measure M${box.measureNum}`
+                  }
+                  className={`absolute flex items-start justify-start rounded transition-colors ${
+                    pickingSectionStep
+                      ? 'cursor-crosshair border border-sky-400/50 bg-sky-500/10 hover:bg-sky-500/20'
+                      : 'cursor-pointer hover:bg-sky-500/10'
+                  }`}
+                  style={{
+                    left: box.left,
+                    top: Math.max(0, box.top - 18),
+                    width: Math.max(24, box.width),
+                    height: pickingSectionStep ? box.height + 22 : 20,
+                  }}
+                >
+                  <span
+                    className={`px-1 font-mono text-[9px] leading-none font-semibold ${
+                      isInSection || pickingSectionStep
+                        ? 'text-sky-700 dark:text-sky-300'
+                        : 'text-slate-400 opacity-0 hover:opacity-100 dark:text-slate-500'
+                    }`}
                   >
-                    {visual.badge}
-                  </text>
-                )}
-              </g>
-            );
-          })}
-        </svg>
+                    M{box.measureNum}
+                  </span>
+                </button>
+              );
+            })}
         </div>
+
+        {/* Incremental Rendering Status Footer (Only visible while tail measures remain unrendered) */}
+        {!isLoadingScore && !renderProgress.done && renderProgress.total > renderProgress.rendered && (
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-3 border-t border-slate-200/70 pt-2.5 text-xs text-slate-500 dark:border-[#1f2636] dark:text-slate-400">
+            <span className="font-mono tabular-nums">
+              Engraved {renderProgress.rendered} of {renderProgress.total} bars · Scroll to load more
+            </span>
+            <button
+              type="button"
+              onClick={handleRenderRemaining}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-sky-500 hover:text-sky-700 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-200 dark:hover:border-sky-400 dark:hover:text-sky-300"
+            >
+              Load All Bars
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Inline Quick-Fix Note Editor Bar (when a note is tapped) */}
+      {/* Inline Quick-Fix Note Editor Bar (shown when user taps any engraved notehead) */}
       {selectedNote && (
         <div
-          role="region"
-          aria-label="Quick-fix selected note"
-          className={`flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-300/70 bg-amber-50/70 px-3.5 py-2.5 dark:border-amber-500/40 dark:bg-amber-500/10 ${
-            isFullScreen ? 'mx-4 mb-3 sm:mx-6' : 'mt-3'
+          className={`flex flex-wrap items-center justify-between gap-2.5 border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs dark:border-amber-500/40 dark:bg-amber-500/10 ${
+            isFullScreen ? 'mx-3 my-2 rounded-xl sm:mx-6' : 'mt-3 rounded-xl'
           }`}
         >
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-            <span className="font-semibold text-slate-900 dark:text-slate-100">
-              Quick-Fix Note:
-            </span>
-            <span className="font-mono font-bold text-amber-800 dark:text-amber-300">
+          <div className="flex flex-wrap items-center gap-2 text-amber-950 dark:text-amber-100">
+            <span className="font-semibold">Quick-Fix Note:</span>
+            <span className="font-mono font-bold">
               {midiToNoteName(selectedNote.midi)}
             </span>
-            <span className="text-slate-400" aria-hidden="true">
-              ·
+            {transposeSemitones !== 0 && (
+              <span className="font-mono text-amber-800 dark:text-amber-200">
+                (sounds {midiToNoteName(clampMidi(selectedNote.midi + transposeSemitones))})
+              </span>
+            )}
+            <span aria-hidden="true">·</span>
+            <span className="font-mono">
+              M{selectedNote.measure}, beat {selectedNote.beat}
             </span>
-            <span className="font-mono text-slate-600 dark:text-slate-300">
-              M{selectedNote.measure} · Beat {selectedNote.beat} ·{' '}
-              {selectedNote.hand === 'rh' ? 'Right Hand' : 'Left Hand'}
-            </span>
+            <span aria-hidden="true">·</span>
+            <span>{selectedNote.hand === 'rh' ? 'Right Hand' : 'Left Hand'}</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
-                const nextMidi = Math.max(21, selectedNote.midi - 1);
+                const nextMidi = clampMidi(selectedNote.midi - 1);
                 onUpdateNote(selectedNote.id, { midi: nextMidi });
-                onAuditionNote(nextMidi);
+                onAuditionNote(clampMidi(nextMidi + transposeSemitones));
               }}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:border-sky-400 dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-200"
-              title="Lower note by 1 semitone"
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:border-amber-500 dark:border-amber-500/40 dark:bg-[#151b28] dark:text-slate-100"
             >
               <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
               -1 st
             </button>
-
             <button
               type="button"
               onClick={() => {
-                const nextMidi = Math.min(108, selectedNote.midi + 1);
+                const nextMidi = clampMidi(selectedNote.midi + 1);
                 onUpdateNote(selectedNote.id, { midi: nextMidi });
-                onAuditionNote(nextMidi);
+                onAuditionNote(clampMidi(nextMidi + transposeSemitones));
               }}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:border-sky-400 dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-200"
-              title="Raise note by 1 semitone"
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:border-amber-500 dark:border-amber-500/40 dark:bg-[#151b28] dark:text-slate-100"
             >
               <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
               +1 st
             </button>
-
+            <button
+              type="button"
+              onClick={() => {
+                const nextMidi = clampMidi(selectedNote.midi - 12);
+                onUpdateNote(selectedNote.id, { midi: nextMidi });
+                onAuditionNote(clampMidi(nextMidi + transposeSemitones));
+              }}
+              className="inline-flex min-h-[36px] items-center rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:border-amber-500 dark:border-amber-500/40 dark:bg-[#151b28] dark:text-slate-100"
+            >
+              -1 Oct
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextMidi = clampMidi(selectedNote.midi + 12);
+                onUpdateNote(selectedNote.id, { midi: nextMidi });
+                onAuditionNote(clampMidi(nextMidi + transposeSemitones));
+              }}
+              className="inline-flex min-h-[36px] items-center rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:border-amber-500 dark:border-amber-500/40 dark:bg-[#151b28] dark:text-slate-100"
+            >
+              +1 Oct
+            </button>
             <button
               type="button"
               onClick={() =>
@@ -1108,60 +1673,31 @@ export function GrandStaffView({
                   hand: selectedNote.hand === 'rh' ? 'lh' : 'rh',
                 })
               }
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-violet-400 dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-200"
-              title="Move note between Right Hand and Left Hand staff"
+              className="inline-flex min-h-[36px] items-center rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:border-amber-500 dark:border-amber-500/40 dark:bg-[#151b28] dark:text-slate-100"
             >
-              <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
               Move to {selectedNote.hand === 'rh' ? 'LH' : 'RH'}
             </button>
-
-            <button
-              type="button"
-              onClick={() => onAuditionNote(selectedNote.midi)}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-sky-700 hover:border-sky-400 dark:border-[#2a3347] dark:bg-[#11151e] dark:text-sky-300"
-              title="Hear this note"
-            >
-              <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Hear
-            </button>
-
             <button
               type="button"
               onClick={() => {
                 onDeleteNote(selectedNote.id);
                 setSelectedNoteId(null);
               }}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200"
-              title="Remove this note from the score"
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-rose-300 bg-white px-2.5 py-1 font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-500/40 dark:bg-[#151b28] dark:text-rose-300"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               Delete
             </button>
-
             <button
               type="button"
               onClick={() => setSelectedNoteId(null)}
               aria-label="Close note editor"
-              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-500 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-400 dark:hover:text-white"
+              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-amber-800 hover:bg-amber-200/60 dark:text-amber-200 dark:hover:bg-amber-500/20"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
-      )}
-
-      {/* Full-Screen Bottom Legend Strip */}
-      {isFullScreen && (
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white/95 px-4 py-2 text-[11px] font-medium text-slate-500 sm:px-6 dark:border-[#1f2636] dark:bg-[#11151e]/95 dark:text-slate-400">
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
-            <span className="text-sky-700 dark:text-sky-300">● RH Next</span>
-            <span className="text-violet-700 dark:text-violet-300">● LH Next</span>
-            <span className="text-emerald-700 dark:text-emerald-400">✓ Hit</span>
-            <span className="text-amber-700 dark:text-amber-400">◂/▸ Timing</span>
-            <span className="text-rose-700 dark:text-rose-400">− Missed</span>
-          </div>
-          <span>Tap any measure to jump · Tap a note to fine-tune · Press Esc to exit</span>
-        </footer>
       )}
     </section>
   );

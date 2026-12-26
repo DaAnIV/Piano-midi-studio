@@ -23,6 +23,12 @@ export interface ScoreNote {
   accidental?: AccidentalKind;
 }
 
+export interface KeySignatureChange {
+  /** 1-indexed measure where the new key signature takes effect */
+  measure: number;
+  fifths: number;
+}
+
 export interface TrainingPiece {
   id: string;
   title: string;
@@ -30,6 +36,8 @@ export interface TrainingPiece {
   sourceType: ScoreSourceType;
   keySignatureFifths: number;
   keySignatureLabel: string;
+  /** Optional mid-piece key signature changes (e.g. Db Major -> E Major -> Db Major) */
+  keyChanges?: KeySignatureChange[];
   timeSignatureBeats: number;
   timeSignatureBeatType: number;
   bpm: number;
@@ -37,6 +45,8 @@ export interface TrainingPiece {
   notes: ScoreNote[];
   analysisNotes: string;
   createdAt: number;
+  /** True when unmodified original MusicXML/MXL text is cached in IndexedDB for native OSMD engraving */
+  hasRawMusicXml?: boolean;
 }
 
 export type NoteGradeStatus = 'pending' | 'active' | 'hit' | 'wrong' | 'missed' | 'early' | 'late';
@@ -60,8 +70,12 @@ export interface PracticeSettings {
   handFilter: HandFilter;
   /** 0.4 to 1.25 */
   tempoScale: number;
+  /** Semitone transposition (-6 to +6) synced with OSMD IntervalTransposeCalculator and MIDI grading */
+  transposeSemitones: number;
   /** Play/practice only the chosen measure range (loopStartMeasure..loopEndMeasure) */
   sectionEnabled: boolean;
+  /** When sectionEnabled is true, slice OSMD engraving to only render loopStartMeasure..loopEndMeasure */
+  focusSectionOnly: boolean;
   loopEnabled: boolean;
   loopStartMeasure: number;
   loopEndMeasure: number;

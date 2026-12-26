@@ -18,6 +18,7 @@ import type {
 import { DualPedalEngine } from './DualPedalEngine';
 import { MidiConnectionsPanel } from './MidiConnectionsPanel';
 import { MidiMonitor } from './MidiMonitor';
+import { OpenSourceLicenses } from './OpenSourceLicenses';
 import { SoundControls } from './SoundControls';
 
 interface SettingsViewProps {
@@ -333,6 +334,9 @@ export function SettingsView({
           />
         </div>
       )}
+
+      {/* Open-Source Licenses & Third-Party Notices */}
+      <OpenSourceLicenses />
     </div>
   );
 }
