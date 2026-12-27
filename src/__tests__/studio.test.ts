@@ -224,4 +224,85 @@ describe('buildSteps', () => {
     expect(steps[0].notes.map((n) => n.id)).toEqual(['a', 'b']);
     expect(steps[1].notes.map((n) => n.id)).toEqual(['c']);
   });
+
+  test('does not mutate caller note order when sorting', () => {
+    const notes: ScoreNote[] = [
+      { id: 'late', midi: 67, measure: 1, beat: 2, startBeat: 1, durationBeats: 1, hand: 'rh' },
+      { id: 'early', midi: 60, measure: 1, beat: 1, startBeat: 0, durationBeats: 1, hand: 'lh' },
+    ];
+    const originalIds = notes.map((n) => n.id);
+    const steps = buildSteps(notes);
+
+    expect(notes.map((n) => n.id)).toEqual(originalIds);
+    expect(steps.map((s) => s.notes[0].id)).toEqual(['early', 'late']);
+  });
+});
+
+describe('MIDI chunk decoding and immutability', () => {
+  test('rejects invalid headers and skips unknown chunks before MTrk', () => {
+    const bad = new Uint8Array(16).fill(0x41);
+    expect(() => parseMidiFile(bad.buffer, 'bad.mid')).toThrow('not a valid Standard MIDI');
+
+    // Construct Format 1 file with 2 chunks: unknown 'JUNK' chunk followed by valid 'MTrk'
+    const junkData = [0x01, 0x02, 0x03, 0x04];
+    const trackEvents = [
+      0x00, 0x90, 60, 88,
+      0x83, 0x60, 0x80, 60, 0x00,
+      0x00, 0xff, 0x2f, 0x00,
+    ];
+    const bytes = new Uint8Array([
+      0x4d, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06,
+      0x00, 0x01, 0x00, 0x02, 0x01, 0xe0,
+      // 'JUNK' chunk
+      0x4a, 0x55, 0x4e, 0x4b, 0x00, 0x00, 0x00, junkData.length,
+      ...junkData,
+      // 'MTrk' chunk
+      0x4d, 0x54, 0x72, 0x6b,
+      (trackEvents.length >>> 24) & 0xff,
+      (trackEvents.length >>> 16) & 0xff,
+      (trackEvents.length >>> 8) & 0xff,
+      trackEvents.length & 0xff,
+      ...trackEvents,
+    ]);
+    const piece = parseMidiFile(bytes.buffer, 'with-junk.mid');
+    expect(piece.notes.map((n) => n.midi)).toEqual([60]);
+  });
+
+  test('exportTakeToSmf and trainingPieceToMusicXml do not mutate input arrays', () => {
+    const take: RecordingTake = {
+      id: 't-immut',
+      name: 'Unsorted Take',
+      createdAt: 1700000000000,
+      durationMs: 1000,
+      events: [
+        { t: 500, status: 0x80, data1: 60, data2: 0 },
+        { t: 0, status: 0x90, data1: 60, data2: 90 },
+      ],
+    };
+    const originalTimes = take.events.map((e) => e.t);
+    exportTakeToSmf(take);
+    expect(take.events.map((e) => e.t)).toEqual(originalTimes);
+
+    const piece: TrainingPiece = {
+      id: 'p-immut',
+      title: 'Unsorted Study',
+      composer: 'Test',
+      sourceType: 'builtin',
+      keySignatureFifths: 0,
+      keySignatureLabel: 'C Major',
+      timeSignatureBeats: 4,
+      timeSignatureBeatType: 4,
+      bpm: 100,
+      totalMeasures: 1,
+      notes: [
+        { id: 'n2', midi: 67, measure: 1, beat: 2, startBeat: 1, durationBeats: 1, hand: 'rh' },
+        { id: 'n1', midi: 60, measure: 1, beat: 1, startBeat: 0, durationBeats: 1, hand: 'rh' },
+      ],
+      analysisNotes: '',
+      createdAt: 0,
+    };
+    const originalNoteIds = piece.notes.map((n) => n.id);
+    trainingPieceToMusicXml(piece);
+    expect(piece.notes.map((n) => n.id)).toEqual(originalNoteIds);
+  });
 });

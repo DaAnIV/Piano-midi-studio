@@ -214,7 +214,7 @@ export function useRecorder({
       stopPlayback();
 
       const clampedOffset = Math.max(0, Math.min(take.durationMs, startOffsetMs));
-      const sorted = [...take.events].sort((a, b) => a.t - b.t);
+      const sorted = take.events.toSorted((a, b) => a.t - b.t);
       sortedEventsRef.current = sorted;
 
       // Advance cursor past seek offset and restore latest pedal positions prior to clampedOffset

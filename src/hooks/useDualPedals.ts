@@ -457,7 +457,7 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
       soft: 2,
       off: 3,
     };
-    const sorted = [...candidates].sort((a, b) => fnRank[a.suggestedFn] - fnRank[b.suggestedFn]);
+    const sorted = candidates.toSorted((a, b) => fnRank[a.suggestedFn] - fnRank[b.suggestedFn]);
 
     const nextPedals: PedalConfig[] = sorted.map((c, index) => {
       const id = (index + 1) as PedalId;

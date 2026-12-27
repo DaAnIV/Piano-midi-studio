@@ -43,6 +43,7 @@ export function PianoRoll({
   onNoteOn,
   onNoteOff,
 }: PianoRollProps) {
+  const sectionRef = useRef<HTMLElement | null>(null);
   const activePointersRef = useRef<Map<number, number>>(new Map());
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -130,6 +131,7 @@ export function PianoRoll({
   useEffect(() => {
     if (!showWaterfall) return;
     const canvas = canvasRef.current;
+    const sectionEl = sectionRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -140,12 +142,19 @@ export function PianoRoll({
     if (prefersReduced) return;
 
     let rafId = 0;
+    let isDocumentHidden = document.hidden;
+    let isOffscreen = false;
     const scrollPx = 1.6;
     const bgHex = theme === 'dark' ? '#07090e' : '#edf2f7';
     const gridColor =
       theme === 'dark' ? 'rgba(51, 65, 85, 0.38)' : 'rgba(148, 163, 184, 0.48)';
 
     const draw = () => {
+      if (isDocumentHidden || isOffscreen) {
+        rafId = 0;
+        return;
+      }
+
       const w = canvas.width;
       const h = canvas.height;
       const isDark = themeRef.current === 'dark';
@@ -191,6 +200,31 @@ export function PianoRoll({
       rafId = requestAnimationFrame(draw);
     };
 
+    const startLoop = () => {
+      if (rafId === 0 && !isDocumentHidden && !isOffscreen) {
+        rafId = requestAnimationFrame(draw);
+      }
+    };
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      isDocumentHidden = document.hidden;
+      if (isDocumentHidden) stopLoop();
+      else startLoop();
+    };
+
+    const handleAutoStateChange = (event: Event) => {
+      isOffscreen = Boolean((event as Event & { skipped?: boolean }).skipped);
+      if (isOffscreen) stopLoop();
+      else startLoop();
+    };
+
     ctx.fillStyle = bgHex;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     // Pre-draw subtle octave gridlines so the initial canvas immediately looks calibrated
@@ -202,9 +236,38 @@ export function PianoRoll({
         ctx.fillRect(x, 0, 1, canvas.height);
       }
     }
-    rafId = requestAnimationFrame(draw);
 
-    return () => cancelAnimationFrame(rafId);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    let observer: IntersectionObserver | null = null;
+    const supportsContentVisibility =
+      typeof document !== 'undefined' && 'contentVisibility' in document.documentElement.style;
+
+    if (sectionEl && supportsContentVisibility) {
+      sectionEl.addEventListener('contentvisibilityautostatechange', handleAutoStateChange);
+    } else if (sectionEl && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          isOffscreen = !entry.isIntersecting;
+          if (isOffscreen) stopLoop();
+          else startLoop();
+        },
+        { rootMargin: '200px' }
+      );
+      observer.observe(sectionEl);
+    }
+
+    startLoop();
+
+    return () => {
+      stopLoop();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (sectionEl && supportsContentVisibility) {
+        sectionEl.removeEventListener('contentvisibilityautostatechange', handleAutoStateChange);
+      }
+      observer?.disconnect();
+    };
   }, [columnMap, showWaterfall, theme]);
 
   const activeNames = useMemo(() => {
@@ -274,9 +337,10 @@ export function PianoRoll({
 
   return (
     <section
+      ref={sectionRef}
       id="piano-roll"
       aria-label="88-key piano roll and interactive concert keyboard"
-      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
+      className="piano-roll-stage rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
     >
       {/* Top Toolbar: Title, Live Note Readout, Octave Navigation & Touch Zoom */}
       <div className="mb-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">

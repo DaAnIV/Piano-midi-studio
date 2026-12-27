@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import { CompactPedalMeters } from './components/CompactPedalMeters';
 import { MIDIStatusHeader } from './components/MIDIStatusHeader';
 import { ModeSelectorBar } from './components/ModeSelectorBar';
@@ -31,6 +32,8 @@ import type {
   SoundPresetId,
   StudioSettings,
   StudioView,
+  ThemeMode,
+  ThemePreference,
 } from './types/midi';
 import {
   applyVelocityCurve,
@@ -40,6 +43,25 @@ import {
 } from './utils/midiProtocol';
 
 const STORAGE_SETTINGS_KEY = 'concert_midi_studio_settings_v1';
+const STORAGE_COLOR_SCHEME_KEY = 'color-scheme';
+
+function readStoredThemePreference(): ThemePreference {
+  if (typeof window === 'undefined') return 'system';
+  try {
+    const stored = localStorage.getItem(STORAGE_COLOR_SCHEME_KEY);
+    if (stored === 'light' || stored === 'dark') {
+      return stored;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'system';
+}
+
+function readSystemTheme(): ThemeMode {
+  if (typeof window === 'undefined') return 'dark';
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
 
 function getDefaultKeyboardZoom(): KeyboardZoomMode {
   if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -106,9 +128,16 @@ export default function App() {
     return DEFAULT_SETTINGS;
   });
 
+  const [themePreference, setThemePreference] = useState<ThemePreference>(readStoredThemePreference);
+  const [systemTheme, setSystemTheme] = useState<ThemeMode>(readSystemTheme);
+  const resolvedTheme: ThemeMode = themePreference === 'system' ? systemTheme : themePreference;
+
   const [toast, setToast] = useState<string | null>(null);
   const settingsRef = useRef(settings);
   const toastTimerRef = useRef<number | null>(null);
+  const toastPopoverRef = useRef<HTMLDivElement | null>(null);
+  const toastTriggerFocusRef = useRef<HTMLElement | null>(null);
+  const toastHoveredOrFocusedRef = useRef(false);
   const auditionTimersRef = useRef<number[]>([]);
 
   const clearAuditionTimers = useCallback(() => {
@@ -127,6 +156,29 @@ export default function App() {
     };
   }, [clearAuditionTimers]);
 
+  // Listen to OS color-scheme changes (never delete a stored manual override)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleChange = (e: MediaQueryListEvent) => {
+      setSystemTheme(e.matches ? 'dark' : 'light');
+    };
+    mql.addEventListener('change', handleChange);
+    return () => mql.removeEventListener('change', handleChange);
+  }, []);
+
+  // Keep manual color-scheme override synced across tabs
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_COLOR_SCHEME_KEY || e.key === null) {
+        setThemePreference(readStoredThemePreference());
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
+
   // Persist studio settings locally
   useEffect(() => {
     settingsRef.current = settings;
@@ -137,15 +189,31 @@ export default function App() {
     }
   }, [settings]);
 
-  // Sync Light/Dark theme class on <html> and browser theme-color bar
+  // Sync color-scheme meta, localStorage override, <html> .dark class, and browser theme-color bar
   useEffect(() => {
-    const isDark = settings.theme === 'dark';
+    try {
+      if (themePreference === 'system') {
+        localStorage.removeItem(STORAGE_COLOR_SCHEME_KEY);
+      } else {
+        localStorage.setItem(STORAGE_COLOR_SCHEME_KEY, themePreference);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    const metaScheme = document.querySelector('meta[name="color-scheme"]');
+    if (metaScheme) {
+      metaScheme.setAttribute(
+        'content',
+        themePreference === 'system' ? 'light dark' : themePreference
+      );
+    }
+    const isDark = resolvedTheme === 'dark';
     document.documentElement.classList.toggle('dark', isDark);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute('content', isDark ? '#0a0c10' : '#f5f7fb');
     }
-  }, [settings.theme]);
+  }, [themePreference, resolvedTheme]);
 
   // Keep view & Settings sub-tab synced with URL hash for GitHub Pages & browser back/forward
   useEffect(() => {
@@ -196,13 +264,92 @@ export default function App() {
     }
   }, []);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
+  const startToastTimer = useCallback(() => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
     }
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
+    if (toastHoveredOrFocusedRef.current) return;
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, 3200);
   }, []);
+
+  const showToast = useCallback(
+    (message: string) => {
+      const activeEl = document.activeElement;
+      if (
+        activeEl instanceof HTMLElement &&
+        !toastPopoverRef.current?.contains(activeEl)
+      ) {
+        toastTriggerFocusRef.current = activeEl;
+      }
+      setToast(message);
+      startToastTimer();
+    },
+    [startToastTimer]
+  );
+
+  const handleDismissToast = useCallback(() => {
+    const popoverEl = toastPopoverRef.current;
+    const focusWasInside = Boolean(
+      popoverEl && document.activeElement && popoverEl.contains(document.activeElement)
+    );
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    toastHoveredOrFocusedRef.current = false;
+    setToast(null);
+    if (focusWasInside && toastTriggerFocusRef.current?.isConnected) {
+      toastTriggerFocusRef.current.focus();
+    }
+  }, []);
+
+  // Promote active toast to the Top Layer via manual popover and re-promote across fullscreen changes
+  useEffect(() => {
+    const el = toastPopoverRef.current as
+      | (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void })
+      | null;
+    if (!el || !Object.hasOwn(HTMLElement.prototype, 'popover')) return;
+
+    if (toast) {
+      try {
+        el.showPopover?.();
+      } catch {
+        // Ignore if already open
+      }
+    } else {
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover?.();
+        }
+      } catch {
+        // Ignore if already closed
+      }
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const handleFullscreenChange = () => {
+      const el = toastPopoverRef.current as
+        | (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void })
+        | null;
+      if (!el || !Object.hasOwn(HTMLElement.prototype, 'popover')) return;
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover?.();
+        }
+        el.showPopover?.();
+      } catch {
+        // Ignore popover promotion errors
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, [toast]);
 
   const updateSettings = useCallback((partial: Partial<StudioSettings>) => {
     setSettings((prev) => ({ ...prev, ...partial }));
@@ -859,10 +1006,12 @@ export default function App() {
   }, [dualPedals, midi, showToast]);
 
   const handleToggleTheme = useCallback(() => {
-    setSettings((prev) => ({
-      ...prev,
-      theme: prev.theme === 'dark' ? 'light' : 'dark',
-    }));
+    const target: ThemeMode = resolvedTheme === 'dark' ? 'light' : 'dark';
+    setThemePreference(target === systemTheme ? 'system' : target);
+  }, [resolvedTheme, systemTheme]);
+
+  const handleSelectThemePreference = useCallback((pref: ThemePreference) => {
+    setThemePreference(pref);
   }, []);
 
   const handleToggleKeyboardZoom = useCallback(() => {
@@ -926,7 +1075,7 @@ export default function App() {
             <ModeSelectorBar
               liveMode={settings.liveMode}
               soundPreset={settings.soundPreset}
-              theme={settings.theme}
+              theme={resolvedTheme}
               sampleStatus={audio.sampleStatus}
               sampleProgress={audio.sampleProgress}
               audioState={audio.audioState}
@@ -953,7 +1102,7 @@ export default function App() {
               keyboardState={combinedKeyboardState}
               showWaterfall={settings.showWaterfall}
               keyboardZoom={settings.keyboardZoom}
-              theme={settings.theme}
+              theme={resolvedTheme}
               onToggleWaterfall={() =>
                 updateSettings({ showWaterfall: !settings.showWaterfall })
               }
@@ -1032,7 +1181,7 @@ export default function App() {
             }
           >
             <TrainingView
-              theme={settings.theme}
+              theme={resolvedTheme}
               keyboardZoom={settings.keyboardZoom}
               showWaterfall={settings.showWaterfall}
               keyboardState={combinedKeyboardState}
@@ -1102,7 +1251,8 @@ export default function App() {
           >
             <SettingsView
               activeTab={settingsTab}
-              theme={settings.theme}
+              themePreference={themePreference}
+              systemTheme={systemTheme}
               bleConnected={midi.bleConnected}
               bleDeviceName={midi.bleDeviceName}
               usbConnected={midi.usbConnected}
@@ -1129,7 +1279,7 @@ export default function App() {
               currentDamperTau={currentDamperTau}
               logs={midi.logs}
               onChangeTab={handleChangeSettingsTab}
-              onToggleTheme={handleToggleTheme}
+              onSelectThemePreference={handleSelectThemePreference}
               onBackToPlay={() => navigateTo('play')}
               onConnectBle={() => {
                 audio.ensureAudioReady();
@@ -1174,14 +1324,51 @@ export default function App() {
         </footer>
       </main>
 
-      <div
-        role="status"
-        aria-live="polite"
-        className={`pointer-events-none fixed bottom-5 left-1/2 z-50 max-w-[92vw] -translate-x-1/2 rounded-xl border border-slate-300 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg transition-all duration-200 dark:border-[#2c364d] dark:bg-[#151b28] dark:text-slate-100 ${
-          toast ? 'translate-y-0 opacity-100' : 'translate-y-3 opacity-0'
-        }`}
-      >
-        {toast}
+      <div role="region" aria-label="Notifications">
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+          {toast ?? ''}
+        </div>
+        <div
+          ref={toastPopoverRef}
+          {...({ popover: 'manual' } as Record<string, unknown>)}
+          onMouseEnter={() => {
+            toastHoveredOrFocusedRef.current = true;
+            if (toastTimerRef.current !== null) {
+              window.clearTimeout(toastTimerRef.current);
+              toastTimerRef.current = null;
+            }
+          }}
+          onMouseLeave={() => {
+            toastHoveredOrFocusedRef.current = false;
+            if (toast) startToastTimer();
+          }}
+          onFocusCapture={() => {
+            toastHoveredOrFocusedRef.current = true;
+            if (toastTimerRef.current !== null) {
+              window.clearTimeout(toastTimerRef.current);
+              toastTimerRef.current = null;
+            }
+          }}
+          onBlurCapture={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              toastHoveredOrFocusedRef.current = false;
+              if (toast) startToastTimer();
+            }
+          }}
+          className={`fixed top-auto right-auto bottom-5 left-1/2 z-50 m-0 flex max-w-[min(92vw,32rem)] -translate-x-1/2 items-center gap-2.5 rounded-xl border border-slate-300 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg transition-opacity duration-200 motion-reduce:transition-none dark:border-[#2c364d] dark:bg-[#151b28] dark:text-slate-100 ${
+            toast ? 'pointer-events-auto opacity-100' : 'hidden pointer-events-none opacity-0'
+          }`}
+        >
+          <span className="min-w-0 whitespace-normal break-words">{toast}</span>
+          <button
+            type="button"
+            onClick={handleDismissToast}
+            aria-label="Dismiss notification"
+            className="inline-flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded-lg text-slate-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </div>
   );

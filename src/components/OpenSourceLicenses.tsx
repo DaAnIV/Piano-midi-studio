@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import { ChevronDown, ChevronUp, Scale } from 'lucide-react';
+import { ChevronDown, Scale } from 'lucide-react';
 
 interface LicenseItem {
   name: string;
@@ -57,45 +56,38 @@ const THIRD_PARTY_LICENSES: LicenseItem[] = [
 ];
 
 export function OpenSourceLicenses() {
-  const [expanded, setExpanded] = useState(false);
-
   return (
     <section
       aria-label="Open-source software licenses and attributions"
       className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
     >
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-        className="flex min-h-[44px] w-full items-center justify-between gap-3 text-left"
-      >
-        <div className="flex items-start gap-2.5">
-          <Scale
-            className="mt-0.5 h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400"
-            aria-hidden="true"
-          />
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Open-Source Licenses &amp; Attribution
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              OpenSheetMusicDisplay (BSD-3-Clause) · VexFlow (MIT) · Bravura Fonts (SIL OFL 1.1) ·
-              PDF.js (Apache-2.0)
-            </p>
+      <details className="group">
+        <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 [&::-webkit-details-marker]:hidden">
+          <div className="flex items-start gap-2.5">
+            <Scale
+              className="mt-0.5 h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400"
+              aria-hidden="true"
+            />
+            <div>
+              <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Open-Source Licenses &amp; Attribution
+              </span>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                OpenSheetMusicDisplay (BSD-3-Clause) · VexFlow (MIT) · Bravura Fonts (SIL OFL 1.1) ·
+                PDF.js (Apache-2.0)
+              </p>
+            </div>
           </div>
-        </div>
-        <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-sky-700 dark:text-sky-300">
-          {expanded ? 'Hide' : 'View Notices'}
-          {expanded ? (
-            <ChevronUp className="h-4 w-4" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="h-4 w-4" aria-hidden="true" />
-          )}
-        </span>
-      </button>
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-sky-700 dark:text-sky-300">
+            <span className="group-open:hidden">View Notices</span>
+            <span className="hidden group-open:inline">Hide</span>
+            <ChevronDown
+              className="h-4 w-4 transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
+          </span>
+        </summary>
 
-      {expanded && (
         <div className="mt-4 divide-y divide-slate-200 border-t border-slate-200 pt-2 dark:divide-[#1f2636] dark:border-[#1f2636]">
           {THIRD_PARTY_LICENSES.map((item) => (
             <div key={item.name} className="py-3 first:pt-2 last:pb-0">
@@ -128,7 +120,7 @@ export function OpenSourceLicenses() {
             .
           </div>
         </div>
-      )}
+      </details>
     </section>
   );
 }

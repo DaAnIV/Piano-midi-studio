@@ -137,7 +137,7 @@ function resolveLowerStaffClefs(piece: TrainingPiece): Array<'G' | 'F'> {
 
   let currentClef: 'G' | 'F' = 'F';
   if (openingMidis.length > 0) {
-    const sorted = [...openingMidis].sort((a, b) => a - b);
+    const sorted = openingMidis.toSorted((a, b) => a - b);
     const min = sorted[0];
     const median = sorted[Math.floor(sorted.length / 2)];
     if (min >= 56 && median >= 60) {
@@ -149,7 +149,7 @@ function resolveLowerStaffClefs(piece: TrainingPiece): Array<'G' | 'F'> {
   for (let m = 1; m <= piece.totalMeasures; m++) {
     const list = byMeasure.get(m);
     if (list && list.length > 0) {
-      const sorted = [...list].sort((a, b) => a - b);
+      const sorted = list.toSorted((a, b) => a - b);
       const min = sorted[0];
       const median = sorted[Math.floor(sorted.length / 2)];
       if (currentClef === 'G' && (min < 53 || median < 57)) {
@@ -243,7 +243,7 @@ function buildVoiceXml(
     );
   }
 
-  const sorted = [...events].sort((a, b) => a.startTick - b.startTick);
+  const sorted = events.toSorted((a, b) => a.startTick - b.startTick);
   let xml = '';
   let cursor = 0;
 
@@ -334,7 +334,7 @@ function splitStaffIntoVoices(events: MeasureChordEvent[]): {
 } {
   if (events.length <= 1) return { voice1: events, voice2: [] };
 
-  const sorted = [...events].sort((a, b) => a.startTick - b.startTick);
+  const sorted = events.toSorted((a, b) => a.startTick - b.startTick);
   const voice1: MeasureChordEvent[] = [];
   const voice2: MeasureChordEvent[] = [];
   let v1End = 0;

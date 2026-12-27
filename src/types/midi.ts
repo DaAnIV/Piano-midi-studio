@@ -93,6 +93,8 @@ export type SettingsTab = 'connections' | 'sound' | 'pedals';
 
 export type ThemeMode = 'dark' | 'light';
 
+export type ThemePreference = 'system' | 'light' | 'dark';
+
 export type KeyboardZoomMode = 'full' | 'touch';
 
 export interface PreferredMidiPorts {

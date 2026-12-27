@@ -803,7 +803,7 @@ export function GrandStaffView({
         setMeasureBoxes([]);
         lastScrolledTopRef.current = -1;
         lastFollowBeatRef.current = -1;
-        host.innerHTML = '';
+        host.replaceChildren();
 
         const isDark = theme === 'dark';
         const paperBg = isDark ? '#0b0e15' : '#fffefa';

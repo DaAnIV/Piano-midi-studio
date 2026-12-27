@@ -2,7 +2,6 @@ import { useState } from 'react';
 import {
   Check,
   ChevronDown,
-  ChevronUp,
   Circle,
   Download,
   Music,
@@ -59,7 +58,6 @@ export function Recorder({
   onDownloadMidi,
   onToggleWaitForNote,
 }: RecorderProps) {
-  const [takesOpen, setTakesOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
 
@@ -188,7 +186,7 @@ export function Recorder({
             role="switch"
             aria-checked={waitForNote}
             onClick={onToggleWaitForNote}
-            className={`min-h-[36px] whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`min-h-[36px] whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
               waitForNote
                 ? 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-500/50 dark:bg-sky-500/15 dark:text-sky-200'
                 : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#0d1017] dark:text-slate-400 dark:hover:text-slate-200'
@@ -231,138 +229,139 @@ export function Recorder({
         </div>
       </div>
 
-      {/* Inline Collapsible Saved Takes Drawer */}
-      <div className="mt-3.5 border-t border-slate-200 pt-3 dark:border-[#1f2636]">
-        <button
-          type="button"
-          onClick={() => setTakesOpen((v) => !v)}
-          aria-expanded={takesOpen}
-          className="flex min-h-[38px] w-full items-center justify-between text-xs font-semibold text-slate-700 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
-        >
+      {/* Inline Collapsible Saved Takes Drawer (native details keeps take names searchable) */}
+      <details className="group mt-3.5 border-t border-slate-200 pt-3 dark:border-[#1f2636]">
+        <summary className="flex min-h-[38px] cursor-pointer list-none items-center justify-between text-xs font-semibold text-slate-700 hover:text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 dark:text-slate-300 dark:hover:text-white [&::-webkit-details-marker]:hidden">
           <span className="inline-flex items-center gap-1.5">
-            {takesOpen ? (
-              <ChevronUp className="h-4 w-4 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-4 w-4 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-            )}
+            <ChevronDown
+              className="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180 dark:text-slate-400"
+              aria-hidden="true"
+            />
             Saved Takes ({takes.length})
           </span>
           <span className="font-mono text-[11px] font-normal text-slate-500">
             Local · .mid export
           </span>
-        </button>
+        </summary>
 
-        {takesOpen && (
-          <div className="mt-2.5">
-            {takes.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-center text-xs text-slate-500 dark:border-[#232b3d] dark:bg-[#0d1017] dark:text-slate-400">
-                No takes saved yet. Press Record to capture notes and continuous pedal curves.
-              </p>
-            ) : (
-              <div className="studio-scroll flex max-h-[210px] flex-col gap-1.5 overflow-y-auto pr-0.5">
-                {takes.map((take) => {
-                  const isSelected = take.id === selectedTake?.id;
-                  const isEditing = editingId === take.id;
+        <div className="mt-2.5">
+          {takes.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-center text-xs text-slate-500 dark:border-[#232b3d] dark:bg-[#0d1017] dark:text-slate-400">
+              No takes saved yet. Press Record to capture notes and continuous pedal curves.
+            </p>
+          ) : (
+            <div className="studio-scroll flex max-h-[210px] flex-col gap-1.5 overflow-y-auto pr-0.5">
+              {takes.map((take) => {
+                const isSelected = take.id === selectedTake?.id;
+                const isEditing = editingId === take.id;
 
-                  return (
+                return (
+                  <div
+                    key={take.id}
+                    className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-colors ${
+                      isSelected
+                        ? 'border-sky-300 bg-sky-50/70 dark:border-sky-500/50 dark:bg-sky-500/10'
+                        : 'border-slate-200 bg-slate-50/80 hover:border-slate-300 dark:border-[#232b3d] dark:bg-[#0d1017] dark:hover:border-slate-600'
+                    }`}
+                  >
                     <div
-                      key={take.id}
-                      className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-colors ${
-                        isSelected
-                          ? 'border-sky-300 bg-sky-50/70 dark:border-sky-500/50 dark:bg-sky-500/10'
-                          : 'border-slate-200 bg-slate-50/80 hover:border-slate-300 dark:border-[#232b3d] dark:bg-[#0d1017] dark:hover:border-slate-600'
-                      }`}
+                      onClick={() => onSelectTake(take.id)}
+                      className="min-w-0 flex-1 cursor-pointer"
                     >
-                      <div
-                        onClick={() => onSelectTake(take.id)}
-                        className="min-w-0 flex-1 cursor-pointer"
-                      >
-                        {isEditing ? (
-                          <div
-                            className="flex items-center gap-1.5"
-                            onClick={(e) => e.stopPropagation()}
+                      {isEditing ? (
+                        <div
+                          className="flex items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="text"
+                            aria-label={`Rename ${take.name}`}
+                            value={draftName}
+                            autoFocus
+                            onChange={(e) => setDraftName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+                                  return;
+                                }
+                                commitRename(take.id);
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setEditingId(null);
+                              }
+                            }}
+                            className="w-full rounded-md border border-sky-500 bg-white px-2 py-1 text-xs text-slate-900 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-500 dark:bg-[#11151e] dark:text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => commitRename(take.id)}
+                            aria-label="Save take name"
+                            className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950"
                           >
-                            <input
-                              type="text"
-                              value={draftName}
-                              autoFocus
-                              onChange={(e) => setDraftName(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') commitRename(take.id);
-                                if (e.key === 'Escape') setEditingId(null);
-                              }}
-                              className="w-full rounded-md border border-sky-500 bg-white px-2 py-1 text-xs text-slate-900 focus:outline-none dark:bg-[#11151e] dark:text-slate-100"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => commitRename(take.id)}
-                              aria-label="Save take name"
-                              className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950"
-                            >
-                              <Check className="h-3.5 w-3.5" />
-                            </button>
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {take.name}
                           </div>
-                        ) : (
-                          <>
-                            <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                              {take.name}
-                            </div>
-                            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                              {formatTimeMs(take.durationMs)} · {take.events.length} events
-                            </div>
-                          </>
-                        )}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        <button
-                          type="button"
-                          onClick={() => onPlayTake(take, 0)}
-                          aria-label={`Play ${take.name}`}
-                          className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-emerald-700 transition-colors hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
-                          title="Play take"
-                        >
-                          <Play className="h-3.5 w-3.5 fill-current" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(take.id);
-                            setDraftName(take.name);
-                          }}
-                          aria-label={`Rename ${take.name}`}
-                          className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700/50 dark:hover:text-slate-100"
-                          title="Rename take"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDownloadMidi(take)}
-                          aria-label={`Download ${take.name} as MIDI`}
-                          className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-sky-700 transition-colors hover:bg-sky-100 dark:text-sky-300 dark:hover:bg-sky-500/15"
-                          title="Export Standard MIDI (.mid)"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteTake(take.id)}
-                          aria-label={`Delete ${take.name}`}
-                          className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-rose-600 transition-colors hover:bg-rose-100 dark:text-rose-400 dark:hover:bg-rose-500/15"
-                          title="Delete take"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                          <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                            {formatTimeMs(take.durationMs)} · {take.events.length} events
+                          </div>
+                        </>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => onPlayTake(take, 0)}
+                        aria-label={`Play ${take.name}`}
+                        className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-emerald-700 transition-colors hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
+                        title="Play take"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(take.id);
+                          setDraftName(take.name);
+                        }}
+                        aria-label={`Rename ${take.name}`}
+                        className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700/50 dark:hover:text-slate-100"
+                        title="Rename take"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDownloadMidi(take)}
+                        aria-label={`Download ${take.name} as MIDI`}
+                        className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-sky-700 transition-colors hover:bg-sky-100 dark:text-sky-300 dark:hover:bg-sky-500/15"
+                        title="Export Standard MIDI (.mid)"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteTake(take.id)}
+                        aria-label={`Delete ${take.name}`}
+                        className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-rose-600 transition-colors hover:bg-rose-100 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                        title="Delete take"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </details>
     </section>
   );
 }

@@ -369,6 +369,8 @@ export async function parseMxlFile(
   return piece;
 }
 
+const asciiChunkDecoder = new TextDecoder();
+
 /**
  * Standard MIDI File (SMF Format 0 & 1) binary parser.
  * Converts MIDI tracks into measure-aligned ScoreNotes with RH/LH hand separation.
@@ -377,7 +379,7 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(arrayBuffer);
 
-  if (bytes.length < 14 || String.fromCharCode(...bytes.slice(0, 4)) !== 'MThd') {
+  if (bytes.length < 14 || asciiChunkDecoder.decode(bytes.subarray(0, 4)) !== 'MThd') {
     throw new Error('This file is not a valid Standard MIDI (.mid) file.');
   }
 
@@ -424,7 +426,7 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
   };
 
   for (let t = 0; t < trackCount && offset + 8 <= bytes.length; t++) {
-    const chunkId = String.fromCharCode(...bytes.slice(offset, offset + 4));
+    const chunkId = asciiChunkDecoder.decode(bytes.subarray(offset, offset + 4));
     const chunkLen = view.getUint32(offset + 4, false);
     offset += 8;
     const trackEnd = Math.min(bytes.length, offset + chunkLen);

@@ -1,9 +1,25 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#0a0c10" />
+    <script>
+      try {
+        var stored = localStorage.getItem('color-scheme');
+        var pref = stored === 'light' || stored === 'dark' ? stored : null;
+        if (pref) {
+          document.querySelector('meta[name="color-scheme"]').content = pref;
+        }
+        var isDark = pref
+          ? pref === 'dark'
+          : window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.classList.toggle('dark', isDark);
+        document.querySelector('meta[name="theme-color"]').content = isDark ? '#0a0c10' : '#f5f7fb';
+      } catch (e) {}
+    </script>
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Concert MIDI Studio — Dual Pedal &amp; Half-Damper Engine</title>

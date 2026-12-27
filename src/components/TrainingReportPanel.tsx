@@ -252,7 +252,7 @@ export function TrainingReportPanel({
           </div>
         ) : (
           <div className="studio-scroll max-h-56 divide-y divide-slate-200 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/50 dark:divide-[#1f2636] dark:border-[#232b3d] dark:bg-[#0d1017]">
-            {[...filteredErrors].reverse().map((err) => {
+            {filteredErrors.toReversed().map((err) => {
               const meta = describeErrorKind(err.kind);
               const expectedStr =
                 err.expectedMidi.length > 0

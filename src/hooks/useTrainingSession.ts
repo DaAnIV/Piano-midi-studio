@@ -82,7 +82,7 @@ const CROSS_STEP_PITCH_DEBOUNCE_MS = 55;
 const FLOW_CHORD_SETTLE_MS = 280;
 
 export function buildSteps(notes: ScoreNote[]): ChordStep[] {
-  const sorted = [...notes].sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
+  const sorted = notes.toSorted((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
   const steps: ChordStep[] = [];
   for (const n of sorted) {
     const last = steps[steps.length - 1];

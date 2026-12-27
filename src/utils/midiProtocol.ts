@@ -269,7 +269,7 @@ export function exportTakeToSmf(take: RecordingTake): Blob {
   // Set Tempo Meta Event (120 BPM = 500,000 microseconds = 0x07A120)
   trackBytes.push(0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20);
 
-  const sorted = [...take.events].sort((a, b) => a.t - b.t);
+  const sorted = take.events.toSorted((a, b) => a.t - b.t);
   let lastTick = 0;
 
   for (const ev of sorted) {
