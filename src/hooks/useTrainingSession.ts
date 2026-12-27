@@ -13,9 +13,12 @@ import type {
 } from '../types/training';
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
+import { loadPersistedJson, savePersistedJson } from '../utils/studioStorage';
 
 const STORAGE_PIECES_KEY = 'concert_midi_studio_training_pieces_v1';
 const STORAGE_HISTORY_KEY = 'concert_midi_studio_training_history_v1';
+const IDB_PIECES_KEY = 'training_pieces_v1';
+const IDB_HISTORY_KEY = 'training_history_v1';
 
 function clampMidi(midi: number): number {
   return Math.max(21, Math.min(108, Math.round(midi)));
@@ -27,6 +30,7 @@ const TEMPO_TIMING_WINDOW_MS = 340;
 
 interface UseTrainingSessionOptions {
   onPlayAccompanimentNote: (midi: number, velocity: number, durationMs: number) => void;
+  onPlayMetronomeClick?: (isAccent: boolean) => void;
   onStopScheduledNotes: () => void;
   onNotify: (msg: string) => void;
 }
@@ -131,11 +135,46 @@ function computePracticeScope(piece: TrainingPiece, settings: PracticeSettings) 
 
 export function useTrainingSession({
   onPlayAccompanimentNote,
+  onPlayMetronomeClick,
   onStopScheduledNotes,
   onNotify,
 }: UseTrainingSessionOptions) {
   const [userPieces, setUserPieces] = useState<TrainingPiece[]>(loadUserPieces);
   const [history, setHistory] = useState<PracticeRunRecord[]>(loadPracticeHistory);
+  const piecesHydratedRef = useRef(false);
+  const historyHydratedRef = useRef(false);
+  const onNotifyRef = useRef(onNotify);
+  useEffect(() => {
+    onNotifyRef.current = onNotify;
+  }, [onNotify]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadPersistedJson<TrainingPiece[]>(IDB_PIECES_KEY, STORAGE_PIECES_KEY, []).then(
+      (stored) => {
+        if (cancelled) return;
+        piecesHydratedRef.current = true;
+        if (Array.isArray(stored) && stored.length > 0) {
+          setUserPieces(stored);
+          setSelectedPieceId((curr) =>
+            curr === STARTER_TRAINING_PIECES[0].id ? stored[0].id : curr
+          );
+        }
+      }
+    );
+    void loadPersistedJson<PracticeRunRecord[]>(IDB_HISTORY_KEY, STORAGE_HISTORY_KEY, []).then(
+      (stored) => {
+        if (cancelled) return;
+        historyHydratedRef.current = true;
+        if (Array.isArray(stored) && stored.length > 0) {
+          setHistory(stored);
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const pieces = useMemo<TrainingPiece[]>(
     () => [...userPieces, ...STARTER_TRAINING_PIECES],
@@ -164,6 +203,7 @@ export function useTrainingSession({
     loopEndMeasure: activePiece?.totalMeasures ?? 8,
     playInactiveHand: true,
     showKeyGuides: true,
+    metronomeEnabled: true,
   }));
 
   const [isPracticing, setIsPracticing] = useState(false);
@@ -196,6 +236,8 @@ export function useTrainingSession({
   const tempoStartTimeRef = useRef<number>(0);
   const tempoStartBeatRef = useRef<number>(0);
   const countInEndTimeRef = useRef<number>(0);
+  const lastClickedCountInRef = useRef<number>(-1);
+  const lastClickedBeatRef = useRef<number>(-1);
   const playedAccompIdsRef = useRef<Set<string>>(new Set());
   const playedListenIdsRef = useRef<Set<string>>(new Set());
   const flashTimersRef = useRef<number[]>([]);
@@ -216,22 +258,18 @@ export function useTrainingSession({
     pieceRef.current = activePiece;
   }, [activePiece]);
 
-  // Persist user pieces
+  // Persist user pieces to IndexedDB
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_PIECES_KEY, JSON.stringify(userPieces.slice(0, 24)));
-    } catch {
-      // Ignore storage quota errors
-    }
+    if (!piecesHydratedRef.current) return;
+    void savePersistedJson(IDB_PIECES_KEY, userPieces.slice(0, 24), () => {
+      onNotifyRef.current('Unable to save sheet library — browser storage is full or blocked');
+    });
   }, [userPieces]);
 
-  // Persist history
+  // Persist practice history to IndexedDB
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(history.slice(0, 50)));
-    } catch {
-      // Ignore storage quota errors
-    }
+    if (!historyHydratedRef.current) return;
+    void savePersistedJson(IDB_HISTORY_KEY, history.slice(0, 50));
   }, [history]);
 
   // Cleanup timers and rAF on unmount
@@ -408,6 +446,8 @@ export function useTrainingSession({
       tempoStartBeatRef.current = startBeat;
       countInEndTimeRef.current = now + countInBeats * msPerBeat;
       tempoStartTimeRef.current = countInEndTimeRef.current;
+      lastClickedCountInRef.current = -1;
+      lastClickedBeatRef.current = -1;
       playedAccompIdsRef.current = new Set();
 
       const endBeat = range.end * p.timeSignatureBeats;
@@ -419,6 +459,12 @@ export function useTrainingSession({
           const remainingMs = countInEndTimeRef.current - frameNow;
           const remainingBeats = Math.ceil(remainingMs / msPerBeat);
           setCountInBeat(remainingBeats);
+          if (remainingBeats !== lastClickedCountInRef.current) {
+            lastClickedCountInRef.current = remainingBeats;
+            if (settingsRef.current.metronomeEnabled) {
+              onPlayMetronomeClick?.(remainingBeats === p.timeSignatureBeats);
+            }
+          }
           setPlayheadBeat(startBeat);
           rafRef.current = requestAnimationFrame(tick);
           return;
@@ -428,6 +474,15 @@ export function useTrainingSession({
         const elapsedMs = frameNow - tempoStartTimeRef.current;
         const currentBeat = tempoStartBeatRef.current + elapsedMs / msPerBeat;
         setPlayheadBeat(currentBeat);
+
+        const wholeBeat = Math.floor(currentBeat);
+        if (wholeBeat !== lastClickedBeatRef.current && wholeBeat < endBeat) {
+          lastClickedBeatRef.current = wholeBeat;
+          if (settingsRef.current.metronomeEnabled) {
+            const beatInMeasure = wholeBeat % Math.max(1, p.timeSignatureBeats);
+            onPlayMetronomeClick?.(beatInMeasure === 0);
+          }
+        }
 
         // Trigger soft accompaniment for inactive hand if enabled
         if (settingsRef.current.playInactiveHand && settingsRef.current.handFilter !== 'both') {
@@ -513,7 +568,7 @@ export function useTrainingSession({
 
       rafRef.current = requestAnimationFrame(tick);
     },
-    [finalizeRun, onNotify, onPlayAccompanimentNote, stopRaf]
+    [finalizeRun, onNotify, onPlayAccompanimentNote, onPlayMetronomeClick, stopRaf]
   );
 
   const runListenLoop = useCallback(

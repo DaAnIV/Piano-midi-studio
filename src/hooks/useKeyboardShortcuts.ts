@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { PedalId } from '../types/midi';
 
 interface UseKeyboardShortcutsOptions {
@@ -22,8 +22,14 @@ export function useKeyboardShortcuts({
   onNoteOff,
   onPedalChange,
 }: UseKeyboardShortcutsOptions) {
+  const transposeRef = useRef(transpose);
   useEffect(() => {
-    const pressedCodes = new Set<string>();
+    transposeRef.current = transpose;
+  }, [transpose]);
+
+  useEffect(() => {
+    const pressedNotes = new Map<string, number>();
+    const heldPedals = new Set<PedalId>();
 
     const isInputFocused = () => {
       const el = document.activeElement;
@@ -34,10 +40,22 @@ export function useKeyboardShortcuts({
       );
     };
 
+    const releaseAll = () => {
+      for (const soundingMidi of pressedNotes.values()) {
+        onNoteOff(soundingMidi);
+      }
+      pressedNotes.clear();
+      for (const pedalId of heldPedals) {
+        onPedalChange(pedalId, 0);
+      }
+      heldPedals.clear();
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.metaKey || e.ctrlKey || isInputFocused()) return;
 
       if (e.code === 'AltLeft' || e.code === 'AltRight') {
+        heldPedals.add(3);
         onPedalChange(3, 127);
         return;
       }
@@ -46,53 +64,63 @@ export function useKeyboardShortcuts({
 
       if (e.code === 'Space') {
         e.preventDefault();
+        heldPedals.add(1);
         onPedalChange(1, 127);
         return;
       }
 
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+        heldPedals.add(2);
         onPedalChange(2, 127);
         return;
       }
 
       const midi = KEY_TO_MIDI[e.code];
-      if (midi !== undefined && !pressedCodes.has(e.code)) {
-        pressedCodes.add(e.code);
-        onNoteOn(midi + transpose, 88);
+      if (midi !== undefined && !pressedNotes.has(e.code)) {
+        const soundingMidi = Math.max(21, Math.min(108, midi + transposeRef.current));
+        pressedNotes.set(e.code, soundingMidi);
+        onNoteOn(soundingMidi, 88);
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (isInputFocused()) return;
-
       if (e.code === 'Space') {
-        e.preventDefault();
-        onPedalChange(1, 0);
+        if (heldPedals.delete(1)) {
+          e.preventDefault();
+          onPedalChange(1, 0);
+        }
         return;
       }
 
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
-        onPedalChange(2, 0);
+        if (heldPedals.delete(2)) {
+          onPedalChange(2, 0);
+        }
         return;
       }
 
       if (e.code === 'AltLeft' || e.code === 'AltRight') {
-        onPedalChange(3, 0);
+        if (heldPedals.delete(3)) {
+          onPedalChange(3, 0);
+        }
         return;
       }
 
-      const midi = KEY_TO_MIDI[e.code];
-      if (midi !== undefined && pressedCodes.has(e.code)) {
-        pressedCodes.delete(e.code);
-        onNoteOff(midi + transpose);
+      const soundingMidi = pressedNotes.get(e.code);
+      if (soundingMidi !== undefined) {
+        pressedNotes.delete(e.code);
+        onNoteOff(soundingMidi);
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', releaseAll);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', releaseAll);
+      releaseAll();
     };
-  }, [onNoteOff, onNoteOn, onPedalChange, transpose]);
+  }, [onNoteOff, onNoteOn, onPedalChange]);
 }

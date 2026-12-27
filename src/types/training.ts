@@ -112,6 +112,7 @@ export interface PracticeSettings {
   loopEndMeasure: number;
   playInactiveHand: boolean;
   showKeyGuides: boolean;
+  metronomeEnabled: boolean;
 }
 
 export interface PracticeRunRecord {
@@ -139,11 +140,4 @@ export interface PianoGuideState {
   matchedNotes: Set<number>;
   hitNotes: Set<number>;
   errorNotes: Set<number>;
-}
-
-export interface RenderedPdfPage {
-  pageNumber: number;
-  thumbnailUrl: string;
-  width: number;
-  height: number;
 }

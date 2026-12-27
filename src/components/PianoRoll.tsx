@@ -43,7 +43,7 @@ export function PianoRoll({
   onNoteOn,
   onNoteOff,
 }: PianoRollProps) {
-  const activePointerNoteRef = useRef<number | null>(null);
+  const activePointersRef = useRef<Map<number, number>>(new Map());
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef(keyboardState);
@@ -213,28 +213,59 @@ export function PianoRoll({
     return combined.slice(0, 6).map(midiToNoteName).join(' ');
   }, [keyboardState.activeNotes]);
 
+  const isNoteHeldByAnyPointer = useCallback((midi: number): boolean => {
+    for (const held of activePointersRef.current.values()) {
+      if (held === midi) return true;
+    }
+    return false;
+  }, []);
+
+  const releasePointer = useCallback(
+    (pointerId: number) => {
+      const prevMidi = activePointersRef.current.get(pointerId);
+      if (prevMidi === undefined) return;
+      activePointersRef.current.delete(pointerId);
+      if (!isNoteHeldByAnyPointer(prevMidi)) {
+        onNoteOff(prevMidi);
+      }
+    },
+    [isNoteHeldByAnyPointer, onNoteOff]
+  );
+
+  useEffect(() => {
+    const pointers = activePointersRef.current;
+    return () => {
+      const uniqueHeld = new Set<number>(pointers.values());
+      pointers.clear();
+      for (const midi of uniqueHeld) {
+        onNoteOff(midi);
+      }
+    };
+  }, [onNoteOff]);
+
   const handlePointerDown = (midi: number, e: React.PointerEvent) => {
     e.preventDefault();
     (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
-    activePointerNoteRef.current = midi;
+    if (activePointersRef.current.has(e.pointerId)) {
+      releasePointer(e.pointerId);
+    }
+    activePointersRef.current.set(e.pointerId, midi);
     onNoteOn(midi, 94);
   };
 
-  const handlePointerEnter = (midi: number, e: React.PointerEvent) => {
-    if (e.buttons === 1 && activePointerNoteRef.current !== midi) {
-      if (activePointerNoteRef.current !== null) {
-        onNoteOff(activePointerNoteRef.current);
-      }
-      activePointerNoteRef.current = midi;
-      onNoteOn(midi, 86);
+  const handleKeyboardPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const prevMidi = activePointersRef.current.get(e.pointerId);
+    if (prevMidi === undefined) return;
+    const hitEl = document
+      .elementFromPoint(e.clientX, e.clientY)
+      ?.closest<HTMLElement>('[data-midi]');
+    const nextMidi = hitEl ? Number(hitEl.dataset.midi) : NaN;
+    if (!Number.isFinite(nextMidi) || nextMidi === prevMidi) return;
+    activePointersRef.current.set(e.pointerId, nextMidi);
+    if (!isNoteHeldByAnyPointer(prevMidi)) {
+      onNoteOff(prevMidi);
     }
-  };
-
-  const handlePointerUpOrLeave = (midi: number) => {
-    if (activePointerNoteRef.current === midi) {
-      activePointerNoteRef.current = null;
-      onNoteOff(midi);
-    }
+    onNoteOn(nextMidi, 86);
   };
 
   const whiteKeys = keys.filter((k) => !k.isBlack);
@@ -335,16 +366,11 @@ export function PianoRoll({
       <div
         ref={scrollContainerRef}
         className="studio-scroll overflow-x-auto pb-1.5"
-        onPointerUp={() => {
-          if (activePointerNoteRef.current !== null) {
-            onNoteOff(activePointerNoteRef.current);
-            activePointerNoteRef.current = null;
-          }
-        }}
-        onPointerLeave={() => {
-          if (activePointerNoteRef.current !== null) {
-            onNoteOff(activePointerNoteRef.current);
-            activePointerNoteRef.current = null;
+        onPointerUp={(e) => releasePointer(e.pointerId)}
+        onPointerCancel={(e) => releasePointer(e.pointerId)}
+        onPointerLeave={(e) => {
+          if (e.pointerType === 'mouse') {
+            releasePointer(e.pointerId);
           }
         }}
       >
@@ -364,6 +390,7 @@ export function PianoRoll({
           )}
 
           <div
+            onPointerMove={handleKeyboardPointerMove}
             className={`relative w-full touch-none select-none ${
               isTouchZoom ? 'h-[132px] sm:h-[144px]' : 'h-[108px] sm:h-[124px]'
             }`}
@@ -394,10 +421,11 @@ export function PianoRoll({
                 <button
                   key={k.midi}
                   type="button"
+                  data-midi={k.midi}
                   aria-label={midiToNoteName(k.midi)}
                   onPointerDown={(e) => handlePointerDown(k.midi, e)}
-                  onPointerEnter={(e) => handlePointerEnter(k.midi, e)}
-                  onPointerUp={() => handlePointerUpOrLeave(k.midi)}
+                  onPointerUp={(e) => releasePointer(e.pointerId)}
+                  onPointerCancel={(e) => releasePointer(e.pointerId)}
                   style={{ left: `${k.leftPct}%`, width: `${k.widthPct}%` }}
                   className={`absolute top-0 bottom-0 z-10 flex items-end justify-center rounded-b-[4px] border-r border-slate-300 pb-2 transition-colors duration-75 ${bgClass}`}
                 >
@@ -461,10 +489,11 @@ export function PianoRoll({
                 <button
                   key={k.midi}
                   type="button"
+                  data-midi={k.midi}
                   aria-label={midiToNoteName(k.midi)}
                   onPointerDown={(e) => handlePointerDown(k.midi, e)}
-                  onPointerEnter={(e) => handlePointerEnter(k.midi, e)}
-                  onPointerUp={() => handlePointerUpOrLeave(k.midi)}
+                  onPointerUp={(e) => releasePointer(e.pointerId)}
+                  onPointerCancel={(e) => releasePointer(e.pointerId)}
                   style={{ left: `${k.leftPct}%`, width: `${k.widthPct}%` }}
                   className={`absolute top-0 z-20 h-[60%] rounded-b-[4px] border border-slate-950 shadow-sm transition-colors duration-75 ${bgClass}`}
                 />

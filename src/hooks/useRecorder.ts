@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PedalFunction, RecordedMidiEvent, RecordingTake } from '../types/midi';
 import { createDemoEtude, exportTakeToSmf } from '../utils/midiProtocol';
+import { loadPersistedJson, savePersistedJson } from '../utils/studioStorage';
 
 const STORAGE_TAKES_KEY = 'concert_midi_studio_takes_v1';
+const IDB_TAKES_KEY = 'takes_v1';
 
 interface UseRecorderOptions {
   waitForNote: boolean;
@@ -24,12 +26,51 @@ export function useRecorder({
   const [takes, setTakes] = useState<RecordingTake[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_TAKES_KEY);
-      if (raw) return JSON.parse(raw) as RecordingTake[];
+      if (raw) {
+        const parsed = JSON.parse(raw) as RecordingTake[];
+        return Array.isArray(parsed) ? parsed : [];
+      }
     } catch {
       // Ignore storage errors
     }
     return [];
   });
+  const hydratedRef = useRef(false);
+  const takesRef = useRef(takes);
+  const onNotifyRef = useRef(onNotify);
+
+  useEffect(() => {
+    onNotifyRef.current = onNotify;
+  }, [onNotify]);
+
+  useEffect(() => {
+    takesRef.current = takes;
+  }, [takes]);
+
+  // Hydrate persisted takes from IndexedDB (and migrate legacy localStorage entry once)
+  useEffect(() => {
+    let cancelled = false;
+    void loadPersistedJson<RecordingTake[]>(IDB_TAKES_KEY, STORAGE_TAKES_KEY, []).then(
+      (stored) => {
+        if (cancelled) return;
+        hydratedRef.current = true;
+        if (Array.isArray(stored) && stored.length > 0) {
+          setTakes(stored);
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist takes to IndexedDB whenever they change after hydration
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    void savePersistedJson(IDB_TAKES_KEY, takes, () => {
+      onNotifyRef.current?.('Unable to save recording — browser storage is full or blocked');
+    });
+  }, [takes]);
 
   const [selectedTakeId, setSelectedTakeId] = useState<string | null>(null);
   const [activePlaybackTake, setActivePlaybackTake] = useState<RecordingTake | null>(null);
@@ -44,7 +85,10 @@ export function useRecorder({
   const recStartPerfRef = useRef(0);
   const recEventsRef = useRef<RecordedMidiEvent[]>([]);
 
-  const playbackTimersRef = useRef<number[]>([]);
+  // Lookahead scheduler state (avoids flooding thousands of setTimeout calls on long takes)
+  const sortedEventsRef = useRef<RecordedMidiEvent[]>([]);
+  const nextEventIdxRef = useRef(0);
+  const schedulerIntervalRef = useRef<number | null>(null);
   const playbackRafRef = useRef<number | null>(null);
   const playbackStartPerfRef = useRef(0);
   const activeTakeRef = useRef<RecordingTake | null>(null);
@@ -58,14 +102,6 @@ export function useRecorder({
   }, [waitForNote]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_TAKES_KEY, JSON.stringify(takes));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [takes]);
-
-  useEffect(() => {
     if (recState !== 'recording') return;
     let rafId = 0;
     const tick = () => {
@@ -75,6 +111,23 @@ export function useRecorder({
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [recState]);
+
+  const clearPlaybackTimers = useCallback(() => {
+    if (schedulerIntervalRef.current !== null) {
+      window.clearInterval(schedulerIntervalRef.current);
+      schedulerIntervalRef.current = null;
+    }
+    if (playbackRafRef.current !== null) {
+      cancelAnimationFrame(playbackRafRef.current);
+      playbackRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearPlaybackTimers();
+    };
+  }, [clearPlaybackTimers]);
 
   const recordEventIfActive = useCallback((status: number, data1: number, data2: number) => {
     const state = recStateRef.current;
@@ -95,19 +148,14 @@ export function useRecorder({
   }, []);
 
   const stopPlayback = useCallback(() => {
-    for (const id of playbackTimersRef.current) {
-      window.clearTimeout(id);
-    }
-    playbackTimersRef.current = [];
-    if (playbackRafRef.current !== null) {
-      cancelAnimationFrame(playbackRafRef.current);
-      playbackRafRef.current = null;
-    }
+    clearPlaybackTimers();
+    sortedEventsRef.current = [];
+    nextEventIdxRef.current = 0;
     setIsPlaying(false);
     setActivePlaybackTake(null);
     activeTakeRef.current = null;
     onStopAllSound();
-  }, [onStopAllSound]);
+  }, [clearPlaybackTimers, onStopAllSound]);
 
   const startRecording = useCallback(() => {
     stopPlayback();
@@ -143,19 +191,20 @@ export function useRecorder({
     const durationMs = Math.max(400, Math.round(performance.now() - recStartPerfRef.current));
     const newTake: RecordingTake = {
       id: `take-${Date.now()}`,
-      name: `Studio Take ${takes.length + 1}`,
+      name: `Studio Take ${takesRef.current.length + 1}`,
       createdAt: Date.now(),
       durationMs,
       events: [...recEventsRef.current],
     };
 
+    hydratedRef.current = true;
     setTakes((prev) => [newTake, ...prev]);
     setSelectedTakeId(newTake.id);
     setPlaybackDurationMs(durationMs);
     setTransportMs(0);
     onNotify?.(`Saved "${newTake.name}" (${newTake.events.length} events)`);
     onLog?.('sys', `Saved recording: ${newTake.name} (${newTake.events.length} MIDI events)`);
-  }, [onLog, onNotify, takes.length]);
+  }, [onLog, onNotify]);
 
   const playTake = useCallback(
     (take: RecordingTake, startOffsetMs = 0) => {
@@ -165,9 +214,26 @@ export function useRecorder({
       stopPlayback();
 
       const clampedOffset = Math.max(0, Math.min(take.durationMs, startOffsetMs));
+      const sorted = [...take.events].sort((a, b) => a.t - b.t);
+      sortedEventsRef.current = sorted;
+
+      // Advance cursor past seek offset and restore latest pedal positions prior to clampedOffset
+      let startIdx = 0;
+      let lastDamper = 0;
+      let lastSoft = 0;
+      while (startIdx < sorted.length && sorted[startIdx].t < clampedOffset) {
+        const ev = sorted[startIdx];
+        if ((ev.status & 0xf0) === 0xb0) {
+          if (ev.data1 === 64) lastDamper = ev.data2;
+          else if (ev.data1 === 67) lastSoft = ev.data2;
+        }
+        startIdx++;
+      }
+      nextEventIdxRef.current = startIdx;
+
       activeTakeRef.current = take;
       setActivePlaybackTake(take);
-      if (takes.some((t) => t.id === take.id)) {
+      if (takesRef.current.some((t) => t.id === take.id)) {
         setSelectedTakeId(take.id);
       }
       setPlaybackDurationMs(take.durationMs);
@@ -175,60 +241,57 @@ export function useRecorder({
       playbackStartPerfRef.current = performance.now() - clampedOffset;
       setIsPlaying(true);
 
-      // Restore latest pedal state prior to seek offset so mid-take scrubbing feels musical
       if (clampedOffset > 0) {
-        let lastDamper = 0;
-        let lastSoft = 0;
-        for (const ev of take.events) {
-          if (ev.t >= clampedOffset) break;
-          if ((ev.status & 0xf0) === 0xb0) {
-            if (ev.data1 === 64) lastDamper = ev.data2;
-            else if (ev.data1 === 67) lastSoft = ev.data2;
-          }
-        }
         if (lastDamper > 0) onPlaybackPedal('sustain', lastDamper);
         if (lastSoft > 0) onPlaybackPedal('soft', lastSoft);
       }
 
-      const timers: number[] = [];
-      for (const ev of take.events) {
-        if (ev.t < clampedOffset) continue;
-        const delay = Math.max(0, ev.t - clampedOffset);
-        timers.push(
-          window.setTimeout(() => {
-            const cmd = ev.status & 0xf0;
-            if (cmd === 0x90) {
-              onPlaybackNote(ev.data1, ev.data2);
-            } else if (cmd === 0x80) {
-              onPlaybackNote(ev.data1, 0);
-            } else if (cmd === 0xb0) {
-              if (ev.data1 === 64) onPlaybackPedal('sustain', ev.data2);
-              else if (ev.data1 === 66) onPlaybackPedal('sostenuto', ev.data2);
-              else if (ev.data1 === 67) onPlaybackPedal('soft', ev.data2);
-            }
-          }, delay)
-        );
-      }
+      const dispatchDueEvents = () => {
+        const activeTake = activeTakeRef.current;
+        if (!activeTake) return;
 
-      const endDelay = Math.max(0, take.durationMs - clampedOffset + 220);
-      timers.push(
-        window.setTimeout(() => {
+        const elapsed = performance.now() - playbackStartPerfRef.current;
+        const events = sortedEventsRef.current;
+        let idx = nextEventIdxRef.current;
+
+        while (idx < events.length && events[idx].t <= elapsed) {
+          const ev = events[idx++];
+          const cmd = ev.status & 0xf0;
+          if (cmd === 0x90) {
+            onPlaybackNote(ev.data1, ev.data2);
+          } else if (cmd === 0x80) {
+            onPlaybackNote(ev.data1, 0);
+          } else if (cmd === 0xb0) {
+            if (ev.data1 === 64) onPlaybackPedal('sustain', ev.data2);
+            else if (ev.data1 === 66) onPlaybackPedal('sostenuto', ev.data2);
+            else if (ev.data1 === 67) onPlaybackPedal('soft', ev.data2);
+          }
+        }
+        nextEventIdxRef.current = idx;
+
+        if (elapsed >= activeTake.durationMs + 200) {
           stopPlayback();
           setTransportMs(0);
-        }, endDelay)
-      );
-      playbackTimersRef.current = timers;
+        }
+      };
+
+      // Dispatch any events sitting right at clampedOffset immediately
+      dispatchDueEvents();
+
+      schedulerIntervalRef.current = window.setInterval(dispatchDueEvents, 16);
 
       const tick = () => {
+        const activeTake = activeTakeRef.current;
+        if (!activeTake) return;
         const elapsed = performance.now() - playbackStartPerfRef.current;
-        setTransportMs(Math.min(take.durationMs, elapsed));
-        if (elapsed < take.durationMs) {
+        setTransportMs(Math.min(activeTake.durationMs, elapsed));
+        if (elapsed < activeTake.durationMs) {
           playbackRafRef.current = requestAnimationFrame(tick);
         }
       };
       playbackRafRef.current = requestAnimationFrame(tick);
     },
-    [onPlaybackNote, onPlaybackPedal, stopPlayback, stopRecording, takes]
+    [onPlaybackNote, onPlaybackPedal, stopPlayback, stopRecording]
   );
 
   const seekTo = useCallback(
@@ -257,6 +320,7 @@ export function useRecorder({
       if (activeTakeRef.current?.id === id) {
         stopPlayback();
       }
+      hydratedRef.current = true;
       setTakes((prev) => prev.filter((t) => t.id !== id));
       if (selectedTakeId === id) {
         setSelectedTakeId(null);
@@ -270,6 +334,7 @@ export function useRecorder({
   const renameTake = useCallback((id: string, name: string) => {
     const trimmed = name.trim();
     if (!trimmed) return;
+    hydratedRef.current = true;
     setTakes((prev) => prev.map((t) => (t.id === id ? { ...t, name: trimmed } : t)));
   }, []);
 

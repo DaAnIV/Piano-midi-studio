@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Check,
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   Eye,
   EyeOff,
-  FileMusic,
   Loader2,
   Play,
   Repeat,
@@ -24,24 +24,17 @@ import type {
   PracticeMode,
   PracticeRunRecord,
   PracticeSettings,
-  RenderedPdfPage,
   ScoreNote,
   TrainingError,
   TrainingPiece,
   WaitPolicy,
 } from '../types/training';
-import {
-  loadPdfDocumentWithPreviews,
-  renderPdfPageHighRes,
-  type PdfDocumentHandle,
-} from '../utils/pdfSheetRenderer';
+import type { PdfDocumentHandle } from '../utils/pdfSheetRenderer';
 import { saveRawMusicXml } from '../utils/musicXmlCache';
 import {
-  mergeAnalyzedPages,
   parseMidiFile,
   parseMusicXmlText,
   parseMxlFileWithRaw,
-  type AnalyzedPageResult,
 } from '../utils/sheetParsers';
 import { GrandStaffView } from './GrandStaffView';
 import { PianoRoll } from './PianoRoll';
@@ -100,23 +93,11 @@ interface TrainingViewProps {
   onNotify: (msg: string) => void;
 }
 
-interface PendingPdfImport {
-  fileName: string;
-  doc: PdfDocumentHandle;
-  pageCount: number;
-  pages: RenderedPdfPage[];
-  selectedPages: number[];
-  keyHint: string;
-  timeSigHint: string;
-}
-
-function readFileAsBase64(file: File): Promise<{ dataUrl: string; base64: string }> {
+function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      const base64 = dataUrl.split(',')[1] ?? '';
-      resolve({ dataUrl, base64 });
+      resolve(typeof reader.result === 'string' ? reader.result : '');
     };
     reader.onerror = () => reject(new Error('Failed to read uploaded file.'));
     reader.readAsDataURL(file);
@@ -173,16 +154,40 @@ export function TrainingView({
   onNotify,
 }: TrainingViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfDocRef = useRef<PdfDocumentHandle | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [analysisStatus, setAnalysisStatus] = useState<string>('');
+  const [isLoadingFile, setIsLoadingFile] = useState(false);
+  const [loadStatus, setLoadStatus] = useState<string>('');
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [pendingPdf, setPendingPdf] = useState<PendingPdfImport | null>(null);
   const [referenceSheetUrl, setReferenceSheetUrl] = useState<string | null>(null);
   const [referenceSheetLabel, setReferenceSheetLabel] = useState<string>('');
+  const [pdfFileName, setPdfFileName] = useState<string>('');
+  const [pdfPageNumber, setPdfPageNumber] = useState<number>(1);
+  const [pdfPageCount, setPdfPageCount] = useState<number>(0);
+  const [isTurningPdfPage, setIsTurningPdfPage] = useState<boolean>(false);
   const [showReferenceSheet, setShowReferenceSheet] = useState(false);
   const [pickingSectionStep, setPickingSectionStep] = useState<'start' | 'end' | null>(null);
+
+  const destroyActivePdfDoc = useCallback(() => {
+    const doc = pdfDocRef.current;
+    pdfDocRef.current = null;
+    if (doc) {
+      void doc.destroy();
+    }
+    setPdfFileName('');
+    setPdfPageNumber(1);
+    setPdfPageCount(0);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      const doc = pdfDocRef.current;
+      pdfDocRef.current = null;
+      if (doc) {
+        void doc.destroy();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setPickingSectionStep(null);
@@ -213,24 +218,6 @@ export function TrainingView({
       );
     }
   };
-
-  // Detect whether full-stack AI backend is reachable (vs. static GitHub Pages)
-  useEffect(() => {
-    let cancelled = false;
-    fetch('./api/health')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { ok?: boolean; aiAvailable?: boolean } | null) => {
-        if (!cancelled) {
-          setAiAvailable(Boolean(data?.ok && data?.aiAvailable));
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setAiAvailable(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const isUserPiece = useMemo(
     () => userPieces.some((p) => p.id === activePiece.id),
@@ -284,32 +271,31 @@ export function TrainingView({
     practiceSettings.transposeSemitones,
   ]);
 
-  const callSheetAnalysisApi = async (payload: {
-    mimeType: string;
-    data: string;
-    fileName: string;
-    pageNumber: number;
-    keyHint?: string;
-    timeSigHint?: string;
-  }): Promise<AnalyzedPageResult> => {
-    const response = await fetch('./api/training/analyze-sheet', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-
-    const contentType = response.headers.get('content-type') ?? '';
-    if (!contentType.includes('application/json')) {
-      throw new Error(
-        'AI sheet scanning requires the full-stack server (not available on static GitHub Pages). Upload a .mxl, .musicxml, or .mid file for 100% offline tracking.'
-      );
+  const handleTurnPdfPage = async (nextPage: number) => {
+    const handle = pdfDocRef.current;
+    if (!handle || pdfPageCount < 1) return;
+    const clamped = Math.max(1, Math.min(pdfPageCount, nextPage));
+    if (clamped === pdfPageNumber) return;
+    setIsTurningPdfPage(true);
+    try {
+      const { renderPdfPageHighRes } = await import('../utils/pdfSheetRenderer');
+      const rendered = await renderPdfPageHighRes(handle.doc, clamped);
+      if (pdfDocRef.current !== handle) return;
+      setPdfPageNumber(clamped);
+      setReferenceSheetUrl(rendered.dataUrl);
+      setReferenceSheetLabel(`${pdfFileName} · Page ${clamped} of ${pdfPageCount}`);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Unable to render this PDF page.');
+    } finally {
+      setIsTurningPdfPage(false);
     }
+  };
 
-    const body = (await response.json()) as AnalyzedPageResult & { error?: string };
-    if (!response.ok) {
-      throw new Error(body.error || 'Sheet analysis failed. Please try again.');
-    }
-    return body;
+  const handleCloseReferenceSheet = () => {
+    setShowReferenceSheet(false);
+    setReferenceSheetUrl(null);
+    setReferenceSheetLabel('');
+    destroyActivePdfDoc();
   };
 
   const handleIncomingFile = async (file: File) => {
@@ -319,71 +305,66 @@ export function TrainingView({
     try {
       // 1. Compressed MusicXML (.mxl) — 100% local in-browser + raw XML cached for native OSMD engraving
       if (lower.endsWith('.mxl')) {
-        setIsAnalyzing(true);
-        setAnalysisStatus('Extracting compressed MusicXML (.mxl)…');
+        setIsLoadingFile(true);
+        setLoadStatus('Extracting compressed MusicXML (.mxl)…');
         const buffer = await file.arrayBuffer();
         const { piece, rawXml } = await parseMxlFileWithRaw(buffer, file.name);
         await saveRawMusicXml(piece.id, rawXml);
         onAddPiece(piece);
-        setPendingPdf(null);
-        setReferenceSheetUrl(null);
-        setShowReferenceSheet(false);
+        handleCloseReferenceSheet();
         onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
         return;
       }
 
       // 2. Plain MusicXML (.musicxml / .xml) — 100% local in-browser + raw XML cached for native OSMD engraving
       if (lower.endsWith('.musicxml') || lower.endsWith('.xml')) {
-        setIsAnalyzing(true);
-        setAnalysisStatus('Parsing MusicXML score…');
+        setIsLoadingFile(true);
+        setLoadStatus('Parsing MusicXML score…');
         const text = await file.text();
         const piece = parseMusicXmlText(text, file.name);
         await saveRawMusicXml(piece.id, text);
         onAddPiece(piece);
-        setPendingPdf(null);
-        setReferenceSheetUrl(null);
-        setShowReferenceSheet(false);
+        handleCloseReferenceSheet();
         onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
         return;
       }
 
       // 3. Standard MIDI (.mid / .midi) — 100% local in-browser
       if (lower.endsWith('.mid') || lower.endsWith('.midi')) {
-        setIsAnalyzing(true);
-        setAnalysisStatus('Parsing Standard MIDI tracks…');
+        setIsLoadingFile(true);
+        setLoadStatus('Parsing Standard MIDI tracks…');
         const buffer = await file.arrayBuffer();
         const piece = parseMidiFile(buffer, file.name);
         onAddPiece(piece);
-        setPendingPdf(null);
-        setReferenceSheetUrl(null);
-        setShowReferenceSheet(false);
+        handleCloseReferenceSheet();
         onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
         return;
       }
 
-      // 4. PDF Sheet Music — Render browser previews & open Page Picker
+      // 4. PDF Sheet Music — Lazy-load pdfjs-dist locally for the Reference Sheet Viewer
       if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
-        setIsAnalyzing(true);
-        setAnalysisStatus('Rendering PDF pages in browser…');
-        const loaded = await loadPdfDocumentWithPreviews(file);
-        setPendingPdf({
-          fileName: file.name,
-          doc: loaded.doc,
-          pageCount: loaded.pageCount,
-          pages: loaded.pages,
-          selectedPages: [1],
-          keyHint: '',
-          timeSigHint: '',
-        });
-        // Render page 1 immediately for the built-in Reference Sheet Viewer too
-        const page1 = await renderPdfPageHighRes(loaded.doc, 1);
+        setIsLoadingFile(true);
+        setLoadStatus('Opening PDF on reference stand…');
+        destroyActivePdfDoc();
+        const { loadPdfDocument, renderPdfPageHighRes } = await import(
+          '../utils/pdfSheetRenderer'
+        );
+        const loaded = await loadPdfDocument(file);
+        pdfDocRef.current = loaded.handle;
+        setPdfFileName(file.name);
+        setPdfPageCount(loaded.pageCount);
+        setPdfPageNumber(1);
+        const page1 = await renderPdfPageHighRes(loaded.handle.doc, 1);
         setReferenceSheetUrl(page1.dataUrl);
-        setReferenceSheetLabel(`${file.name} · Page 1`);
-        onNotify(`Rendered ${loaded.pages.length} PDF page${loaded.pages.length === 1 ? '' : 's'} — pick pages to analyze`);
+        setReferenceSheetLabel(`${file.name} · Page 1 of ${loaded.pageCount}`);
+        setShowReferenceSheet(true);
+        onNotify(
+          `Opened PDF on reference stand (${loaded.pageCount} page${loaded.pageCount === 1 ? '' : 's'}). Convert to .mxl/.musicxml for interactive note grading.`
+        );
         return;
       }
 
-      // 5. Sheet Image (.png / .jpg / .webp)
+      // 5. Sheet Image (.png / .jpg / .webp) — Reference Sheet Viewer
       if (
         file.type === 'image/png' ||
         file.type === 'image/jpeg' ||
@@ -393,124 +374,28 @@ export function TrainingView({
         lower.endsWith('.jpeg') ||
         lower.endsWith('.webp')
       ) {
-        setIsAnalyzing(true);
-        setAnalysisStatus('Reading sheet music image with AI vision…');
-        const { dataUrl, base64 } = await readFileAsBase64(file);
+        setIsLoadingFile(true);
+        setLoadStatus('Opening sheet image on reference stand…');
+        destroyActivePdfDoc();
+        const dataUrl = await readFileAsDataUrl(file);
         setReferenceSheetUrl(dataUrl);
         setReferenceSheetLabel(file.name);
         setShowReferenceSheet(true);
-
-        const mimeType =
-          file.type && ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)
-            ? file.type
-            : lower.endsWith('.png')
-              ? 'image/png'
-              : lower.endsWith('.webp')
-                ? 'image/webp'
-                : 'image/jpeg';
-
-        const analyzed = await callSheetAnalysisApi({
-          mimeType,
-          data: base64,
-          fileName: file.name,
-          pageNumber: 1,
-        });
-        const piece = mergeAnalyzedPages([analyzed], file.name, 'image');
-        onAddPiece(piece);
-        setPendingPdf(null);
-        onNotify(`Analyzed "${piece.title}" (${piece.notes.length} notes)`);
+        onNotify(
+          'Opened image on reference stand. Upload .mxl, .musicxml, or .mid for interactive note grading.'
+        );
         return;
       }
 
       setUploadError(
-        'Unsupported format. Upload .mxl, .musicxml, .xml, .mid, .pdf, .png, .jpg, or .webp.'
+        'Unsupported format. Upload .mxl, .musicxml, .xml, .mid for grading, or .pdf/.png/.jpg/.webp for the reference stand.'
       );
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Unable to process this sheet file.');
     } finally {
-      setIsAnalyzing(false);
-      setAnalysisStatus('');
+      setIsLoadingFile(false);
+      setLoadStatus('');
     }
-  };
-
-  const handleAnalyzeSelectedPdfPages = async () => {
-    if (!pendingPdf || pendingPdf.selectedPages.length === 0) return;
-    setUploadError(null);
-    setIsAnalyzing(true);
-
-    const sortedPages = [...pendingPdf.selectedPages].sort((a, b) => a - b);
-    const results: AnalyzedPageResult[] = [];
-    let firstPageDataUrl: string | null = null;
-
-    try {
-      for (let i = 0; i < sortedPages.length; i++) {
-        const pageNum = sortedPages[i];
-        setAnalysisStatus(
-          `Rendering & analyzing page ${pageNum} (${i + 1} of ${sortedPages.length})…`
-        );
-        const rendered = await renderPdfPageHighRes(pendingPdf.doc, pageNum);
-        if (!firstPageDataUrl) {
-          firstPageDataUrl = rendered.dataUrl;
-          setReferenceSheetUrl(rendered.dataUrl);
-          setReferenceSheetLabel(`${pendingPdf.fileName} · Page ${pageNum}`);
-        }
-        const analyzed = await callSheetAnalysisApi({
-          mimeType: rendered.mimeType,
-          data: rendered.base64,
-          fileName: pendingPdf.fileName,
-          pageNumber: pageNum,
-          keyHint: pendingPdf.keyHint,
-          timeSigHint: pendingPdf.timeSigHint,
-        });
-        results.push(analyzed);
-      }
-
-      const merged = mergeAnalyzedPages(results, pendingPdf.fileName, 'pdf');
-      onAddPiece(merged);
-      setShowReferenceSheet(true);
-      setPendingPdf(null);
-      onNotify(
-        `Analyzed ${sortedPages.length} PDF page${sortedPages.length === 1 ? '' : 's'} · ${merged.notes.length} notes ready`
-      );
-    } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'PDF analysis failed.');
-    } finally {
-      setIsAnalyzing(false);
-      setAnalysisStatus('');
-    }
-  };
-
-  const handlePreviewPdfPageOnly = async (pageNumber: number) => {
-    if (!pendingPdf) return;
-    try {
-      const rendered = await renderPdfPageHighRes(pendingPdf.doc, pageNumber);
-      setReferenceSheetUrl(rendered.dataUrl);
-      setReferenceSheetLabel(`${pendingPdf.fileName} · Page ${pageNumber}`);
-      setShowReferenceSheet(true);
-    } catch {
-      // Ignore preview error
-    }
-  };
-
-  const togglePdfPageSelection = (pageNumber: number) => {
-    setPendingPdf((prev) => {
-      if (!prev) return null;
-      const exists = prev.selectedPages.includes(pageNumber);
-      if (exists) {
-        return {
-          ...prev,
-          selectedPages: prev.selectedPages.filter((p) => p !== pageNumber),
-        };
-      }
-      if (prev.selectedPages.length >= 3) {
-        onNotify('Select up to 3 pages at a time for highest accuracy');
-        return prev;
-      }
-      return {
-        ...prev,
-        selectedPages: [...prev.selectedPages, pageNumber].sort((a, b) => a - b),
-      };
-    });
   };
 
   const effectiveBpm = Math.round(activePiece.bpm * practiceSettings.tempoScale);
@@ -611,16 +496,16 @@ export function TrainingView({
 
             <button
               type="button"
-              disabled={isAnalyzing}
+              disabled={isLoadingFile}
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl border border-sky-600 bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-500 disabled:opacity-60 sm:text-sm"
             >
-              {isAnalyzing ? (
+              {isLoadingFile ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
                 <Upload className="h-4 w-4" aria-hidden="true" />
               )}
-              {isAnalyzing ? 'Analyzing…' : 'Upload Sheet'}
+              {isLoadingFile ? 'Loading…' : 'Upload Sheet'}
             </button>
 
             {referenceSheetUrl && (
@@ -698,15 +583,16 @@ export function TrainingView({
         <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
           {activePiece.analysisNotes}{' '}
           <span className="text-slate-400 dark:text-slate-500">
-            Supports .mxl, .musicxml, .xml, .mid (100% offline) and .pdf / .png / .jpg.
+            Interactive grading supports .mxl, .musicxml, .xml, and .mid (100% in-browser). PDF and
+            image sheets open on the reference stand.
           </span>
         </p>
 
-        {/* Live Analysis Progress Banner */}
-        {isAnalyzing && analysisStatus && (
+        {/* Live File Loading Banner */}
+        {isLoadingFile && loadStatus && (
           <div className="mt-3 flex items-center gap-2.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-medium text-sky-900 dark:border-sky-500/40 dark:bg-sky-500/10 dark:text-sky-200">
             <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-            <span>{analysisStatus}</span>
+            <span>{loadStatus}</span>
           </div>
         )}
 
@@ -729,173 +615,79 @@ export function TrainingView({
         )}
       </section>
 
-      {/* 2. Upgraded PDF Page Picker (Shown when a PDF is uploaded) */}
-      {pendingPdf && (
-        <section
-          aria-label="PDF sheet page selector"
-          className="rounded-2xl border border-sky-300 bg-white p-4 shadow-xs sm:p-5 dark:border-sky-500/40 dark:bg-[#11151e] dark:shadow-none"
-        >
-          <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                <FileMusic className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-                PDF Sheet Picker · {pendingPdf.fileName}
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Select 1–3 pages to extract into interactive grand staff notation (page-by-page
-                scanning yields much higher note accuracy than full multi-page uploads).
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setPendingPdf(null)}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-300"
-            >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-              Close Picker
-            </button>
-          </div>
-
-          {aiAvailable === false && (
-            <div className="mb-3 rounded-xl border border-amber-300 bg-amber-50/80 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
-              <strong>Static Hosting Notice:</strong> Direct AI PDF scanning requires the full-stack
-              server (available in AI Studio or Cloud Run). On static GitHub Pages, you can still
-              tap any page below to read it in the built-in viewer, or convert the PDF to{' '}
-              <span className="font-mono font-semibold">.mxl / .musicxml</span> (using MuseScore,
-              Audiveris, or PlayScore 2) and upload it here for 100% offline note-perfect tracking.
-            </div>
-          )}
-
-          {/* Page Thumbnails Grid */}
-          <div className="studio-scroll grid max-h-72 grid-cols-2 gap-3 overflow-y-auto pb-1 sm:grid-cols-4 md:grid-cols-6">
-            {pendingPdf.pages.map((pg) => {
-              const isSelected = pendingPdf.selectedPages.includes(pg.pageNumber);
-              return (
-                <div
-                  key={pg.pageNumber}
-                  className={`flex flex-col overflow-hidden rounded-xl border transition-colors ${
-                    isSelected
-                      ? 'border-sky-500 bg-sky-50/70 ring-1 ring-sky-500/40 dark:border-sky-400 dark:bg-sky-500/15'
-                      : 'border-slate-200 bg-slate-50 dark:border-[#232b3d] dark:bg-[#0d1017]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => togglePdfPageSelection(pg.pageNumber)}
-                    className="relative flex flex-col items-center p-1.5 text-left"
-                  >
-                    <img
-                      src={pg.thumbnailUrl}
-                      alt={`Page ${pg.pageNumber} of ${pendingPdf.fileName}`}
-                      className="h-32 w-full rounded-lg border border-slate-200 bg-white object-contain dark:border-[#1f2636]"
-                    />
-                    <div className="mt-1.5 flex w-full items-center justify-between px-1 text-xs font-semibold">
-                      <span className="font-mono text-slate-700 dark:text-slate-200">
-                        Page {pg.pageNumber}
-                      </span>
-                      {isSelected && (
-                        <Check
-                          className="h-4 w-4 text-sky-600 dark:text-sky-400"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handlePreviewPdfPageOnly(pg.pageNumber)}
-                    className="border-t border-slate-200 py-1 text-[11px] font-medium text-slate-600 hover:bg-white hover:text-sky-700 dark:border-[#1f2636] dark:text-slate-400 dark:hover:bg-[#151b28] dark:hover:text-sky-300"
-                  >
-                    View Page
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Optional Key / Time Hints + Analyze CTA */}
-          <div className="mt-4 flex flex-col gap-3 border-t border-slate-200 pt-3 sm:flex-row sm:items-end sm:justify-between dark:border-[#1f2636]">
-            <div className="grid grid-cols-2 gap-2.5 sm:flex sm:items-center">
-              <div>
-                <label
-                  htmlFor="pdf-key-hint"
-                  className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400"
-                >
-                  Key Hint (Optional)
-                </label>
-                <input
-                  id="pdf-key-hint"
-                  type="text"
-                  placeholder="e.g. G Major"
-                  value={pendingPdf.keyHint}
-                  onChange={(e) =>
-                    setPendingPdf((prev) => (prev ? { ...prev, keyHint: e.target.value } : null))
-                  }
-                  className="min-h-[40px] w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-sky-500 focus:outline-none sm:w-32 dark:border-[#2a3347] dark:bg-[#0d1017] dark:text-slate-100"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="pdf-time-hint"
-                  className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400"
-                >
-                  Time Hint (Optional)
-                </label>
-                <input
-                  id="pdf-time-hint"
-                  type="text"
-                  placeholder="e.g. 3/4"
-                  value={pendingPdf.timeSigHint}
-                  onChange={(e) =>
-                    setPendingPdf((prev) =>
-                      prev ? { ...prev, timeSigHint: e.target.value } : null
-                    )
-                  }
-                  className="min-h-[40px] w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-sky-500 focus:outline-none sm:w-28 dark:border-[#2a3347] dark:bg-[#0d1017] dark:text-slate-100"
-                />
-              </div>
-            </div>
-
-            <button
-              type="button"
-              disabled={isAnalyzing || pendingPdf.selectedPages.length === 0}
-              onClick={() => void handleAnalyzeSelectedPdfPages()}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-sky-600 bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm"
-            >
-              {isAnalyzing ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <FileMusic className="h-4 w-4" aria-hidden="true" />
-              )}
-              Analyze Selected ({pendingPdf.selectedPages.length}{' '}
-              {pendingPdf.selectedPages.length === 1 ? 'Page' : 'Pages'})
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* Optional Reference Original PDF / Image Viewer */}
+      {/* 2. Reference Original PDF / Image Viewer */}
       {showReferenceSheet && referenceSheetUrl && (
         <section
           aria-label="Original uploaded sheet reference view"
           className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs sm:p-4 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
         >
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
               Original Sheet Reference · {referenceSheetLabel}
             </span>
-            <button
-              type="button"
-              onClick={() => setShowReferenceSheet(false)}
-              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-              Hide
-            </button>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {pdfPageCount > 1 && (
+                <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-[#2a3347] dark:bg-[#0d1017]">
+                  <button
+                    type="button"
+                    disabled={isTurningPdfPage || pdfPageNumber <= 1}
+                    onClick={() => void handleTurnPdfPage(pdfPageNumber - 1)}
+                    aria-label="Previous PDF page"
+                    className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-md text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-[#1a2233]"
+                  >
+                    <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <span className="px-2 font-mono text-[11px] font-medium tabular-nums text-slate-700 dark:text-slate-200">
+                    Page {pdfPageNumber} of {pdfPageCount}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isTurningPdfPage || pdfPageNumber >= pdfPageCount}
+                    onClick={() => void handleTurnPdfPage(pdfPageNumber + 1)}
+                    aria-label="Next PDF page"
+                    className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-md text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-[#1a2233]"
+                  >
+                    <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowReferenceSheet(false)}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+              >
+                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                Hide
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCloseReferenceSheet}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-rose-600 hover:text-rose-800 dark:text-rose-400 dark:hover:text-rose-300"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Close
+              </button>
+            </div>
           </div>
-          <div className="studio-scroll max-h-80 overflow-auto rounded-xl border border-slate-200 bg-white p-2 dark:border-[#1f2636]">
+
+          {pdfPageCount > 0 && (
+            <p className="mb-2 text-[11px] text-slate-500 dark:text-slate-400">
+              Tip: Convert PDF sheets to <span className="font-mono font-semibold">.mxl</span> or{' '}
+              <span className="font-mono font-semibold">.musicxml</span> using MuseScore, Audiveris,
+              or PlayScore 2 to unlock note-by-note interactive grading.
+            </p>
+          )}
+
+          <div className="studio-scroll relative max-h-96 overflow-auto rounded-xl border border-slate-200 bg-white p-2 dark:border-[#1f2636]">
+            {isTurningPdfPage && (
+              <div className="absolute inset-0 flex items-center justify-center bg-white/75 text-xs font-medium text-slate-700">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-600" aria-hidden="true" />
+                Rendering page…
+              </div>
+            )}
             <img
               src={referenceSheetUrl}
               alt={referenceSheetLabel || 'Uploaded music sheet'}
@@ -1327,6 +1119,26 @@ export function TrainingView({
                   </button>
                 ))}
               </div>
+            )}
+
+            {practiceSettings.mode === 'tempo' && (
+              <button
+                type="button"
+                aria-pressed={practiceSettings.metronomeEnabled}
+                onClick={() =>
+                  onUpdatePracticeSettings({
+                    metronomeEnabled: !practiceSettings.metronomeEnabled,
+                  })
+                }
+                className={`min-h-[38px] whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  practiceSettings.metronomeEnabled
+                    ? 'border-sky-500/50 bg-sky-50 text-sky-800 dark:bg-sky-500/15 dark:text-sky-200'
+                    : 'border-slate-200 bg-white text-slate-500 dark:border-[#232b3d] dark:bg-[#0d1017] dark:text-slate-400'
+                }`}
+                title="Play audible count-in and steady beat click during Tempo Mode"
+              >
+                Metronome: {practiceSettings.metronomeEnabled ? 'On' : 'Off'}
+              </button>
             )}
 
             <button

@@ -1,0 +1,227 @@
+import { describe, expect, test } from 'bun:test';
+import { computeDamperTauSeconds } from '../audio/pianoEngine';
+import { buildSteps } from '../hooks/useTrainingSession';
+import { isSameMidiDeviceName, resolveAutoPortRouting } from '../services/midiManager';
+import type { MidiPortInfo, RecordingTake } from '../types/midi';
+import type { ScoreNote, TrainingPiece } from '../types/training';
+import {
+  encodeBleMidiPacket,
+  exportTakeToSmf,
+  parseBleMidiPacket,
+} from '../utils/midiProtocol';
+import { trainingPieceToMusicXml } from '../utils/musicXmlSerializer';
+import { computeMetronomeQuarterBpm, parseMidiFile } from '../utils/sheetParsers';
+
+function buildFormat0TwoChannelMidi(): ArrayBuffer {
+  const trackEvents = [
+    // Tempo 120 BPM (500,000 us/quarter = 0x07A120)
+    0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20,
+    // Time sig 4/4
+    0x00, 0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08,
+    // Key sig: G major (+1 sharp)
+    0x00, 0xff, 0x59, 0x02, 0x01, 0x00,
+    // Channel 0 (higher treble notes -> RH): E5 (76), G5 (79)
+    0x00, 0x90, 76, 90,
+    0x83, 0x60, 0x80, 76, 0, // 480 ticks
+    0x00, 0x90, 79, 92,
+    0x83, 0x60, 0x80, 79, 0,
+    // Channel 1 (lower bass notes -> LH): C3 (48), G3 (55)
+    0x00, 0x91, 48, 84,
+    0x83, 0x60, 0x81, 48, 0,
+    0x00, 0x91, 55, 86,
+    0x83, 0x60, 0x81, 55, 0,
+    // End of track
+    0x00, 0xff, 0x2f, 0x00,
+  ];
+  const header = [
+    0x4d, 0x54, 0x68, 0x64,
+    0x00, 0x00, 0x00, 0x06,
+    0x00, 0x00, // Format 0
+    0x00, 0x01, // 1 track
+    0x01, 0xe0, // 480 PPQ
+    0x4d, 0x54, 0x72, 0x6b,
+    (trackEvents.length >>> 24) & 0xff,
+    (trackEvents.length >>> 16) & 0xff,
+    (trackEvents.length >>> 8) & 0xff,
+    trackEvents.length & 0xff,
+  ];
+  return new Uint8Array([...header, ...trackEvents]).buffer;
+}
+
+describe('computeDamperTauSeconds', () => {
+  test('handles dry, half-damper, and open zones with register scaling', () => {
+    const dryC4 = computeDamperTauSeconds(0.05, true, 1.0, 60);
+    const halfLow = computeDamperTauSeconds(0.25, true, 1.0, 60);
+    const halfHigh = computeDamperTauSeconds(0.65, true, 1.0, 60);
+    const open = computeDamperTauSeconds(0.85, true, 1.0, 60);
+
+    expect(dryC4).toBeGreaterThan(0.05);
+    expect(dryC4).toBeLessThan(0.15);
+    expect(halfLow).toBeGreaterThan(dryC4);
+    expect(halfHigh).toBeGreaterThan(halfLow);
+    expect(open).toBe(Infinity);
+
+    // Bass register (C2 = 36) decays slower than Middle C (60)
+    const halfBass = computeDamperTauSeconds(0.45, true, 1.0, 36);
+    const halfMid = computeDamperTauSeconds(0.45, true, 1.0, 60);
+    expect(halfBass).toBeGreaterThan(halfMid);
+
+    // Switch mode (half-damper disabled)
+    expect(computeDamperTauSeconds(0.49, false, 1.0, 60)).toBeLessThan(0.2);
+    expect(computeDamperTauSeconds(0.5, false, 1.0, 60)).toBe(Infinity);
+  });
+});
+
+describe('BLE MIDI encode/parse', () => {
+  test('round-trips a 3-byte Note On message', () => {
+    const encoded = encodeBleMidiPacket([0x90, 64, 100]);
+    const parsed = parseBleMidiPacket(new DataView(encoded.buffer));
+    expect(parsed.length).toBe(1);
+    expect(Array.from(parsed[0])).toEqual([0x90, 64, 100]);
+  });
+
+  test('parses multiple messages with running status', () => {
+    // Header 0x80, ts 0x81, NoteOn ch1 60 80, running NoteOn 64 90, ts 0x82, NoteOff 60 0
+    const raw = new Uint8Array([0x80, 0x81, 0x90, 60, 80, 64, 90, 0x82, 60, 0]);
+    const parsed = parseBleMidiPacket(new DataView(raw.buffer));
+    expect(parsed.map((m) => Array.from(m))).toEqual([
+      [0x90, 60, 80],
+      [0x90, 64, 90],
+      [0x90, 60, 0],
+    ]);
+  });
+});
+
+describe('SMF export and MIDI parsing', () => {
+  test('round-trips exported RecordingTake through parseMidiFile', async () => {
+    const take: RecordingTake = {
+      id: 't1',
+      name: 'Test Take',
+      createdAt: 1700000000000,
+      durationMs: 1200,
+      events: [
+        { t: 0, status: 0x90, data1: 60, data2: 90 },
+        { t: 500, status: 0x80, data1: 60, data2: 0 },
+        { t: 500, status: 0x90, data1: 48, data2: 85 },
+        { t: 1000, status: 0x80, data1: 48, data2: 0 },
+      ],
+    };
+
+    const blob = exportTakeToSmf(take);
+    const buffer = await blob.arrayBuffer();
+    const piece = parseMidiFile(buffer, 'test-take.mid');
+
+    expect(piece.notes.length).toBe(2);
+    expect(piece.notes.map((n) => n.midi)).toEqual([60, 48]);
+    expect(piece.bpm).toBe(120);
+  });
+
+  test('splits Format-0 two-channel MIDI into RH and LH accurately', () => {
+    const buf = buildFormat0TwoChannelMidi();
+    const piece = parseMidiFile(buf, 'format0.mid');
+
+    expect(piece.keySignatureFifths).toBe(1);
+    expect(piece.analysisNotes).toContain('2-channel hand split');
+    expect(piece.notes.filter((n) => n.hand === 'rh').map((n) => n.midi)).toEqual([76, 79]);
+    expect(piece.notes.filter((n) => n.hand === 'lh').map((n) => n.midi)).toEqual([48, 55]);
+  });
+});
+
+describe('computeMetronomeQuarterBpm', () => {
+  test('converts simple, dotted compound, and cut-time markings', () => {
+    expect(computeMetronomeQuarterBpm(96, 'quarter', 0)).toBe(96);
+    expect(computeMetronomeQuarterBpm(52, 'quarter', 1)).toBe(78);
+    expect(computeMetronomeQuarterBpm(60, 'half', 0)).toBe(120);
+    expect(computeMetronomeQuarterBpm(100, 'eighth', 0)).toBe(50);
+  });
+});
+
+describe('trainingPieceToMusicXml', () => {
+  test('emits valid 2-staff MusicXML with key signature change', () => {
+    const piece: TrainingPiece = {
+      id: 'p1',
+      title: 'Two Bar Study',
+      composer: 'Test',
+      sourceType: 'builtin',
+      keySignatureFifths: 0,
+      keySignatureLabel: 'C Major',
+      keyChanges: [
+        { measure: 1, fifths: 0 },
+        { measure: 2, fifths: 2 },
+      ],
+      timeSignatureBeats: 4,
+      timeSignatureBeatType: 4,
+      bpm: 88,
+      totalMeasures: 2,
+      notes: [
+        { id: 'n1', midi: 60, measure: 1, beat: 1, startBeat: 0, durationBeats: 2, hand: 'rh' },
+        { id: 'n2', midi: 48, measure: 1, beat: 1, startBeat: 0, durationBeats: 4, hand: 'lh' },
+        { id: 'n3', midi: 62, measure: 2, beat: 1, startBeat: 4, durationBeats: 4, hand: 'rh' },
+      ],
+      analysisNotes: '',
+      createdAt: 0,
+    };
+
+    const xml = trainingPieceToMusicXml(piece);
+    expect(xml).toContain('<score-partwise version="3.1">');
+    expect(xml).toContain('<staves>2</staves>');
+    expect(xml).toContain('<fifths>0</fifths>');
+    expect(xml).toContain('<fifths>2</fifths>');
+    expect(xml).toContain('<clef number="1">');
+    expect(xml).toContain('<clef number="2">');
+  });
+});
+
+describe('MIDI port routing', () => {
+  test('deduplicates BLE mirror port and separates keyboard vs external pedal box', () => {
+    expect(isSameMidiDeviceName('Roland FP-10', 'FP-10 Bluetooth')).toBe(true);
+    expect(isSameMidiDeviceName('DOREMiDi MPC-10', 'Roland FP-10')).toBe(false);
+
+    const inputs: MidiPortInfo[] = [
+      { id: 'ble-mirror', name: 'Roland FP-10 Bluetooth', manufacturer: 'Roland', type: 'input' },
+      { id: 'usb-kb', name: 'Roland FP-10', manufacturer: 'Roland', type: 'input' },
+      { id: 'usb-pedal', name: 'DOREMiDi MPC-10 Pedal', manufacturer: 'DOREMiDi', type: 'input' },
+    ];
+    const outputs: MidiPortInfo[] = [
+      { id: 'usb-out', name: 'Roland FP-10', manufacturer: 'Roland', type: 'output' },
+    ];
+
+    const routedUsbOnly = resolveAutoPortRouting({
+      inputs,
+      outputs,
+      current: { keyboardInputId: '', pedalInputId: '', outputId: '' },
+      preferred: { keyboardInputName: '', pedalInputName: '', outputName: '' },
+      bleConnected: false,
+      bleDeviceName: null,
+    });
+    expect(routedUsbOnly.pedalInputId).toBe('usb-pedal');
+    expect(routedUsbOnly.keyboardInputId).toBe('ble-mirror'); // first matching known keyboard
+    expect(routedUsbOnly.outputId).toBe('usb-out');
+
+    const routedWithBle = resolveAutoPortRouting({
+      inputs,
+      outputs,
+      current: { keyboardInputId: '', pedalInputId: '', outputId: '' },
+      preferred: { keyboardInputName: '', pedalInputName: '', outputName: '' },
+      bleConnected: true,
+      bleDeviceName: 'Roland FP-10',
+    });
+    expect(routedWithBle.keyboardInputId).toBe('');
+    expect(routedWithBle.pedalInputId).toBe('usb-pedal');
+    expect(routedWithBle.outputId).toBe('');
+  });
+});
+
+describe('buildSteps', () => {
+  test('groups simultaneous chord notes within tolerance', () => {
+    const notes: ScoreNote[] = [
+      { id: 'a', midi: 60, measure: 1, beat: 1, startBeat: 0, durationBeats: 1, hand: 'lh' },
+      { id: 'b', midi: 64, measure: 1, beat: 1.05, startBeat: 0.05, durationBeats: 1, hand: 'rh' },
+      { id: 'c', midi: 67, measure: 1, beat: 2, startBeat: 1, durationBeats: 1, hand: 'rh' },
+    ];
+    const steps = buildSteps(notes);
+    expect(steps.length).toBe(2);
+    expect(steps[0].notes.map((n) => n.id)).toEqual(['a', 'b']);
+    expect(steps[1].notes.map((n) => n.id)).toEqual(['c']);
+  });
+});

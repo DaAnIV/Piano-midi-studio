@@ -4,9 +4,31 @@ import type {
   HandId,
   KeySignatureChange,
   ScoreNote,
-  ScoreSourceType,
   TrainingPiece,
 } from '../types/training';
+
+const BEAT_UNIT_QUARTER_FACTOR: Record<string, number> = {
+  whole: 4,
+  half: 2,
+  quarter: 1,
+  eighth: 0.5,
+  '16th': 0.25,
+  '32nd': 0.125,
+};
+
+/**
+ * Converts a MusicXML <metronome> marking (e.g. dotted-quarter = 52 in 9/8 or half = 60 in 2/2)
+ * into an equivalent quarter-note BPM.
+ */
+export function computeMetronomeQuarterBpm(
+  perMinute: number,
+  beatUnit?: string | null,
+  dotCount = 0
+): number {
+  const unitFactor = BEAT_UNIT_QUARTER_FACTOR[beatUnit?.trim().toLowerCase() ?? 'quarter'] ?? 1;
+  const dotFactor = dotCount >= 2 ? 1.75 : dotCount === 1 ? 1.5 : 1;
+  return Math.round(perMinute * unitFactor * dotFactor);
+}
 
 const KEY_LABELS_BY_FIFTHS: Record<number, string> = {
   [-7]: 'Cb Major',
@@ -148,11 +170,17 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
           bpm = parsedTempo;
         }
       } else if (mIdx === 0) {
-        const perMin = measureEl.querySelector('direction metronome per-minute')?.textContent;
-        if (perMin) {
-          const parsedTempo = Math.round(parseFloat(perMin));
-          if (Number.isFinite(parsedTempo) && parsedTempo >= 30 && parsedTempo <= 240) {
-            bpm = parsedTempo;
+        const metroEl = measureEl.querySelector('direction metronome');
+        const perMin = metroEl?.querySelector('per-minute')?.textContent;
+        if (metroEl && perMin) {
+          const rawPerMin = parseFloat(perMin);
+          if (Number.isFinite(rawPerMin) && rawPerMin > 0) {
+            const beatUnit = metroEl.querySelector('beat-unit')?.textContent;
+            const dotCount = metroEl.querySelectorAll('beat-unit-dot').length;
+            const parsedTempo = computeMetronomeQuarterBpm(rawPerMin, beatUnit, dotCount);
+            if (Number.isFinite(parsedTempo) && parsedTempo >= 30 && parsedTempo <= 240) {
+              bpm = parsedTempo;
+            }
           }
         }
       }
@@ -373,6 +401,7 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
 
   interface RawMidiNote {
     trackIndex: number;
+    channel: number;
     midi: number;
     startTick: number;
     endTick: number;
@@ -380,6 +409,7 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
 
   const rawNotes: RawMidiNote[] = [];
   const tracksWithNotes = new Set<number>();
+  const channelsWithNotes = new Set<number>();
 
   const readVarLen = (pos: { idx: number }, end: number): number => {
     let val = 0;
@@ -481,22 +511,25 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
       // Skip percussion channel 10 (index 9)
       if (ch === 9) continue;
 
+      const noteKey = (ch << 8) | d1;
       if (cmd === 0x90 && d2 > 0) {
-        const list = activeByKey.get(d1) ?? [];
+        const list = activeByKey.get(noteKey) ?? [];
         list.push(absTick);
-        activeByKey.set(d1, list);
+        activeByKey.set(noteKey, list);
       } else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) {
-        const list = activeByKey.get(d1);
+        const list = activeByKey.get(noteKey);
         if (list && list.length > 0) {
           const startTick = list.shift()!;
           const midi = clamp(d1, 21, 108);
           rawNotes.push({
             trackIndex: t,
+            channel: ch,
             midi,
             startTick,
             endTick: Math.max(startTick + Math.round(ticksPerQuarter / 6), absTick),
           });
           tracksWithNotes.add(t);
+          channelsWithNotes.add(ch);
         }
       }
     }
@@ -508,10 +541,16 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
     throw new Error('No piano note events were found inside this MIDI file.');
   }
 
-  // Decide hand assignment: if exactly 2 distinct note tracks exist, assign higher average pitch track to RH and lower to LH
+  // Decide hand assignment:
+  // 1) If exactly 2 distinct note tracks exist, assign higher average pitch track to RH and lower to LH.
+  // 2) Otherwise if exactly 2 distinct channels exist (Format-0 MIDI), assign higher average pitch channel to RH.
   const trackOrder = Array.from(tracksWithNotes);
+  const channelOrder = Array.from(channelsWithNotes);
   let rhTrackIdx: number | null = null;
   let lhTrackIdx: number | null = null;
+  let rhChannel: number | null = null;
+  let lhChannel: number | null = null;
+
   if (trackOrder.length === 2) {
     const avg = (idx: number) => {
       const subset = rawNotes.filter((n) => n.trackIndex === idx);
@@ -523,6 +562,18 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
     } else {
       rhTrackIdx = trackOrder[1];
       lhTrackIdx = trackOrder[0];
+    }
+  } else if (channelOrder.length === 2) {
+    const avg = (ch: number) => {
+      const subset = rawNotes.filter((n) => n.channel === ch);
+      return subset.reduce((sum, n) => sum + n.midi, 0) / Math.max(1, subset.length);
+    };
+    if (avg(channelOrder[0]) >= avg(channelOrder[1])) {
+      rhChannel = channelOrder[0];
+      lhChannel = channelOrder[1];
+    } else {
+      rhChannel = channelOrder[1];
+      lhChannel = channelOrder[0];
     }
   }
 
@@ -578,6 +629,8 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
     let hand: HandId;
     if (rhTrackIdx !== null && lhTrackIdx !== null) {
       hand = n.trackIndex === lhTrackIdx ? 'lh' : 'rh';
+    } else if (rhChannel !== null && lhChannel !== null) {
+      hand = n.channel === lhChannel ? 'lh' : 'rh';
     } else {
       hand = n.midi < 60 ? 'lh' : 'rh';
     }
@@ -604,6 +657,13 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
   const rhCount = notes.filter((n) => n.hand === 'rh').length;
   const lhCount = notes.filter((n) => n.hand === 'lh').length;
 
+  const splitDescription =
+    rhTrackIdx !== null
+      ? ' using 2-track hand split'
+      : rhChannel !== null
+        ? ' using 2-channel hand split'
+        : ' split at Middle C';
+
   return {
     id: `mid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: cleanTitleFromFileName(fileName) || foundTrackName || 'Uploaded MIDI',
@@ -617,71 +677,9 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
     bpm,
     totalMeasures,
     notes,
-    analysisNotes: `Parsed locally from Standard MIDI · ${notes.length} notes (${rhCount} RH, ${lhCount} LH)${
-      rhTrackIdx !== null ? ' using 2-track hand split' : ' split at Middle C'
-    }${keyChanges.length > 1 ? ` · ${keyChanges.length} key sections` : ''}.`,
-    createdAt: Date.now(),
-  };
-}
-
-export interface AnalyzedPageResult {
-  title: string;
-  composer: string;
-  keySignatureFifths: number;
-  keySignatureLabel: string;
-  timeSignatureBeats: number;
-  timeSignatureBeatType: number;
-  bpm: number;
-  totalMeasures: number;
-  analysisNotes: string;
-  notes: ScoreNote[];
-}
-
-/**
- * Combines 1 or more AI-analyzed sheet pages into one continuous TrainingPiece.
- */
-export function mergeAnalyzedPages(
-  pages: AnalyzedPageResult[],
-  fallbackFileName: string,
-  sourceType: ScoreSourceType
-): TrainingPiece {
-  const first = pages[0];
-  const beatsPerMeasure = first.timeSignatureBeats || 4;
-  const stitchedNotes: ScoreNote[] = [];
-  let measureOffset = 0;
-
-  pages.forEach((page, pageIdx) => {
-    const pageMaxMeasure = page.notes.reduce((m, n) => Math.max(m, n.measure), page.totalMeasures || 1);
-    page.notes.forEach((n, noteIdx) => {
-      const shiftedMeasure = n.measure + measureOffset;
-      stitchedNotes.push({
-        ...n,
-        id: `ai-p${pageIdx + 1}-n${noteIdx}-${Math.random().toString(36).slice(2, 5)}`,
-        measure: shiftedMeasure,
-        startBeat: roundBeat((shiftedMeasure - 1) * beatsPerMeasure + (n.beat - 1)),
-      });
-    });
-    measureOffset += pageMaxMeasure;
-  });
-
-  stitchedNotes.sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
-
-  return {
-    id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    title: first.title || cleanTitleFromFileName(fallbackFileName),
-    composer: first.composer || '',
-    sourceType,
-    keySignatureFifths: first.keySignatureFifths,
-    keySignatureLabel: first.keySignatureLabel || fifthsToKeyLabel(first.keySignatureFifths),
-    timeSignatureBeats: beatsPerMeasure,
-    timeSignatureBeatType: first.timeSignatureBeatType || 4,
-    bpm: first.bpm || 96,
-    totalMeasures: Math.max(1, measureOffset),
-    notes: stitchedNotes,
-    analysisNotes:
-      pages.length > 1
-        ? `AI extracted ${stitchedNotes.length} notes across ${measureOffset} measures from ${pages.length} selected pages. Tap any note on the staff to fine-tune.`
-        : `${first.analysisNotes} Tap any note on the staff to fine-tune.`,
+    analysisNotes: `Parsed locally from Standard MIDI · ${notes.length} notes (${rhCount} RH, ${lhCount} LH)${splitDescription}${
+      keyChanges.length > 1 ? ` · ${keyChanges.length} key sections` : ''
+    }.`,
     createdAt: Date.now(),
   };
 }

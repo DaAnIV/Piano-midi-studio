@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CompactPedalMeters } from './components/CompactPedalMeters';
 import { MIDIStatusHeader } from './components/MIDIStatusHeader';
 import { ModeSelectorBar } from './components/ModeSelectorBar';
 import { PianoRoll } from './components/PianoRoll';
 import { Recorder } from './components/Recorder';
-import { SettingsView } from './components/SettingsView';
-import { TrainingView } from './components/TrainingView';
 import { useAudioEngine } from './hooks/useAudioEngine';
+
+const TrainingView = lazy(() =>
+  import('./components/TrainingView').then((m) => ({ default: m.TrainingView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
 import { normalizeDeviceProfileId, useDeviceProfiles } from './hooks/useDeviceProfiles';
 import { useDualPedals } from './hooks/useDualPedals';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
@@ -308,6 +313,7 @@ export default function App() {
   // Forward-declared ref for recorder event capture & training grader
   const recordEventRef = useRef<(status: number, d1: number, d2: number) => void>(() => {});
   const trainingNoteHandlerRef = useRef<(midi: number) => void>(() => {});
+  const activeHardwareNoteMapRef = useRef<Map<string, number>>(new Map());
   const activeTrainingDeviceNotesRef = useRef<Set<number>>(new Set());
   const activeTrainingMidiOutNotesRef = useRef<Set<number>>(new Set());
   const activeTrainingVisualNotesRef = useRef<Set<number>>(new Set());
@@ -438,6 +444,7 @@ export default function App() {
   // 5b. Dedicated Piano Training & Error Tracking Hook
   const training = useTrainingSession({
     onPlayAccompanimentNote: handlePlayAccompanimentNote,
+    onPlayMetronomeClick: audio.playMetronomeClick,
     onStopScheduledNotes: stopTrainingScheduledNotes,
     onNotify: showToast,
   });
@@ -560,18 +567,31 @@ export default function App() {
       const isFromPianoPort = !fromExternalPedalPort;
 
       if (cmd === 0x90 || cmd === 0x80) {
-        const transposed = d1 + settingsRef.current.transpose;
+        const noteKey = `${source}:${status & 0x0f}:${d1}`;
         const isNoteOn = cmd === 0x90 && d2 > 0;
-        const shapedVel = isNoteOn ? applyVelocityCurve(d2, settingsRef.current.velocityCurve) : 0;
-        // Ignore MIDI Out loopback echoes (e.g. hardware Thru or Auto-Accompaniment echoing back within 55ms)
         if (isNoteOn) {
-          const sentAt = recentlySentMidiOutAtRef.current.get(Math.max(21, Math.min(108, transposed)));
+          const transposed = Math.max(21, Math.min(108, d1 + settingsRef.current.transpose));
+          const shapedVel = applyVelocityCurve(d2, settingsRef.current.velocityCurve);
+          // Ignore MIDI Out loopback echoes (e.g. hardware Thru or Auto-Accompaniment echoing back within 55ms)
+          const sentAt = recentlySentMidiOutAtRef.current.get(transposed);
           if (sentAt !== undefined && performance.now() - sentAt < 55) {
             return;
           }
+          const prevLatched = activeHardwareNoteMapRef.current.get(noteKey);
+          if (prevLatched !== undefined && prevLatched !== transposed) {
+            dispatchNote(prevLatched, 0, false, isFromPianoPort);
+          }
+          activeHardwareNoteMapRef.current.set(noteKey, transposed);
+          dispatchNote(transposed, shapedVel, false, isFromPianoPort);
+          midi.appendLog(source, describeMidiMessage([status, transposed, shapedVel]));
+        } else {
+          const latched =
+            activeHardwareNoteMapRef.current.get(noteKey) ??
+            Math.max(21, Math.min(108, d1 + settingsRef.current.transpose));
+          activeHardwareNoteMapRef.current.delete(noteKey);
+          dispatchNote(latched, 0, false, isFromPianoPort);
+          midi.appendLog(source, describeMidiMessage([status, latched, 0]));
         }
-        dispatchNote(transposed, shapedVel, false, isFromPianoPort);
-        midi.appendLog(source, describeMidiMessage([status, transposed, shapedVel]));
         return;
       }
 
@@ -663,6 +683,7 @@ export default function App() {
 
   const handlePanic = useCallback(() => {
     clearAuditionTimers();
+    activeHardwareNoteMapRef.current.clear();
     training.stopPractice(false);
     recorder.stopPlayback();
     audio.allNotesOff();
@@ -1003,132 +1024,148 @@ export default function App() {
             </div>
           </>
         ) : activeView === 'train' ? (
-          <TrainingView
-            theme={settings.theme}
-            keyboardZoom={settings.keyboardZoom}
-            showWaterfall={settings.showWaterfall}
-            keyboardState={combinedKeyboardState}
-            activePianoName={activePianoName}
-            activeMidiOutName={activeMidiOutName}
-            audioState={audio.audioState}
-            playbackTarget={trainingPlaybackTarget}
-            pieces={training.pieces}
-            userPieces={training.userPieces}
-            activePiece={training.activePiece}
-            practiceSettings={training.practiceSettings}
-            isPracticing={training.isPracticing}
-            isPlayingPiece={training.isPlayingPiece}
-            countInBeat={training.countInBeat}
-            playheadBeat={training.playheadBeat}
-            activeMeasure={training.activeMeasure}
-            activeStepNoteIds={training.activeStepNoteIds}
-            noteStatuses={training.noteStatuses}
-            liveErrors={training.liveErrors}
-            liveStepFeedback={training.liveStepFeedback}
-            lastRunReport={training.lastRunReport}
-            pieceHistory={training.pieceHistory}
-            pianoGuideState={training.pianoGuideState}
-            onEnableAudio={handleEnableDeviceAudio}
-            onChangePlaybackTarget={handleChangeTrainingPlaybackTarget}
-            onSelectPiece={training.selectPiece}
-            onAddPiece={training.addPiece}
-            onDeletePiece={training.deletePiece}
-            onUpdatePracticeSettings={training.updatePracticeSettings}
-            onUpdateNote={training.updateNoteInActivePiece}
-            onDeleteNote={training.deleteNoteInActivePiece}
-            onUpdatePieceBpm={training.updateActivePieceBpm}
-            onStartListenPlayback={(fromMeasure) => {
-              audio.ensureAudioReady();
-              training.startListenPlayback(fromMeasure);
-            }}
-            onStopListenPlayback={training.stopListenPlayback}
-            onStartPractice={(fromMeasure) => {
-              audio.ensureAudioReady();
-              training.startPractice(fromMeasure);
-            }}
-            onStopPractice={training.stopPractice}
-            onResetPractice={training.resetPractice}
-            onJumpToMeasure={training.jumpToMeasure}
-            onLoopProblemMeasures={(startM, endM) => {
-              audio.ensureAudioReady();
-              training.loopProblemMeasures(startM, endM);
-            }}
-            onClearHistory={training.clearHistoryForActivePiece}
-            onToggleWaterfall={() =>
-              updateSettings({ showWaterfall: !settings.showWaterfall })
+          <Suspense
+            fallback={
+              <div className="flex min-h-[260px] items-center justify-center rounded-2xl border border-slate-200 bg-white text-xs font-medium text-slate-500 dark:border-[#232b3d] dark:bg-[#11151e] dark:text-slate-400">
+                Loading Training Studio…
+              </div>
             }
-            onToggleKeyboardZoom={handleToggleKeyboardZoom}
-            onNoteOn={handleVirtualNoteOn}
-            onNoteOff={handleVirtualNoteOff}
-            onAuditionNote={handleAuditionSingleNote}
-            onNotify={showToast}
-          />
-        ) : (
-          <SettingsView
-            activeTab={settingsTab}
-            theme={settings.theme}
-            bleConnected={midi.bleConnected}
-            bleDeviceName={midi.bleDeviceName}
-            usbConnected={midi.usbConnected}
-            midiInputs={midi.midiInputs}
-            midiOutputs={midi.midiOutputs}
-            selectedPorts={midi.selectedPorts}
-            preferredPorts={midi.preferredPorts}
-            ledState={midi.ledState}
-            activePianoName={activePianoName}
-            externalPedalDeviceName={externalPedalDeviceName}
-            activePedalDeviceName={activePedalDeviceName}
-            activeProfileDeviceName={activeProfileDeviceName}
-            deviceProfiles={deviceProfiles.profiles}
-            sampleStatus={audio.sampleStatus}
-            sampleProgress={audio.sampleProgress}
-            settings={settings}
-            activeMidiOutName={activeMidiOutName}
-            pedals={dualPedals.pedals}
-            pedalValues={dualPedals.pedalValues}
-            activePedalPreset={dualPedals.activePreset}
-            learningPedalId={dualPedals.learningPedalId}
-            isDetectingPedals={dualPedals.isDetectingPedals}
-            detectedCandidates={dualPedals.detectedCandidates}
-            currentDamperTau={currentDamperTau}
-            logs={midi.logs}
-            onChangeTab={handleChangeSettingsTab}
-            onToggleTheme={handleToggleTheme}
-            onBackToPlay={() => navigateTo('play')}
-            onConnectBle={() => {
-              audio.ensureAudioReady();
-              void midi.connectBluetooth();
-            }}
-            onDisconnectBle={midi.disconnectBluetooth}
-            onConnectUsb={() => {
-              audio.ensureAudioReady();
-              void midi.connectUsbMidi();
-            }}
-            onUpdatePortRouting={midi.updatePortRouting}
-            onLoadDeviceProfile={handleLoadDeviceProfile}
-            onDeleteDeviceProfile={handleDeleteDeviceProfile}
-            onUpdateSettings={updateSettings}
-            onSelectSoundPreset={handleSelectSoundPreset}
-            onSelectMidiOutProgram={handleSelectMidiOutProgram}
-            onAuditionDeviceAudio={handleAuditionDeviceAudio}
-            onAuditionMidiOut={handleAuditionMidiOut}
-            onApplyPedalPreset={dualPedals.applyPreset}
-            onUpdatePedal={dualPedals.updatePedal}
-            onAddPedal={dualPedals.addPedal}
-            onRemovePedal={dualPedals.removePedal}
-            onToggleLearn={(id) => {
-              if (dualPedals.isDetectingPedals) {
-                dualPedals.cancelPedalDetection();
+          >
+            <TrainingView
+              theme={settings.theme}
+              keyboardZoom={settings.keyboardZoom}
+              showWaterfall={settings.showWaterfall}
+              keyboardState={combinedKeyboardState}
+              activePianoName={activePianoName}
+              activeMidiOutName={activeMidiOutName}
+              audioState={audio.audioState}
+              playbackTarget={trainingPlaybackTarget}
+              pieces={training.pieces}
+              userPieces={training.userPieces}
+              activePiece={training.activePiece}
+              practiceSettings={training.practiceSettings}
+              isPracticing={training.isPracticing}
+              isPlayingPiece={training.isPlayingPiece}
+              countInBeat={training.countInBeat}
+              playheadBeat={training.playheadBeat}
+              activeMeasure={training.activeMeasure}
+              activeStepNoteIds={training.activeStepNoteIds}
+              noteStatuses={training.noteStatuses}
+              liveErrors={training.liveErrors}
+              liveStepFeedback={training.liveStepFeedback}
+              lastRunReport={training.lastRunReport}
+              pieceHistory={training.pieceHistory}
+              pianoGuideState={training.pianoGuideState}
+              onEnableAudio={handleEnableDeviceAudio}
+              onChangePlaybackTarget={handleChangeTrainingPlaybackTarget}
+              onSelectPiece={training.selectPiece}
+              onAddPiece={training.addPiece}
+              onDeletePiece={training.deletePiece}
+              onUpdatePracticeSettings={training.updatePracticeSettings}
+              onUpdateNote={training.updateNoteInActivePiece}
+              onDeleteNote={training.deleteNoteInActivePiece}
+              onUpdatePieceBpm={training.updateActivePieceBpm}
+              onStartListenPlayback={(fromMeasure) => {
+                audio.ensureAudioReady();
+                training.startListenPlayback(fromMeasure);
+              }}
+              onStopListenPlayback={training.stopListenPlayback}
+              onStartPractice={(fromMeasure) => {
+                audio.ensureAudioReady();
+                training.startPractice(fromMeasure);
+              }}
+              onStopPractice={training.stopPractice}
+              onResetPractice={training.resetPractice}
+              onJumpToMeasure={training.jumpToMeasure}
+              onLoopProblemMeasures={(startM, endM) => {
+                audio.ensureAudioReady();
+                training.loopProblemMeasures(startM, endM);
+              }}
+              onClearHistory={training.clearHistoryForActivePiece}
+              onToggleWaterfall={() =>
+                updateSettings({ showWaterfall: !settings.showWaterfall })
               }
-              dualPedals.setLearningPedalId((curr) => (curr === id ? null : id));
-            }}
-            onStartPedalDetection={dualPedals.startPedalDetection}
-            onCancelPedalDetection={dualPedals.cancelPedalDetection}
-            onApplyDetectedPedals={dualPedals.applyDetectedPedals}
-            onVirtualPedalChange={handleVirtualPedalChange}
-            onClearLogs={midi.clearLogs}
-            onResetAllSettings={handleResetAllSettings}
-          />
+              onToggleKeyboardZoom={handleToggleKeyboardZoom}
+              onNoteOn={handleVirtualNoteOn}
+              onNoteOff={handleVirtualNoteOff}
+              onAuditionNote={handleAuditionSingleNote}
+              onNotify={showToast}
+            />
+          </Suspense>
+        ) : (
+          <Suspense
+            fallback={
+              <div className="flex min-h-[260px] items-center justify-center rounded-2xl border border-slate-200 bg-white text-xs font-medium text-slate-500 dark:border-[#232b3d] dark:bg-[#11151e] dark:text-slate-400">
+                Loading Settings…
+              </div>
+            }
+          >
+            <SettingsView
+              activeTab={settingsTab}
+              theme={settings.theme}
+              bleConnected={midi.bleConnected}
+              bleDeviceName={midi.bleDeviceName}
+              usbConnected={midi.usbConnected}
+              midiInputs={midi.midiInputs}
+              midiOutputs={midi.midiOutputs}
+              selectedPorts={midi.selectedPorts}
+              preferredPorts={midi.preferredPorts}
+              ledState={midi.ledState}
+              activePianoName={activePianoName}
+              externalPedalDeviceName={externalPedalDeviceName}
+              activePedalDeviceName={activePedalDeviceName}
+              activeProfileDeviceName={activeProfileDeviceName}
+              deviceProfiles={deviceProfiles.profiles}
+              sampleStatus={audio.sampleStatus}
+              sampleProgress={audio.sampleProgress}
+              settings={settings}
+              activeMidiOutName={activeMidiOutName}
+              pedals={dualPedals.pedals}
+              pedalValues={dualPedals.pedalValues}
+              activePedalPreset={dualPedals.activePreset}
+              learningPedalId={dualPedals.learningPedalId}
+              isDetectingPedals={dualPedals.isDetectingPedals}
+              detectedCandidates={dualPedals.detectedCandidates}
+              currentDamperTau={currentDamperTau}
+              logs={midi.logs}
+              onChangeTab={handleChangeSettingsTab}
+              onToggleTheme={handleToggleTheme}
+              onBackToPlay={() => navigateTo('play')}
+              onConnectBle={() => {
+                audio.ensureAudioReady();
+                void midi.connectBluetooth();
+              }}
+              onDisconnectBle={midi.disconnectBluetooth}
+              onConnectUsb={() => {
+                audio.ensureAudioReady();
+                void midi.connectUsbMidi();
+              }}
+              onUpdatePortRouting={midi.updatePortRouting}
+              onLoadDeviceProfile={handleLoadDeviceProfile}
+              onDeleteDeviceProfile={handleDeleteDeviceProfile}
+              onUpdateSettings={updateSettings}
+              onSelectSoundPreset={handleSelectSoundPreset}
+              onSelectMidiOutProgram={handleSelectMidiOutProgram}
+              onAuditionDeviceAudio={handleAuditionDeviceAudio}
+              onAuditionMidiOut={handleAuditionMidiOut}
+              onApplyPedalPreset={dualPedals.applyPreset}
+              onUpdatePedal={dualPedals.updatePedal}
+              onAddPedal={dualPedals.addPedal}
+              onRemovePedal={dualPedals.removePedal}
+              onToggleLearn={(id) => {
+                if (dualPedals.isDetectingPedals) {
+                  dualPedals.cancelPedalDetection();
+                }
+                dualPedals.setLearningPedalId((curr) => (curr === id ? null : id));
+              }}
+              onStartPedalDetection={dualPedals.startPedalDetection}
+              onCancelPedalDetection={dualPedals.cancelPedalDetection}
+              onApplyDetectedPedals={dualPedals.applyDetectedPedals}
+              onVirtualPedalChange={handleVirtualPedalChange}
+              onClearLogs={midi.clearLogs}
+              onResetAllSettings={handleResetAllSettings}
+            />
+          </Suspense>
         )}
 
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4 text-xs text-slate-500 dark:border-[#1a2030]">

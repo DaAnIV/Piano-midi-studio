@@ -12,6 +12,38 @@ import { midiToFreq } from '../utils/midiProtocol';
  */
 const SALAMANDER_BASE_URL = 'https://tonejs.github.io/audio/salamander/';
 
+/**
+ * Computes damping release constant tau (seconds) from normalized damper depth (0..1).
+ * - < 0.15: Dry release (0.08s * registerScale)
+ * - 0.15..0.80: Continuous Half-Damper zone (smooth felt brush damping, 0.16s -> 3.2s * registerScale)
+ * - >= 0.80: Open strings (free natural decay)
+ */
+export function computeDamperTauSeconds(
+  damperNorm: number,
+  halfDamperEnabled: boolean,
+  halfDamperCurve: number,
+  note = 60
+): number {
+  const clamped = Math.max(0, Math.min(1, damperNorm));
+  const registerScale = 1 + Math.max(0, (72 - note) / 48) * 0.65;
+  if (!halfDamperEnabled) {
+    return clamped >= 0.5 ? Infinity : 0.085 * registerScale;
+  }
+  if (clamped >= 0.8) {
+    return Infinity;
+  }
+  if (clamped < 0.15) {
+    return 0.08 * registerScale;
+  }
+  const zonePos = (clamped - 0.15) / 0.65; // 0..1 across half-damper zone
+  const shaped = Math.pow(
+    Math.max(0, Math.min(1, zonePos)),
+    1 / Math.max(0.4, halfDamperCurve)
+  );
+  // Exponential feel from crisp 160ms up to lush 3.2s partial ring
+  return 0.16 * Math.pow(20, shaped) * registerScale;
+}
+
 const SAMPLE_MAP: Array<{ midi: number; file: string }> = [
   { midi: 21, file: 'A0.mp3' },
   { midi: 24, file: 'C1.mp3' },
@@ -347,20 +379,12 @@ export class ConcertGrandEngine {
    * - >= 0.80: Open strings (free natural decay)
    */
   public getDamperTauSeconds(note = 60): number {
-    const registerScale = 1 + Math.max(0, (72 - note) / 48) * 0.65;
-    if (!this.halfDamperEnabled) {
-      return this.damperValue >= 0.5 ? Infinity : 0.085 * registerScale;
-    }
-    if (this.damperValue >= 0.8) {
-      return Infinity;
-    }
-    if (this.damperValue < 0.15) {
-      return 0.08 * registerScale;
-    }
-    const zonePos = (this.damperValue - 0.15) / 0.65; // 0..1 across half-damper zone
-    const shaped = Math.pow(Math.max(0, Math.min(1, zonePos)), 1 / Math.max(0.4, this.halfDamperCurve));
-    // Exponential feel from crisp 160ms up to lush 3.2s partial ring
-    return (0.16 * Math.pow(20, shaped)) * registerScale;
+    return computeDamperTauSeconds(
+      this.damperValue,
+      this.halfDamperEnabled,
+      this.halfDamperCurve,
+      note
+    );
   }
 
   public noteOn(note: number, velocity: number): void {
@@ -922,6 +946,38 @@ export class ConcertGrandEngine {
     return buffer ? { midi: bestMidi, buffer } : null;
   }
 
+  /**
+   * Plays a crisp short synthesized woodblock click for Tempo Mode count-in and steady beat pulse.
+   */
+  public playMetronomeClick(isAccent = false): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || !this.masterGain) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isAccent ? 1120 : 820, now);
+
+    const peak = isAccent ? 0.18 : 0.11;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    };
+    osc.start(now);
+    osc.stop(now + 0.05);
+  }
+
   private triggerDamperResonance(delta: number): void {
     const ctx = this.ctx;
     if (!ctx || !this.pianoBus) return;
@@ -949,21 +1005,30 @@ export class ConcertGrandEngine {
     noise.connect(bp);
     bp.connect(gain);
     gain.connect(this.pianoBus);
+    noise.onended = () => {
+      try {
+        noise.disconnect();
+        bp.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    };
     noise.start(now);
   }
 
   private createConcertHallImpulse(ctx: AudioContext, durationSec: number, decay: number): AudioBuffer {
     const length = Math.floor(ctx.sampleRate * durationSec);
     const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
+    const step = Math.exp((-decay * 2.2) / Math.max(1, length));
 
     for (let ch = 0; ch < 2; ch++) {
       const channelData = impulse.getChannelData(ch);
+      const chGain = ch === 0 ? 0.95 : 1.0;
+      let env = 1;
       for (let i = 0; i < length; i++) {
-        const t = i / length;
-        const env = Math.pow(1 - t, decay);
-        // Smooth early reflection warmth
-        const white = Math.random() * 2 - 1;
-        channelData[i] = white * env * (ch === 0 ? 0.95 : 1.0);
+        channelData[i] = (Math.random() * 2 - 1) * env * chGain;
+        env *= step;
       }
     }
     return impulse;

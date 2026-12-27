@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ConcertGrandEngine } from '../audio/pianoEngine';
+import { computeDamperTauSeconds, ConcertGrandEngine } from '../audio/pianoEngine';
 import type {
   KeyboardVisualState,
   SampleEngineStatus,
@@ -97,15 +97,20 @@ export function useAudioEngine(settings: StudioSettings) {
     engineRef.current?.allNotesOff();
   }, []);
 
-  const getDamperTauSeconds = useCallback((sustainCc: number) => {
-    const norm = sustainCc / 127;
-    if (!settings.halfDamperEnabled) return norm >= 0.5 ? Infinity : 0.085;
-    if (norm >= 0.8) return Infinity;
-    if (norm < 0.15) return 0.08;
-    const zonePos = (norm - 0.15) / 0.65;
-    const shaped = Math.pow(zonePos, 1 / Math.max(0.4, settings.halfDamperCurve));
-    return 0.16 * Math.pow(20, shaped);
-  }, [settings.halfDamperCurve, settings.halfDamperEnabled]);
+  const playMetronomeClick = useCallback((isAccent = false) => {
+    engineRef.current?.playMetronomeClick(isAccent);
+  }, []);
+
+  const getDamperTauSeconds = useCallback(
+    (sustainCc: number) =>
+      computeDamperTauSeconds(
+        sustainCc / 127,
+        settings.halfDamperEnabled,
+        settings.halfDamperCurve,
+        60
+      ),
+    [settings.halfDamperCurve, settings.halfDamperEnabled]
+  );
 
   return {
     sampleStatus,
@@ -119,6 +124,7 @@ export function useAudioEngine(settings: StudioSettings) {
     setSostenuto,
     setSoft,
     allNotesOff,
+    playMetronomeClick,
     getDamperTauSeconds,
   };
 }
