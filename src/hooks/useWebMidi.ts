@@ -16,7 +16,7 @@ const DEFAULT_PREFERRED_PORTS: PreferredMidiPorts = {
 };
 
 interface UseWebMidiOptions {
-  onIncomingMidi: (source: MidiSource, data: Uint8Array) => void;
+  onIncomingMidi: (source: MidiSource, data: Uint8Array, fromExternalPedalPort: boolean) => void;
   hwSostenutoEmulation: boolean;
   savedMidiOutProgram: number;
   onNotify?: (message: string) => void;
@@ -116,6 +116,7 @@ export function useWebMidi({
   const hwSostCapturedRef = useRef<Set<number>>(new Set());
   const hwSostPendingOffRef = useRef<Set<number>>(new Set());
   const hwSostActiveRef = useRef(false);
+  const localControlMutedRef = useRef(false);
 
   const appendLog = useCallback((source: MidiSource | 'out' | 'sys', message: string) => {
     const time = new Date().toTimeString().slice(0, 8);
@@ -144,20 +145,26 @@ export function useWebMidi({
   useEffect(() => {
     const mgr = new StudioMidiManager(
       {
-        onMidiMessage: (source, data) => {
+        onMidiMessage: (source, data, fromExternalPedalPort) => {
           if (data.length === 0 || data[0] === 0xfe || data[0] === 0xf8) return;
           pulseLed(source);
-          incomingRef.current(source, data);
+          incomingRef.current(source, data, fromExternalPedalPort);
         },
         onPortsChanged: (inputs, outputs, autoSelected) => {
           midiInputsRef.current = inputs;
           midiOutputsRef.current = outputs;
+          if (!autoSelected.outputId) {
+            localControlMutedRef.current = false;
+          }
           setMidiInputs(inputs);
           setMidiOutputs(outputs);
           setSelectedPorts(autoSelected);
           setUsbConnected(inputs.length > 0 || outputs.length > 0);
         },
         onBleStateChanged: (connected, name) => {
+          if (!connected) {
+            localControlMutedRef.current = false;
+          }
           setBleConnected(connected);
           setBleDeviceName(name);
         },
@@ -169,7 +176,20 @@ export function useWebMidi({
     managerRef.current = mgr;
     appendLog('sys', 'Web MIDI & BLE MIDI ready. Configure devices in Settings.');
 
+    const restoreLocalControlIfMuted = () => {
+      if (localControlMutedRef.current && mgr.hasHardwareOutput()) {
+        localControlMutedRef.current = false;
+        mgr.sendMidiOut([0xb0, 122, 127]);
+      }
+    };
+
+    window.addEventListener('pagehide', restoreLocalControlIfMuted);
+    window.addEventListener('beforeunload', restoreLocalControlIfMuted);
+
     return () => {
+      window.removeEventListener('pagehide', restoreLocalControlIfMuted);
+      window.removeEventListener('beforeunload', restoreLocalControlIfMuted);
+      restoreLocalControlIfMuted();
       mgr.dispose();
     };
   }, [appendLog, pulseLed]);
@@ -241,6 +261,27 @@ export function useWebMidi({
     sendRawOut([0xb0, 123, 0], 'Panic: All Notes Off + Pedals Reset');
   }, [sendRawOut]);
 
+  const setLocalControl = useCallback(
+    (enabled: boolean) => {
+      const mgr = managerRef.current;
+      if (!mgr || !mgr.hasHardwareOutput()) {
+        if (enabled) localControlMutedRef.current = false;
+        return;
+      }
+      if (!enabled) {
+        if (localControlMutedRef.current) return;
+        localControlMutedRef.current = true;
+        sendRawOut([0xb0, 123, 0]);
+        sendRawOut([0xb0, 122, 0], 'Piano Local Control: OFF (muted for Device Audio)');
+      } else {
+        if (!localControlMutedRef.current) return;
+        localControlMutedRef.current = false;
+        sendRawOut([0xb0, 122, 127], 'Piano Local Control: ON (piano speakers restored)');
+      }
+    },
+    [sendRawOut]
+  );
+
   const connectBluetooth = useCallback(async () => {
     const ok = await managerRef.current?.connectBluetoothMidi();
     if (ok) {
@@ -252,6 +293,10 @@ export function useWebMidi({
   }, []);
 
   const disconnectBluetooth = useCallback(() => {
+    if (localControlMutedRef.current && managerRef.current?.hasHardwareOutput()) {
+      localControlMutedRef.current = false;
+      managerRef.current.sendMidiOut([0xb0, 122, 127]);
+    }
     managerRef.current?.disconnectBluetooth();
     notifyRef.current?.('Bluetooth MIDI disconnected');
   }, []);
@@ -281,6 +326,9 @@ export function useWebMidi({
         if (partial.pedalInputId && next.keyboardInputId === partial.pedalInputId) {
           next.keyboardInputId = '';
           clearedKeyboard = true;
+        }
+        if (partial.outputId !== undefined) {
+          localControlMutedRef.current = false;
         }
         managerRef.current?.setPortRouting(next);
         return next;
@@ -336,5 +384,6 @@ export function useWebMidi({
     sendThruNote,
     sendThruSostenuto,
     sendHardwarePanic,
+    setLocalControl,
   };
 }

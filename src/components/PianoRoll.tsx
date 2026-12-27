@@ -374,6 +374,7 @@ export function PianoRoll({
               const isSust = keyboardState.sustainNotes.has(k.midi);
               const isGuideRh = guideState?.expectedRh.has(k.midi) ?? false;
               const isGuideLh = guideState?.expectedLh.has(k.midi) ?? false;
+              const isGuideMatched = guideState?.matchedNotes?.has(k.midi) ?? false;
               const isGuideHit = guideState?.hitNotes.has(k.midi) ?? false;
               const isGuideError = guideState?.errorNotes.has(k.midi) ?? false;
               const isMiddleC = k.midi === 60;
@@ -381,6 +382,7 @@ export function PianoRoll({
               let bgClass =
                 'bg-gradient-to-b from-slate-100 to-white hover:from-slate-50 dark:from-slate-200 dark:to-white dark:hover:from-slate-100';
               if (isGuideError) bgClass = 'bg-rose-400';
+              else if (isGuideMatched) bgClass = 'bg-emerald-300 ring-2 ring-inset ring-emerald-600';
               else if (isGuideHit) bgClass = 'bg-emerald-400';
               else if (isActive) bgClass = 'bg-sky-400';
               else if (isGuideRh) bgClass = 'bg-sky-200 ring-2 ring-inset ring-sky-500';
@@ -399,7 +401,15 @@ export function PianoRoll({
                   style={{ left: `${k.leftPct}%`, width: `${k.widthPct}%` }}
                   className={`absolute top-0 bottom-0 z-10 flex items-end justify-center rounded-b-[4px] border-r border-slate-300 pb-2 transition-colors duration-75 ${bgClass}`}
                 >
-                  {(isGuideRh || isGuideLh) && !isActive && !isGuideHit && !isGuideError && (
+                  {isGuideMatched && !isGuideError && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1.5 font-sans text-[10px] font-bold leading-none text-emerald-950"
+                    >
+                      ✓
+                    </span>
+                  )}
+                  {(isGuideRh || isGuideLh) && !isActive && !isGuideMatched && !isGuideHit && !isGuideError && (
                     <span
                       aria-hidden="true"
                       className={`pointer-events-none absolute top-2 h-2 w-2 rounded-full ${
@@ -412,7 +422,7 @@ export function PianoRoll({
                       className={`pointer-events-none font-mono font-semibold ${
                         isTouchZoom ? 'text-[11px]' : 'text-[9px]'
                       } ${
-                        isActive || isSost || isSust || isGuideHit || isGuideError
+                        isActive || isSost || isSust || isGuideMatched || isGuideHit || isGuideError
                           ? 'text-slate-950'
                           : isMiddleC
                             ? 'text-sky-700'
@@ -432,12 +442,14 @@ export function PianoRoll({
               const isSust = keyboardState.sustainNotes.has(k.midi);
               const isGuideRh = guideState?.expectedRh.has(k.midi) ?? false;
               const isGuideLh = guideState?.expectedLh.has(k.midi) ?? false;
+              const isGuideMatched = guideState?.matchedNotes?.has(k.midi) ?? false;
               const isGuideHit = guideState?.hitNotes.has(k.midi) ?? false;
               const isGuideError = guideState?.errorNotes.has(k.midi) ?? false;
 
               let bgClass =
                 'bg-gradient-to-b from-slate-700 to-slate-950 hover:from-slate-600 dark:from-slate-800 dark:to-[#090d16] dark:hover:from-slate-700';
               if (isGuideError) bgClass = 'bg-rose-500 border-rose-300';
+              else if (isGuideMatched) bgClass = 'bg-emerald-500 border-emerald-200';
               else if (isGuideHit) bgClass = 'bg-emerald-500 border-emerald-300';
               else if (isActive) bgClass = 'bg-sky-400 border-sky-300';
               else if (isGuideRh) bgClass = 'bg-sky-500 border-sky-200';
@@ -476,7 +488,7 @@ export function PianoRoll({
             </span>
             <span className="inline-flex items-center gap-2">
               <span className="h-2.5 w-2.5 rounded-[3px] bg-emerald-500 dark:bg-emerald-400" aria-hidden="true" />
-              Correct Hit
+              Matched / Correct Hit
             </span>
             <span className="inline-flex items-center gap-2">
               <span className="h-2.5 w-2.5 rounded-[3px] bg-rose-500 dark:bg-rose-400" aria-hidden="true" />

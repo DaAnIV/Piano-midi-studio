@@ -18,6 +18,7 @@ import {
 import type { KeyboardVisualState, KeyboardZoomMode, ThemeMode } from '../types/midi';
 import type {
   HandFilter,
+  LiveStepFeedback,
   NoteGradeStatus,
   PianoGuideState,
   PracticeMode,
@@ -27,6 +28,7 @@ import type {
   ScoreNote,
   TrainingError,
   TrainingPiece,
+  WaitPolicy,
 } from '../types/training';
 import {
   loadPdfDocumentWithPreviews,
@@ -52,6 +54,7 @@ interface TrainingViewProps {
   keyboardState: KeyboardVisualState;
   activePianoName: string | null;
   activeMidiOutName: string | null;
+  audioState: AudioContextState | 'idle';
   playbackTarget: 'piano' | 'device' | 'both';
   pieces: TrainingPiece[];
   userPieces: TrainingPiece[];
@@ -65,9 +68,11 @@ interface TrainingViewProps {
   activeStepNoteIds: Set<string>;
   noteStatuses: Record<string, NoteGradeStatus>;
   liveErrors: TrainingError[];
+  liveStepFeedback: LiveStepFeedback | null;
   lastRunReport: PracticeRunRecord | null;
   pieceHistory: PracticeRunRecord[];
   pianoGuideState: PianoGuideState;
+  onEnableAudio: () => void;
   onChangePlaybackTarget: (target: 'piano' | 'device' | 'both') => void;
   onSelectPiece: (pieceId: string) => void;
   onAddPiece: (piece: TrainingPiece) => void;
@@ -125,6 +130,7 @@ export function TrainingView({
   keyboardState,
   activePianoName,
   activeMidiOutName,
+  audioState,
   playbackTarget,
   pieces,
   userPieces,
@@ -138,9 +144,11 @@ export function TrainingView({
   activeStepNoteIds,
   noteStatuses,
   liveErrors,
+  liveStepFeedback,
   lastRunReport,
   pieceHistory,
   pianoGuideState,
+  onEnableAudio,
   onChangePlaybackTarget,
   onSelectPiece,
   onAddPiece,
@@ -965,6 +973,18 @@ export function TrainingView({
               Reset
             </button>
 
+            {(!activeMidiOutName || playbackTarget !== 'piano') && audioState !== 'running' && (
+              <button
+                type="button"
+                onClick={onEnableAudio}
+                className="inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-400/70 dark:bg-amber-500/20 dark:text-amber-200 dark:hover:bg-amber-500/30"
+                title="Tap to unlock and test Device Audio in your browser"
+              >
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+                Enable Audio
+              </button>
+            )}
+
             {/* Live Status Readout */}
             <div className="ml-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
               <span>
@@ -1030,6 +1050,41 @@ export function TrainingView({
                 );
               })}
             </div>
+
+            {practiceSettings.mode === 'wait' && (
+              <div
+                role="group"
+                aria-label="Wait mode error behavior"
+                title="Flow-Through marks partial hits green, missed notes red, and advances smoothly; Strict Wait waits until every note in the chord is played"
+                className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-[#232b3d] dark:bg-[#0d1017]"
+              >
+                {(
+                  [
+                    ['flow', 'Flow-Through'],
+                    ['strict', 'Strict Wait'],
+                  ] as Array<[WaitPolicy, string]>
+                ).map(([id, label]) => {
+                  const active = practiceSettings.waitPolicy === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onUpdatePracticeSettings({ waitPolicy: id })}
+                      className={`min-h-[38px] whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        active
+                          ? id === 'flow'
+                            ? 'bg-white text-emerald-700 shadow-xs dark:bg-emerald-500/20 dark:text-emerald-200 dark:shadow-none'
+                            : 'bg-white text-amber-700 shadow-xs dark:bg-amber-500/20 dark:text-amber-200 dark:shadow-none'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <div
               role="group"
@@ -1246,9 +1301,9 @@ export function TrainingView({
             {activeMidiOutName && (
               <div
                 role="group"
-                aria-label="Piece playback output"
+                aria-label="Audio and playback output"
                 className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
-                title="Choose where Play Piece and Accompaniment notes are sent"
+                title="Choose whether live playing and piece playback use your piano or Device Audio"
               >
                 {(
                   [
@@ -1296,6 +1351,8 @@ export function TrainingView({
       <GrandStaffView
         piece={activePiece}
         theme={theme}
+        practiceMode={practiceSettings.mode}
+        waitPolicy={practiceSettings.waitPolicy}
         handFilter={practiceSettings.handFilter}
         playheadBeat={playheadBeat}
         activeMeasure={activeMeasure}
@@ -1306,6 +1363,7 @@ export function TrainingView({
         playPieceLabel={playPieceLabel}
         countInBeat={countInBeat}
         liveErrorCount={liveErrors.length}
+        liveStepFeedback={liveStepFeedback}
         tempoScale={practiceSettings.tempoScale}
         transposeSemitones={practiceSettings.transposeSemitones}
         sectionEnabled={practiceSettings.sectionEnabled}
@@ -1323,6 +1381,7 @@ export function TrainingView({
           isPlayingPiece ? onStopListenPlayback() : onStartListenPlayback()
         }
         onResetPractice={onResetPractice}
+        onChangeWaitPolicy={(waitPolicy) => onUpdatePracticeSettings({ waitPolicy })}
         onChangeHandFilter={(hand) => onUpdatePracticeSettings({ handFilter: hand })}
         onToggleLoop={() =>
           onUpdatePracticeSettings({ loopEnabled: !practiceSettings.loopEnabled })

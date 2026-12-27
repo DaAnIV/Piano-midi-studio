@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   HandFilter,
+  LiveStepFeedback,
   NoteGradeStatus,
   PianoGuideState,
   PracticeRunRecord,
   PracticeSettings,
   ScoreNote,
+  StepOutcomeSummary,
   TrainingError,
   TrainingPiece,
 } from '../types/training';
@@ -73,6 +75,7 @@ function getMsPerScoreBeat(piece: TrainingPiece, tempoScale: number): number {
 }
 
 const CROSS_STEP_PITCH_DEBOUNCE_MS = 55;
+const FLOW_CHORD_SETTLE_MS = 280;
 
 export function buildSteps(notes: ScoreNote[]): ChordStep[] {
   const sorted = [...notes].sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
@@ -150,6 +153,7 @@ export function useTrainingSession({
 
   const [practiceSettings, setPracticeSettings] = useState<PracticeSettings>(() => ({
     mode: 'wait',
+    waitPolicy: 'flow',
     handFilter: 'both',
     tempoScale: 1.0,
     transposeSemitones: 0,
@@ -169,6 +173,8 @@ export function useTrainingSession({
   const [activeStepIndex, setActiveStepIndex] = useState<number>(0);
   const [noteStatuses, setNoteStatuses] = useState<Record<string, NoteGradeStatus>>({});
   const [liveErrors, setLiveErrors] = useState<TrainingError[]>([]);
+  const [wrongMidiOnStep, setWrongMidiOnStep] = useState<number[]>([]);
+  const [lastStepOutcome, setLastStepOutcome] = useState<StepOutcomeSummary | null>(null);
   const [lastRunReport, setLastRunReport] = useState<PracticeRunRecord | null>(null);
   const [flashHitNotes, setFlashHitNotes] = useState<Set<number>>(() => new Set());
   const [flashErrorNotes, setFlashErrorNotes] = useState<Set<number>>(() => new Set());
@@ -180,6 +186,8 @@ export function useTrainingSession({
   const pieceRef = useRef(activePiece);
   const noteStatusesRef = useRef<Record<string, NoteGradeStatus>>({});
   const liveErrorsRef = useRef<TrainingError[]>([]);
+  const wrongMidiOnStepRef = useRef<number[]>([]);
+  const flowSettleTimerRef = useRef<number | null>(null);
   const activeStepIndexRef = useRef(0);
   const matchedInStepRef = useRef<Set<string>>(new Set());
   const recentlyHitMidiInStepRef = useRef<Map<number, number>>(new Map());
@@ -230,6 +238,10 @@ export function useTrainingSession({
   useEffect(() => {
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      if (flowSettleTimerRef.current !== null) {
+        window.clearTimeout(flowSettleTimerRef.current);
+        flowSettleTimerRef.current = null;
+      }
       for (const t of flashTimersRef.current) window.clearTimeout(t);
     };
   }, []);
@@ -301,6 +313,13 @@ export function useTrainingSession({
     flashTimersRef.current.push(timer);
   }, []);
 
+  const clearFlowSettleTimer = useCallback(() => {
+    if (flowSettleTimerRef.current !== null) {
+      window.clearTimeout(flowSettleTimerRef.current);
+      flowSettleTimerRef.current = null;
+    }
+  }, []);
+
   const stopRaf = useCallback(() => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
@@ -319,11 +338,14 @@ export function useTrainingSession({
 
   const finalizeRun = useCallback((shouldSave: boolean) => {
     stopRaf();
+    clearFlowSettleTimer();
     setIsPracticing(false);
     isPracticingRef.current = false;
     setIsPlayingPiece(false);
     isPlayingPieceRef.current = false;
     setCountInBeat(0);
+    wrongMidiOnStepRef.current = [];
+    setWrongMidiOnStep([]);
     onStopScheduledNotes();
 
     if (!shouldSave) return;
@@ -371,7 +393,7 @@ export function useTrainingSession({
 
     setLastRunReport(record);
     setHistory((prev) => [record, ...prev].slice(0, 50));
-  }, [onStopScheduledNotes, stopRaf]);
+  }, [clearFlowSettleTimer, onStopScheduledNotes, stopRaf]);
 
   const startTempoLoop = useCallback(
     (startBeat: number, withCountIn: boolean) => {
@@ -619,6 +641,7 @@ export function useTrainingSession({
   const startPractice = useCallback(
     (fromMeasure?: number) => {
       stopRaf();
+      clearFlowSettleTimer();
       onStopScheduledNotes();
       setIsPlayingPiece(false);
       isPlayingPieceRef.current = false;
@@ -643,6 +666,9 @@ export function useTrainingSession({
 
       liveErrorsRef.current = [];
       setLiveErrors([]);
+      wrongMidiOnStepRef.current = [];
+      setWrongMidiOnStep([]);
+      setLastStepOutcome(null);
       setLastRunReport(null);
       matchedInStepRef.current = new Set();
       recentlyHitMidiInStepRef.current = new Map();
@@ -672,7 +698,7 @@ export function useTrainingSession({
         startTempoLoop(startBeat, true);
       }
     },
-    [onNotify, onStopScheduledNotes, startTempoLoop, stopRaf]
+    [clearFlowSettleTimer, onNotify, onStopScheduledNotes, startTempoLoop, stopRaf]
   );
 
   const stopPractice = useCallback(
@@ -684,6 +710,7 @@ export function useTrainingSession({
 
   const resetPractice = useCallback(() => {
     stopRaf();
+    clearFlowSettleTimer();
     onStopScheduledNotes();
     setIsPracticing(false);
     isPracticingRef.current = false;
@@ -694,6 +721,9 @@ export function useTrainingSession({
     setNoteStatuses({});
     liveErrorsRef.current = [];
     setLiveErrors([]);
+    wrongMidiOnStepRef.current = [];
+    setWrongMidiOnStep([]);
+    setLastStepOutcome(null);
     matchedInStepRef.current = new Set();
     recentlyHitMidiInStepRef.current = new Map();
     lastAcceptedPitchAtRef.current = new Map();
@@ -701,7 +731,7 @@ export function useTrainingSession({
     setActiveStepIndex(0);
     const startBeat = (measureRangeRef.current.start - 1) * pieceRef.current.timeSignatureBeats;
     setPlayheadBeat(startBeat);
-  }, [onStopScheduledNotes, stopRaf]);
+  }, [clearFlowSettleTimer, onStopScheduledNotes, stopRaf]);
 
   const jumpToMeasure = useCallback(
     (measure: number) => {
@@ -723,6 +753,121 @@ export function useTrainingSession({
     [startListenPlayback, startPractice]
   );
 
+  const advanceWaitStep = useCallback(
+    (completedIdx: number, stepList: ChordStep[], outcome: StepOutcomeSummary) => {
+      clearFlowSettleTimer();
+      const s = settingsRef.current;
+      const p = pieceRef.current;
+      const step = stepList[completedIdx];
+      const transpose = s.transposeSemitones || 0;
+
+      // Play inactive hand accompaniment at this beat if isolating one hand
+      if (step && s.playInactiveHand && s.handFilter !== 'both') {
+        const msPerBeat = getMsPerScoreBeat(p, s.tempoScale);
+        for (const accomp of inactiveHandNotesRef.current) {
+          if (Math.abs(accomp.startBeat - step.startBeat) <= CHORD_GROUP_TOLERANCE_BEATS) {
+            onPlayAccompanimentNote(
+              clampMidi(accomp.midi + transpose),
+              56,
+              Math.max(180, accomp.durationBeats * msPerBeat * 0.9)
+            );
+          }
+        }
+      }
+
+      matchedInStepRef.current = new Set();
+      recentlyHitMidiInStepRef.current = new Map();
+      wrongMidiOnStepRef.current = [];
+      setWrongMidiOnStep([]);
+      setLastStepOutcome(outcome);
+
+      const nextIdx = completedIdx + 1;
+      if (nextIdx >= stepList.length) {
+        if (s.loopEnabled) {
+          activeStepIndexRef.current = 0;
+          setActiveStepIndex(0);
+          noteStatusesRef.current = {};
+          setNoteStatuses({});
+          setPlayheadBeat(stepList[0]?.startBeat ?? 0);
+        } else {
+          finalizeRun(true);
+          onNotify('Practice run complete — review your error breakdown below');
+        }
+      } else {
+        activeStepIndexRef.current = nextIdx;
+        setActiveStepIndex(nextIdx);
+        setPlayheadBeat(stepList[nextIdx].startBeat);
+      }
+    },
+    [clearFlowSettleTimer, finalizeRun, onNotify, onPlayAccompanimentNote]
+  );
+
+  // Settles a beat in Flow-Through mode: keeps matched notes green ('hit'), marks unhit notes red ('missed'), and advances cleanly
+  const settleFlowStep = useCallback(
+    (expectedIdx: number) => {
+      clearFlowSettleTimer();
+      if (!isPracticingRef.current || settingsRef.current.mode !== 'wait') return;
+      if (activeStepIndexRef.current !== expectedIdx) return;
+
+      const stepList = stepsRef.current;
+      const step = stepList[expectedIdx];
+      if (!step) return;
+
+      const transpose = settingsRef.current.transposeSemitones || 0;
+      const nextStatuses: Record<string, NoteGradeStatus> = { ...noteStatusesRef.current };
+      const matchedMidi: number[] = [];
+      const missedMidi: number[] = [];
+      const missedErrors: TrainingError[] = [];
+      const nowEpoch = Date.now();
+
+      for (const n of step.notes) {
+        const pitch = clampMidi(n.midi + transpose);
+        if (matchedInStepRef.current.has(n.id)) {
+          nextStatuses[n.id] = 'hit';
+          if (!matchedMidi.includes(pitch)) matchedMidi.push(pitch);
+        } else {
+          nextStatuses[n.id] = 'missed';
+          if (!missedMidi.includes(pitch)) missedMidi.push(pitch);
+          missedErrors.push({
+            id: `err-flow-miss-${n.id}-${nowEpoch}`,
+            kind: 'missed-note',
+            measure: n.measure,
+            beat: n.beat,
+            expectedMidi: [pitch],
+            hand: n.hand,
+            timestampMs: nowEpoch,
+          });
+        }
+      }
+
+      noteStatusesRef.current = nextStatuses;
+      setNoteStatuses(nextStatuses);
+
+      if (missedErrors.length > 0) {
+        liveErrorsRef.current = [...liveErrorsRef.current, ...missedErrors];
+        setLiveErrors(liveErrorsRef.current);
+      }
+
+      const outcome: StepOutcomeSummary = {
+        measure: step.measure,
+        beat: step.beat,
+        outcome:
+          missedMidi.length === 0
+            ? 'perfect'
+            : matchedMidi.length > 0
+              ? 'partial'
+              : 'missed',
+        matchedMidi,
+        missedMidi,
+        wrongMidi: [...wrongMidiOnStepRef.current],
+        timestampMs: nowEpoch,
+      };
+
+      advanceWaitStep(expectedIdx, stepList, outcome);
+    },
+    [advanceWaitStep, clearFlowSettleTimer]
+  );
+
   // Unified real-time MIDI / Touch key grading callback
   const handlePlayedNote = useCallback(
     (midi: number) => {
@@ -730,13 +875,8 @@ export function useTrainingSession({
       const s = settingsRef.current;
       const p = pieceRef.current;
 
-      // === WAIT MODE ===
+      // === WAIT MODE (Strict Wait & Flow-Through) ===
       if (s.mode === 'wait') {
-        const stepList = stepsRef.current;
-        const idx = activeStepIndexRef.current;
-        const step = stepList[idx];
-        if (!step) return;
-
         const nowMs = performance.now();
         // Ignore rapid duplicate triggers of the exact same MIDI pitch across step transitions
         // (e.g. hardware key bounce, dual BLE+USB ports, or MIDI loopback echo)
@@ -746,12 +886,20 @@ export function useTrainingSession({
         }
 
         const transpose = s.transposeSemitones || 0;
-        // Match all unhit expected notes in the current chord step that share this pitch (handles RH+LH unisons cleanly)
-        const matchingNotes = step.notes.filter(
-          (n) => clampMidi(n.midi + transpose) === midi && !matchedInStepRef.current.has(n.id)
-        );
 
-        if (matchingNotes.length > 0) {
+        const tryMatchOnCurrentStep = (): boolean => {
+          const stepList = stepsRef.current;
+          const idx = activeStepIndexRef.current;
+          const step = stepList[idx];
+          if (!step) return true;
+
+          // Match all unhit expected notes in the current chord step that share this pitch (handles RH+LH unisons cleanly)
+          const matchingNotes = step.notes.filter(
+            (n) => clampMidi(n.midi + transpose) === midi && !matchedInStepRef.current.has(n.id)
+          );
+
+          if (matchingNotes.length === 0) return false;
+
           const nextStatuses: Record<string, NoteGradeStatus> = {
             ...noteStatusesRef.current,
           };
@@ -767,41 +915,23 @@ export function useTrainingSession({
 
           // Check if entire chord step is satisfied
           if (matchedInStepRef.current.size >= step.notes.length) {
-            // Play inactive hand accompaniment at this beat if isolating one hand
-            if (s.playInactiveHand && s.handFilter !== 'both') {
-              const msPerBeat = getMsPerScoreBeat(p, s.tempoScale);
-              for (const accomp of inactiveHandNotesRef.current) {
-                if (Math.abs(accomp.startBeat - step.startBeat) <= CHORD_GROUP_TOLERANCE_BEATS) {
-                  onPlayAccompanimentNote(
-                    clampMidi(accomp.midi + transpose),
-                    56,
-                    Math.max(180, accomp.durationBeats * msPerBeat * 0.9)
-                  );
-                }
-              }
-            }
-
-            matchedInStepRef.current = new Set();
-            recentlyHitMidiInStepRef.current = new Map();
-            const nextIdx = idx + 1;
-
-            if (nextIdx >= stepList.length) {
-              if (s.loopEnabled) {
-                activeStepIndexRef.current = 0;
-                setActiveStepIndex(0);
-                noteStatusesRef.current = {};
-                setNoteStatuses({});
-                setPlayheadBeat(stepList[0]?.startBeat ?? 0);
-              } else {
-                finalizeRun(true);
-                onNotify('Practice run complete — review your error breakdown below');
-              }
-            } else {
-              activeStepIndexRef.current = nextIdx;
-              setActiveStepIndex(nextIdx);
-              setPlayheadBeat(stepList[nextIdx].startBeat);
-            }
+            const matchedMidi = Array.from(
+              new Set(step.notes.map((n) => clampMidi(n.midi + transpose)))
+            );
+            advanceWaitStep(idx, stepList, {
+              measure: step.measure,
+              beat: step.beat,
+              outcome: 'perfect',
+              matchedMidi,
+              missedMidi: [],
+              wrongMidi: [...wrongMidiOnStepRef.current],
+              timestampMs: Date.now(),
+            });
           }
+          return true;
+        };
+
+        if (tryMatchOnCurrentStep()) {
           return;
         }
 
@@ -811,8 +941,38 @@ export function useTrainingSession({
           return;
         }
 
+        const stepList = stepsRef.current;
+        const idx = activeStepIndexRef.current;
+        const step = stepList[idx];
+        if (!step) return;
+
+        // Flow-Through Next-Beat Catch-Up:
+        // If you already attempted this beat (hit some notes or made an error) and now play a note
+        // from the next beat, lock partial green/red on this beat, advance, and credit the new beat's note immediately.
+        if (
+          s.waitPolicy === 'flow' &&
+          (matchedInStepRef.current.size > 0 || wrongMidiOnStepRef.current.length > 0)
+        ) {
+          const nextStep = stepList[idx + 1];
+          const matchesNextStep =
+            nextStep?.notes.some((n) => clampMidi(n.midi + transpose) === midi) ?? false;
+          if (matchesNextStep) {
+            settleFlowStep(idx);
+            if (isPracticingRef.current) {
+              tryMatchOnCurrentStep();
+            }
+            return;
+          }
+        }
+
         // Wrong note pressed!
         flashKey('error', midi);
+        const nextWrongList = wrongMidiOnStepRef.current.includes(midi)
+          ? wrongMidiOnStepRef.current
+          : [...wrongMidiOnStepRef.current.slice(-3), midi];
+        wrongMidiOnStepRef.current = nextWrongList;
+        setWrongMidiOnStep(nextWrongList);
+
         const remainingExpected = step.notes
           .filter((n) => !matchedInStepRef.current.has(n.id))
           .map((n) => clampMidi(n.midi + transpose));
@@ -828,6 +988,21 @@ export function useTrainingSession({
         };
         liveErrorsRef.current = [...liveErrorsRef.current, err];
         setLiveErrors(liveErrorsRef.current);
+
+        // In Flow-Through mode, advance cleanly so training never gets stuck:
+        // - Single-note beat: mark missed (red) and advance right away.
+        // - Multi-note chord: wait 280ms so simultaneous correct notes from the other hand still turn green first.
+        if (s.waitPolicy === 'flow') {
+          if (step.notes.length <= 1) {
+            settleFlowStep(idx);
+          } else if (flowSettleTimerRef.current === null) {
+            const targetIdx = idx;
+            flowSettleTimerRef.current = window.setTimeout(() => {
+              flowSettleTimerRef.current = null;
+              settleFlowStep(targetIdx);
+            }, FLOW_CHORD_SETTLE_MS);
+          }
+        }
         return;
       }
 
@@ -919,13 +1094,14 @@ export function useTrainingSession({
         setLiveErrors(liveErrorsRef.current);
       }
     },
-    [finalizeRun, flashKey, onNotify, onPlayAccompanimentNote]
+    [advanceWaitStep, flashKey, settleFlowStep]
   );
 
   // Piece management helpers
   const selectPiece = useCallback(
     (pieceId: string) => {
       stopRaf();
+      clearFlowSettleTimer();
       onStopScheduledNotes();
       setIsPracticing(false);
       isPracticingRef.current = false;
@@ -957,6 +1133,9 @@ export function useTrainingSession({
       setNoteStatuses({});
       liveErrorsRef.current = [];
       setLiveErrors([]);
+      wrongMidiOnStepRef.current = [];
+      setWrongMidiOnStep([]);
+      setLastStepOutcome(null);
       setLastRunReport(null);
       matchedInStepRef.current = new Set();
       recentlyHitMidiInStepRef.current = new Map();
@@ -965,7 +1144,7 @@ export function useTrainingSession({
       setActiveStepIndex(0);
       setPlayheadBeat(0);
     },
-    [onStopScheduledNotes, pieces, stopRaf]
+    [clearFlowSettleTimer, onStopScheduledNotes, pieces, stopRaf]
   );
 
   const addPiece = useCallback(
@@ -973,6 +1152,7 @@ export function useTrainingSession({
       setUserPieces((prev) => [piece, ...prev.filter((p) => p.id !== piece.id)].slice(0, 24));
       setSelectedPieceId(piece.id);
       stopRaf();
+      clearFlowSettleTimer();
       onStopScheduledNotes();
       setIsPracticing(false);
       isPracticingRef.current = false;
@@ -1000,6 +1180,9 @@ export function useTrainingSession({
       setNoteStatuses({});
       liveErrorsRef.current = [];
       setLiveErrors([]);
+      wrongMidiOnStepRef.current = [];
+      setWrongMidiOnStep([]);
+      setLastStepOutcome(null);
       setLastRunReport(null);
       matchedInStepRef.current = new Set();
       recentlyHitMidiInStepRef.current = new Map();
@@ -1008,7 +1191,7 @@ export function useTrainingSession({
       setActiveStepIndex(0);
       setPlayheadBeat(0);
     },
-    [onStopScheduledNotes, stopRaf]
+    [clearFlowSettleTimer, onStopScheduledNotes, stopRaf]
   );
 
   const deletePiece = useCallback(
@@ -1143,13 +1326,21 @@ export function useTrainingSession({
         setNoteStatuses({});
       }
 
+      // Cancel any pending Flow-Through settle timer if switching to Strict Wait
+      if (partial.waitPolicy === 'strict') {
+        clearFlowSettleTimer();
+      }
+
       // Reset active practice cleanly if mode or hand filter changes mid-run
       if (isPracticingRef.current && (partial.mode !== undefined || partial.handFilter !== undefined)) {
         stopRaf();
+        clearFlowSettleTimer();
         onStopScheduledNotes();
         setIsPracticing(false);
         isPracticingRef.current = false;
         setCountInBeat(0);
+        wrongMidiOnStepRef.current = [];
+        setWrongMidiOnStep([]);
         matchedInStepRef.current = new Set();
         recentlyHitMidiInStepRef.current = new Map();
         lastAcceptedPitchAtRef.current = new Map();
@@ -1157,7 +1348,7 @@ export function useTrainingSession({
         setActiveStepIndex(0);
       }
     },
-    [onStopScheduledNotes, stopRaf]
+    [clearFlowSettleTimer, onStopScheduledNotes, stopRaf]
   );
 
   const loopProblemMeasures = useCallback(
@@ -1195,6 +1386,7 @@ export function useTrainingSession({
   const pianoGuideState = useMemo<PianoGuideState>(() => {
     const expectedRh = new Set<number>();
     const expectedLh = new Set<number>();
+    const matchedNotes = new Set<number>();
     const transpose = practiceSettings.transposeSemitones || 0;
 
     if (isPlayingPiece) {
@@ -1211,8 +1403,11 @@ export function useTrainingSession({
         const currentStep = steps[activeStepIndex] ?? steps[0];
         if (currentStep) {
           for (const n of currentStep.notes) {
-            if (noteStatuses[n.id] === 'hit') continue;
             const midi = clampMidi(n.midi + transpose);
+            if (noteStatuses[n.id] === 'hit') {
+              matchedNotes.add(midi);
+              continue;
+            }
             if (n.hand === 'rh') expectedRh.add(midi);
             else expectedLh.add(midi);
           }
@@ -1235,6 +1430,7 @@ export function useTrainingSession({
     return {
       expectedRh,
       expectedLh,
+      matchedNotes,
       hitNotes: flashHitNotes,
       errorNotes: flashErrorNotes,
     };
@@ -1270,6 +1466,46 @@ export function useTrainingSession({
     return ids;
   }, [activeStepIndex, isPlayingPiece, isPracticing, noteStatuses, practiceSettings.mode, steps]);
 
+  const liveStepFeedback = useMemo<LiveStepFeedback | null>(() => {
+    if (!isPracticing || practiceSettings.mode !== 'wait' || isPlayingPiece) return null;
+    const step = steps[activeStepIndex];
+    if (!step) return null;
+    const transpose = practiceSettings.transposeSemitones || 0;
+    const matchedNotes: LiveStepFeedback['matchedNotes'] = [];
+    const remainingNotes: LiveStepFeedback['remainingNotes'] = [];
+
+    for (const n of step.notes) {
+      const item = { id: n.id, midi: clampMidi(n.midi + transpose), hand: n.hand };
+      if (noteStatuses[n.id] === 'hit') {
+        matchedNotes.push(item);
+      } else {
+        remainingNotes.push(item);
+      }
+    }
+
+    return {
+      measure: step.measure,
+      beat: step.beat,
+      stepIndex: activeStepIndex,
+      totalSteps: steps.length,
+      totalNotesInStep: step.notes.length,
+      matchedNotes,
+      remainingNotes,
+      wrongMidiOnStep,
+      lastOutcome: lastStepOutcome,
+    };
+  }, [
+    activeStepIndex,
+    isPlayingPiece,
+    isPracticing,
+    lastStepOutcome,
+    noteStatuses,
+    practiceSettings.mode,
+    practiceSettings.transposeSemitones,
+    steps,
+    wrongMidiOnStep,
+  ]);
+
   const currentWaitStep =
     isPracticing && practiceSettings.mode === 'wait' && !isPlayingPiece
       ? steps[activeStepIndex] ?? null
@@ -1300,6 +1536,7 @@ export function useTrainingSession({
     totalSteps: steps.length,
     noteStatuses,
     liveErrors,
+    liveStepFeedback,
     lastRunReport,
     pieceHistory,
     pianoGuideState,

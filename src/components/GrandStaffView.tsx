@@ -29,9 +29,12 @@ import type { ThemeMode } from '../types/midi';
 import type {
   HandFilter,
   HandId,
+  LiveStepFeedback,
   NoteGradeStatus,
+  PracticeMode,
   ScoreNote,
   TrainingPiece,
+  WaitPolicy,
 } from '../types/training';
 import { midiToNoteName } from '../utils/midiProtocol';
 import { getRawMusicXml } from '../utils/musicXmlCache';
@@ -50,6 +53,8 @@ function loadOsmdModule(): Promise<OsmdModule> {
 interface GrandStaffViewProps {
   piece: TrainingPiece;
   theme: ThemeMode;
+  practiceMode: PracticeMode;
+  waitPolicy: WaitPolicy;
   handFilter: HandFilter;
   playheadBeat: number;
   activeMeasure: number;
@@ -60,6 +65,7 @@ interface GrandStaffViewProps {
   playPieceLabel: string;
   countInBeat: number;
   liveErrorCount: number;
+  liveStepFeedback: LiveStepFeedback | null;
   tempoScale: number;
   transposeSemitones: number;
   sectionEnabled: boolean;
@@ -75,6 +81,7 @@ interface GrandStaffViewProps {
   onTogglePractice: () => void;
   onToggleListenPlayback: () => void;
   onResetPractice: () => void;
+  onChangeWaitPolicy: (policy: WaitPolicy) => void;
   onChangeHandFilter: (hand: HandFilter) => void;
   onToggleLoop: () => void;
   onToggleFocusSectionOnly: () => void;
@@ -195,6 +202,8 @@ function styleVexFlowNoteGroup(
 export function GrandStaffView({
   piece,
   theme,
+  practiceMode,
+  waitPolicy,
   handFilter,
   playheadBeat,
   activeMeasure,
@@ -205,6 +214,7 @@ export function GrandStaffView({
   playPieceLabel,
   countInBeat,
   liveErrorCount,
+  liveStepFeedback,
   tempoScale,
   transposeSemitones,
   sectionEnabled,
@@ -220,6 +230,7 @@ export function GrandStaffView({
   onTogglePractice,
   onToggleListenPlayback,
   onResetPractice,
+  onChangeWaitPolicy,
   onChangeHandFilter,
   onToggleLoop,
   onToggleFocusSectionOnly,
@@ -1256,6 +1267,125 @@ export function GrandStaffView({
     </button>
   );
 
+  const renderLiveFeedbackBar = (isFullScreenBar: boolean) => {
+    if (!liveStepFeedback) return null;
+    const {
+      measure,
+      beat,
+      totalNotesInStep,
+      matchedNotes,
+      remainingNotes,
+      wrongMidiOnStep,
+      lastOutcome,
+    } = liveStepFeedback;
+    const beatDisplay = Number.isInteger(beat) ? String(beat) : beat.toFixed(1);
+    const matchedUniqueNames = Array.from(new Set(matchedNotes.map((n) => n.midi))).map(
+      midiToNoteName
+    );
+    const remainingUnique = Array.from(
+      new Map(remainingNotes.map((n) => [n.midi, n])).values()
+    );
+    const wrongNames = wrongMidiOnStep.map(midiToNoteName);
+
+    const lastBeatDisplay = lastOutcome
+      ? Number.isInteger(lastOutcome.beat)
+        ? String(lastOutcome.beat)
+        : lastOutcome.beat.toFixed(1)
+      : '';
+
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        aria-label="Live chord progress and note feedback"
+        className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs ${
+          isFullScreenBar
+            ? 'border-b border-slate-200 bg-slate-50/95 px-3 py-2 sm:px-5 dark:border-[#1f2636] dark:bg-[#0d111a]'
+            : 'mb-2.5 rounded-xl border border-slate-200 bg-slate-50/90 px-3.5 py-2 dark:border-[#232b3d] dark:bg-[#0d1017]'
+        }`}
+      >
+        {/* Active Beat: Position, Matched Notes (Green), Remaining Expected (Sky/Violet), Wrong Notes (Red) */}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+            M{measure} · B{beatDisplay}
+            {totalNotesInStep > 1 ? ` (${matchedNotes.length}/${totalNotesInStep})` : ''}
+          </span>
+
+          {matchedUniqueNames.length > 0 && (
+            <>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                ·
+              </span>
+              <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                ✓ {matchedUniqueNames.join(' ')}
+              </span>
+            </>
+          )}
+
+          {remainingUnique.length > 0 && (
+            <>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                ·
+              </span>
+              <span className="inline-flex flex-wrap items-center gap-1.5 font-mono">
+                <span className="font-sans font-medium text-slate-500 dark:text-slate-400">
+                  Next:
+                </span>
+                {remainingUnique.map((n) => (
+                  <span
+                    key={n.id}
+                    className={`font-semibold ${
+                      n.hand === 'rh'
+                        ? 'text-sky-700 dark:text-sky-300'
+                        : 'text-violet-700 dark:text-violet-300'
+                    }`}
+                  >
+                    {midiToNoteName(n.midi)}
+                  </span>
+                ))}
+              </span>
+            </>
+          )}
+
+          {wrongNames.length > 0 && (
+            <>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                ·
+              </span>
+              <span className="font-mono font-semibold text-rose-700 dark:text-rose-400">
+                ✗ Wrong: {wrongNames.join(' ')}
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Last Settled Beat Summary (Partial Green/Red Feedback for Flow-Through & Completed Chords) */}
+        {lastOutcome && (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums">
+            <span className="font-sans font-medium text-slate-500 dark:text-slate-400">
+              Prev M{lastOutcome.measure}·B{lastBeatDisplay}:
+            </span>
+            {lastOutcome.matchedMidi.length > 0 && (
+              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                ✓ {lastOutcome.matchedMidi.map(midiToNoteName).join(' ')}
+              </span>
+            )}
+            {lastOutcome.missedMidi.length > 0 && (
+              <span className="font-semibold text-rose-700 dark:text-rose-400">
+                ✗ Missed {lastOutcome.missedMidi.map(midiToNoteName).join(' ')}
+              </span>
+            )}
+            {lastOutcome.wrongMidi.length > 0 && (
+              <span className="text-rose-600 dark:text-rose-300">
+                (played {lastOutcome.wrongMidi.map(midiToNoteName).join(' ')})
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <section
       ref={containerRef}
@@ -1356,6 +1486,38 @@ export function GrandStaffView({
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
             </button>
+
+            {/* Quick Wait Policy Switcher in Full-Screen */}
+            {practiceMode === 'wait' && (
+              <div
+                role="group"
+                aria-label="Wait mode error behavior"
+                className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
+              >
+                {(
+                  [
+                    ['flow', 'Flow'],
+                    ['strict', 'Strict'],
+                  ] as Array<[WaitPolicy, string]>
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={waitPolicy === id}
+                    onClick={() => onChangeWaitPolicy(id)}
+                    className={`min-h-[34px] whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      waitPolicy === id
+                        ? id === 'flow'
+                          ? 'bg-white text-emerald-700 shadow-xs dark:bg-emerald-500/20 dark:text-emerald-200 dark:shadow-none'
+                          : 'bg-white text-amber-700 shadow-xs dark:bg-amber-500/20 dark:text-amber-200 dark:shadow-none'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Quick Hand Switcher */}
             <div
@@ -1643,6 +1805,8 @@ export function GrandStaffView({
           </div>
         </div>
       )}
+
+      {renderLiveFeedbackBar(isFullScreen)}
 
       {/* Non-blocking Engraving Notice (e.g. fallback from malformed XML) */}
       {renderNotice && (

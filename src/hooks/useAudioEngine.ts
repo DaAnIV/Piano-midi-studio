@@ -10,6 +10,7 @@ export function useAudioEngine(settings: StudioSettings) {
   const engineRef = useRef<ConcertGrandEngine | null>(null);
   const [sampleStatus, setSampleStatus] = useState<SampleEngineStatus>('synth');
   const [sampleProgress, setSampleProgress] = useState(0);
+  const [audioState, setAudioState] = useState<AudioContextState | 'idle'>('idle');
   const [keyboardState, setKeyboardState] = useState<KeyboardVisualState>({
     activeNotes: new Set<number>(),
     sostenutoNotes: new Set<number>(),
@@ -22,6 +23,9 @@ export function useAudioEngine(settings: StudioSettings) {
       onSampleStatusChange: (status, progress) => {
         setSampleStatus(status);
         setSampleProgress(progress);
+      },
+      onAudioStateChange: (nextState) => {
+        setAudioState(nextState);
       },
       onStateChange: (state) => {
         setKeyboardState({
@@ -39,12 +43,34 @@ export function useAudioEngine(settings: StudioSettings) {
     };
   }, []);
 
+  // Automatically unlock/resume Web Audio on the first real user gesture anywhere in the app
+  // (including touchend & click required by iOS Safari/WebKit) so playing a hardware MIDI
+  // keyboard immediately produces Device Audio without browser autoplay blocking.
+  useEffect(() => {
+    if (audioState === 'running') return;
+    const unlock = () => {
+      engineRef.current?.unlockAudio();
+    };
+    window.addEventListener('pointerdown', unlock, { capture: true, passive: true });
+    window.addEventListener('touchstart', unlock, { capture: true, passive: true });
+    window.addEventListener('touchend', unlock, { capture: true, passive: true });
+    window.addEventListener('click', unlock, { capture: true, passive: true });
+    window.addEventListener('keydown', unlock, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock, { capture: true });
+      window.removeEventListener('touchstart', unlock, { capture: true });
+      window.removeEventListener('touchend', unlock, { capture: true });
+      window.removeEventListener('click', unlock, { capture: true });
+      window.removeEventListener('keydown', unlock, { capture: true });
+    };
+  }, [audioState]);
+
   useEffect(() => {
     engineRef.current?.applySettings(settings);
   }, [settings]);
 
   const ensureAudioReady = useCallback(() => {
-    engineRef.current?.ensureContext();
+    engineRef.current?.unlockAudio();
   }, []);
 
   const noteOn = useCallback((note: number, velocity: number) => {
@@ -84,6 +110,7 @@ export function useAudioEngine(settings: StudioSettings) {
   return {
     sampleStatus,
     sampleProgress,
+    audioState,
     keyboardState,
     ensureAudioReady,
     noteOn,

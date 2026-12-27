@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CompactPedalMeters } from './components/CompactPedalMeters';
 import { MIDIStatusHeader } from './components/MIDIStatusHeader';
 import { ModeSelectorBar } from './components/ModeSelectorBar';
@@ -12,9 +12,13 @@ import { useDualPedals } from './hooks/useDualPedals';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useRecorder } from './hooks/useRecorder';
 import { useTrainingSession } from './hooks/useTrainingSession';
+import { useVisualKeyboard } from './hooks/useVisualKeyboard';
 import { useWebMidi } from './hooks/useWebMidi';
+import { isSameMidiDeviceName } from './services/midiManager';
 import type {
+  KeyboardVisualState,
   KeyboardZoomMode,
+  LivePlayMode,
   MidiSource,
   PedalFunction,
   PedalId,
@@ -54,9 +58,17 @@ const DEFAULT_SETTINGS: StudioSettings = {
   transpose: 0,
   tuningHz: 440,
   hwSostenutoEmulation: true,
+  mutePianoLocalControl: true,
+  echoKeyboardToSamePiano: false,
   waitForNote: true,
   midiOutProgram: 0,
 };
+
+function liveModeToPlaybackTarget(mode: LivePlayMode): 'piano' | 'device' | 'both' {
+  if (mode === 'hw-thru') return 'piano';
+  if (mode === 'hybrid') return 'both';
+  return 'device';
+}
 
 function parseHashState(): { view: StudioView; tab: SettingsTab } {
   if (typeof window === 'undefined') {
@@ -194,6 +206,9 @@ export default function App() {
   // 1. Dedicated Web Audio Engine Hook (always mounted so view switching never cuts sound)
   const audio = useAudioEngine(settings);
 
+  // 1b. Zero-audio visual tracker so Piano Roll & keyboard stay live in MIDI Out Thru & Piano Out modes
+  const visualKb = useVisualKeyboard(settings.halfDamperEnabled);
+
   // 2. Dynamic 1–3 Pedal State, Auto-Detection & Presets Hook
   const dualPedals = useDualPedals(showToast);
 
@@ -201,14 +216,17 @@ export default function App() {
   const deviceProfiles = useDeviceProfiles();
 
   // Forward-declared ref so Web MIDI hook can dispatch into the unified note/pedal handlers
-  const handleIncomingMidiRef = useRef<(source: MidiSource, data: Uint8Array) => void>(() => {});
+  const handleIncomingMidiRef = useRef<
+    (source: MidiSource, data: Uint8Array, fromExternalPedalPort: boolean) => void
+  >(() => {});
 
   // 4. Dedicated Web MIDI & Web Bluetooth BLE MIDI Hook
   const midi = useWebMidi({
     hwSostenutoEmulation: settings.hwSostenutoEmulation,
     savedMidiOutProgram: settings.midiOutProgram,
     onNotify: showToast,
-    onIncomingMidi: (source, data) => handleIncomingMidiRef.current(source, data),
+    onIncomingMidi: (source, data, fromExternalPedalPort) =>
+      handleIncomingMidiRef.current(source, data, fromExternalPedalPort),
   });
 
   // Derive real connected piano (keyboard + built-in pedal) & separate external pedal interface names
@@ -244,6 +262,7 @@ export default function App() {
       setSettings({
         ...DEFAULT_SETTINGS,
         ...existing.settings,
+        liveMode: settingsRef.current.liveMode,
         theme: settingsRef.current.theme,
         keyboardZoom: settingsRef.current.keyboardZoom,
       });
@@ -289,7 +308,9 @@ export default function App() {
   // Forward-declared ref for recorder event capture & training grader
   const recordEventRef = useRef<(status: number, d1: number, d2: number) => void>(() => {});
   const trainingNoteHandlerRef = useRef<(midi: number) => void>(() => {});
-  const activeTrainingMidiRef = useRef<Set<number>>(new Set());
+  const activeTrainingDeviceNotesRef = useRef<Set<number>>(new Set());
+  const activeTrainingMidiOutNotesRef = useRef<Set<number>>(new Set());
+  const activeTrainingVisualNotesRef = useRef<Set<number>>(new Set());
   const trainingNoteTimersRef = useRef<Map<number, number>>(new Map());
   const recentlySentMidiOutAtRef = useRef<Map<number, number>>(new Map());
 
@@ -301,26 +322,67 @@ export default function App() {
     activeMidiOutNameRef.current = activeMidiOutName;
   }, [activeMidiOutName]);
 
-  // Default to playing through connected hardware MIDI piano whenever available
-  const [trainingPlaybackTarget, setTrainingPlaybackTarget] = useState<'piano' | 'device' | 'both'>('piano');
+  const isSameOutputAsPiano = Boolean(
+    activePianoName &&
+      activeMidiOutName &&
+      ((midi.bleConnected && !midi.selectedPorts.outputId) ||
+        isSameMidiDeviceName(activePianoName, activeMidiOutName))
+  );
+  const isSameOutputAsPianoRef = useRef(isSameOutputAsPiano);
+  useEffect(() => {
+    isSameOutputAsPianoRef.current = isSameOutputAsPiano;
+  }, [isSameOutputAsPiano]);
+
+  // Keep Training playback output synced with live play mode (Device Audio -> Device, MIDI Out Thru -> Piano Out, Hybrid -> Both)
+  const [trainingPlaybackTarget, setTrainingPlaybackTarget] = useState<'piano' | 'device' | 'both'>(() =>
+    liveModeToPlaybackTarget(settings.liveMode)
+  );
   const trainingPlaybackTargetRef = useRef(trainingPlaybackTarget);
   useEffect(() => {
     trainingPlaybackTargetRef.current = trainingPlaybackTarget;
   }, [trainingPlaybackTarget]);
+
+  const { setLocalControl } = midi;
+  const { allNotesOff: audioAllNotesOff } = audio;
+  const { allNotesOff: visualAllNotesOff } = visualKb;
+
+  useEffect(() => {
+    setTrainingPlaybackTarget(liveModeToPlaybackTarget(settings.liveMode));
+    visualAllNotesOff();
+    if (settings.liveMode === 'hw-thru') {
+      audioAllNotesOff();
+    }
+  }, [audioAllNotesOff, settings.liveMode, visualAllNotesOff]);
+
+  // Mute connected piano's built-in speakers via MIDI CC 122 (Local Control Off) in Device Audio mode,
+  // and restore Local Control On automatically when switching modes or disconnecting.
+  useEffect(() => {
+    if (!activeMidiOutName) return;
+    const shouldMutePiano =
+      settings.liveMode === 'app-audio' && settings.mutePianoLocalControl;
+    setLocalControl(!shouldMutePiano);
+  }, [activeMidiOutName, setLocalControl, settings.liveMode, settings.mutePianoLocalControl]);
 
   const stopTrainingScheduledNotes = useCallback(() => {
     for (const timer of trainingNoteTimersRef.current.values()) {
       window.clearTimeout(timer);
     }
     trainingNoteTimersRef.current.clear();
-    for (const note of activeTrainingMidiRef.current) {
+    for (const note of activeTrainingDeviceNotesRef.current) {
       audio.noteOff(note);
+    }
+    activeTrainingDeviceNotesRef.current.clear();
+    for (const note of activeTrainingVisualNotesRef.current) {
+      visualKb.noteOff(note);
+    }
+    activeTrainingVisualNotesRef.current.clear();
+    for (const note of activeTrainingMidiOutNotesRef.current) {
       if (activeMidiOutNameRef.current) {
         midi.sendThruNote(note, 0);
       }
     }
-    activeTrainingMidiRef.current.clear();
-  }, [audio, midi]);
+    activeTrainingMidiOutNotesRef.current.clear();
+  }, [audio, midi, visualKb]);
 
   useEffect(() => {
     return () => {
@@ -342,29 +404,35 @@ export default function App() {
       const prevTimer = trainingNoteTimersRef.current.get(clamped);
       if (prevTimer !== undefined) {
         window.clearTimeout(prevTimer);
-        if (playOnDevice) audio.noteOff(clamped);
-        if (sendToPiano) midi.sendThruNote(clamped, 0);
+        if (activeTrainingDeviceNotesRef.current.delete(clamped)) audio.noteOff(clamped);
+        if (activeTrainingVisualNotesRef.current.delete(clamped)) visualKb.noteOff(clamped);
+        if (activeTrainingMidiOutNotesRef.current.delete(clamped)) midi.sendThruNote(clamped, 0);
       }
 
-      activeTrainingMidiRef.current.add(clamped);
       if (playOnDevice) {
+        activeTrainingDeviceNotesRef.current.add(clamped);
         audio.ensureAudioReady();
         audio.noteOn(clamped, velocity);
       }
       if (sendToPiano) {
+        activeTrainingMidiOutNotesRef.current.add(clamped);
         recentlySentMidiOutAtRef.current.set(clamped, performance.now());
         midi.sendThruNote(clamped, velocity);
+        if (!playOnDevice) {
+          activeTrainingVisualNotesRef.current.add(clamped);
+          visualKb.noteOn(clamped);
+        }
       }
 
       const offTimer = window.setTimeout(() => {
         trainingNoteTimersRef.current.delete(clamped);
-        activeTrainingMidiRef.current.delete(clamped);
-        if (playOnDevice) audio.noteOff(clamped);
-        if (sendToPiano) midi.sendThruNote(clamped, 0);
+        if (activeTrainingDeviceNotesRef.current.delete(clamped)) audio.noteOff(clamped);
+        if (activeTrainingVisualNotesRef.current.delete(clamped)) visualKb.noteOff(clamped);
+        if (activeTrainingMidiOutNotesRef.current.delete(clamped)) midi.sendThruNote(clamped, 0);
       }, Math.max(120, durationMs));
       trainingNoteTimersRef.current.set(clamped, offTimer);
     },
-    [audio, midi]
+    [audio, midi, visualKb]
   );
 
   // 5b. Dedicated Piano Training & Error Tracking Hook
@@ -383,14 +451,22 @@ export default function App() {
   }, [training.handlePlayedNote, training.stopListenPlayback, training.stopPractice]);
 
   const dispatchNote = useCallback(
-    (note: number, velocity: number, skipRecord = false) => {
+    (note: number, velocity: number, skipRecord = false, fromHardwarePiano = false) => {
       const clampedNote = Math.max(21, Math.min(108, note));
       const mode = settingsRef.current.liveMode;
       const playLocal = mode === 'app-audio' || mode === 'hybrid';
-      const sendThru = mode === 'hw-thru' || mode === 'hybrid';
+      const suppressSelfEcho =
+        fromHardwarePiano &&
+        isSameOutputAsPianoRef.current &&
+        !settingsRef.current.echoKeyboardToSamePiano;
+      const sendThru = (mode === 'hw-thru' || mode === 'hybrid') && !suppressSelfEcho;
 
       if (velocity > 0) {
-        if (playLocal) audio.noteOn(clampedNote, velocity);
+        if (playLocal) {
+          audio.noteOn(clampedNote, velocity);
+        } else {
+          visualKb.noteOn(clampedNote);
+        }
         if (sendThru) {
           recentlySentMidiOutAtRef.current.set(clampedNote, performance.now());
           midi.sendThruNote(clampedNote, velocity);
@@ -402,30 +478,46 @@ export default function App() {
           }
         }
       } else {
-        if (playLocal) audio.noteOff(clampedNote);
+        if (playLocal) {
+          audio.noteOff(clampedNote);
+        } else {
+          visualKb.noteOff(clampedNote);
+        }
         if (sendThru) midi.sendThruNote(clampedNote, 0);
         if (!skipRecord) recordEventRef.current(0x80, clampedNote, 0);
       }
     },
-    [audio, midi]
+    [audio, midi, visualKb]
   );
 
   const dispatchPedalFunction = useCallback(
-    (fn: PedalFunction, value: number, skipRecord = false) => {
+    (fn: PedalFunction, value: number, skipRecord = false, fromHardwarePiano = false) => {
       const v = Math.max(0, Math.min(127, Math.round(value)));
       const mode = settingsRef.current.liveMode;
       const playLocal = mode === 'app-audio' || mode === 'hybrid';
-      const sendThru = mode === 'hw-thru' || mode === 'hybrid';
+      const suppressSelfEcho =
+        fromHardwarePiano &&
+        isSameOutputAsPianoRef.current &&
+        !settingsRef.current.echoKeyboardToSamePiano;
+      const sendThru = (mode === 'hw-thru' || mode === 'hybrid') && !suppressSelfEcho;
 
       if (fn === 'sustain') {
         const effVal = settingsRef.current.halfDamperEnabled ? v : v >= 64 ? 127 : 0;
-        if (playLocal) audio.setDamper(effVal);
+        if (playLocal) {
+          audio.setDamper(effVal);
+        } else {
+          visualKb.setDamper(effVal);
+        }
         if (sendThru) midi.sendRawOut([0xb0, 64, effVal]);
         if (!skipRecord) recordEventRef.current(0xb0, 64, effVal);
       } else if (fn === 'sostenuto') {
         const isOn = v >= 64;
         const binVal = isOn ? 127 : 0;
-        if (playLocal) audio.setSostenuto(binVal);
+        if (playLocal) {
+          audio.setSostenuto(binVal);
+        } else {
+          visualKb.setSostenuto(binVal);
+        }
         if (sendThru) midi.sendThruSostenuto(isOn);
         if (!skipRecord) recordEventRef.current(0xb0, 66, binVal);
       } else if (fn === 'soft') {
@@ -434,19 +526,20 @@ export default function App() {
         if (!skipRecord) recordEventRef.current(0xb0, 67, v);
       }
     },
-    [audio, midi]
+    [audio, midi, visualKb]
   );
 
   // 5. Dedicated MIDI Recorder & Playback Hook
   const recorder = useRecorder({
     waitForNote: settings.waitForNote,
-    onPlaybackNote: (note, vel) => dispatchNote(note, vel, true),
+    onPlaybackNote: (note, vel) => dispatchNote(note, vel, true, false),
     onPlaybackPedal: (fn, val) => {
-      dispatchPedalFunction(fn, val, true);
+      dispatchPedalFunction(fn, val, true, false);
       dualPedals.syncGaugeByFunction(fn, val);
     },
     onStopAllSound: () => {
       audio.allNotesOff();
+      visualKb.allNotesOff();
       dualPedals.resetPedalValues();
     },
     onNotify: showToast,
@@ -459,11 +552,12 @@ export default function App() {
 
   // Wire incoming hardware MIDI routing (Notes, Detect Wizard, MIDI Learn, Smart Pedal Auto-Detect, Program Sync, Thru)
   useEffect(() => {
-    handleIncomingMidiRef.current = (source, data) => {
+    handleIncomingMidiRef.current = (source, data, fromExternalPedalPort) => {
       const status = data[0];
       const cmd = status & 0xf0;
       const d1 = data[1] ?? 0;
       const d2 = data[2] ?? 0;
+      const isFromPianoPort = !fromExternalPedalPort;
 
       if (cmd === 0x90 || cmd === 0x80) {
         const transposed = d1 + settingsRef.current.transpose;
@@ -476,7 +570,7 @@ export default function App() {
             return;
           }
         }
-        dispatchNote(transposed, shapedVel, false);
+        dispatchNote(transposed, shapedVel, false, isFromPianoPort);
         midi.appendLog(source, describeMidiMessage([status, transposed, shapedVel]));
         return;
       }
@@ -518,14 +612,18 @@ export default function App() {
             dualPedals.setPedalValues((prev) =>
               prev[p.id] === val ? prev : { ...prev, [p.id]: val }
             );
-            dispatchPedalFunction(p.fn, val, false);
+            dispatchPedalFunction(p.fn, val, false, isFromPianoPort);
           }
         }
 
         midi.appendLog(source, describeMidiMessage(data));
 
         const mode = settingsRef.current.liveMode;
-        if (!matched && (mode === 'hw-thru' || mode === 'hybrid')) {
+        const suppressSelfEcho =
+          isFromPianoPort &&
+          isSameOutputAsPianoRef.current &&
+          !settingsRef.current.echoKeyboardToSamePiano;
+        if (!matched && !suppressSelfEcho && (mode === 'hw-thru' || mode === 'hybrid')) {
           midi.sendRawOut([status, d1, d2]);
         }
       }
@@ -568,10 +666,11 @@ export default function App() {
     training.stopPractice(false);
     recorder.stopPlayback();
     audio.allNotesOff();
+    visualKb.allNotesOff();
     dualPedals.resetPedalValues();
     midi.sendHardwarePanic();
     showToast('All notes silenced & pedals reset');
-  }, [audio, clearAuditionTimers, dualPedals, midi, recorder, showToast, training]);
+  }, [audio, clearAuditionTimers, dualPedals, midi, recorder, showToast, training, visualKb]);
 
   const handleAuditionSingleNote = useCallback(
     (note: number) => {
@@ -583,6 +682,30 @@ export default function App() {
       auditionTimersRef.current.push(offTimer);
     },
     [audio]
+  );
+
+  const handleEnableDeviceAudio = useCallback(() => {
+    audio.ensureAudioReady();
+    if (settingsRef.current.volume < 0.05) {
+      updateSettings({ volume: 0.85 });
+    }
+    handleAuditionSingleNote(60);
+    showToast('Device Audio enabled');
+  }, [audio, handleAuditionSingleNote, showToast, updateSettings]);
+
+  const handleChangeTrainingPlaybackTarget = useCallback(
+    (target: 'piano' | 'device' | 'both') => {
+      setTrainingPlaybackTarget(target);
+      const nextLiveMode =
+        target === 'device' ? 'app-audio' : target === 'piano' ? 'hw-thru' : 'hybrid';
+      if (target !== 'piano') {
+        audio.ensureAudioReady();
+      }
+      if (settingsRef.current.liveMode !== nextLiveMode) {
+        updateSettings({ liveMode: nextLiveMode });
+      }
+    },
+    [audio, updateSettings]
   );
 
   const handleSelectSoundPreset = useCallback(
@@ -609,6 +732,9 @@ export default function App() {
   const handleAuditionDeviceAudio = useCallback(() => {
     clearAuditionTimers();
     audio.ensureAudioReady();
+    if (settingsRef.current.volume < 0.05) {
+      updateSettings({ volume: 0.85 });
+    }
 
     const notes = [60, 64, 67, 71];
     const velocities = [80, 76, 82, 86];
@@ -633,7 +759,7 @@ export default function App() {
     auditionTimersRef.current.push(damperOffTimer);
 
     showToast(`Auditioning ${presetInfo.name}`);
-  }, [audio, clearAuditionTimers, showToast]);
+  }, [audio, clearAuditionTimers, showToast, updateSettings]);
 
   // Audition MIDI Out instrument directly inside Sound Settings
   const handleAuditionMidiOut = useCallback(() => {
@@ -733,6 +859,31 @@ export default function App() {
     onPedalChange: handleVirtualPedalChange,
   });
 
+  const combinedKeyboardState = useMemo<KeyboardVisualState>(() => {
+    const a = audio.keyboardState;
+    const v = visualKb.keyboardState;
+    if (
+      v.activeNotes.size === 0 &&
+      v.sostenutoNotes.size === 0 &&
+      v.sustainNotes.size === 0
+    ) {
+      return a;
+    }
+    if (
+      a.activeNotes.size === 0 &&
+      a.sostenutoNotes.size === 0 &&
+      a.sustainNotes.size === 0
+    ) {
+      return v;
+    }
+    return {
+      activeNotes: new Set<number>([...a.activeNotes, ...v.activeNotes]),
+      sostenutoNotes: new Set<number>([...a.sostenutoNotes, ...v.sostenutoNotes]),
+      sustainNotes: new Set<number>([...a.sustainNotes, ...v.sustainNotes]),
+      voiceCount: a.voiceCount + v.voiceCount,
+    };
+  }, [audio.keyboardState, visualKb.keyboardState]);
+
   const currentDamperTau = audio.getDamperTauSeconds(dualPedals.sustainCcValue);
   const isThreePedalLayout = dualPedals.pedals.length === 3;
 
@@ -757,13 +908,20 @@ export default function App() {
               theme={settings.theme}
               sampleStatus={audio.sampleStatus}
               sampleProgress={audio.sampleProgress}
+              audioState={audio.audioState}
               midiOutProgram={settings.midiOutProgram}
               activePianoName={activePianoName}
               externalPedalDeviceName={externalPedalDeviceName}
               activeMidiOutName={activeMidiOutName}
               bleConnected={midi.bleConnected}
               usbConnected={midi.usbConnected}
-              onChangeLiveMode={(liveMode) => updateSettings({ liveMode })}
+              onChangeLiveMode={(liveMode) => {
+                if (liveMode !== 'hw-thru') {
+                  audio.ensureAudioReady();
+                }
+                updateSettings({ liveMode });
+              }}
+              onEnableAudio={handleEnableDeviceAudio}
               onToggleTheme={handleToggleTheme}
               onOpenConnections={() => navigateTo('settings', 'connections')}
               onOpenSoundSettings={() => navigateTo('settings', 'sound')}
@@ -771,7 +929,7 @@ export default function App() {
 
             {/* 2. Focal Anchor: 88-Key Piano Roll Stage (Middle-C Centered + Touch Zoom) */}
             <PianoRoll
-              keyboardState={audio.keyboardState}
+              keyboardState={combinedKeyboardState}
               showWaterfall={settings.showWaterfall}
               keyboardZoom={settings.keyboardZoom}
               theme={settings.theme}
@@ -849,9 +1007,10 @@ export default function App() {
             theme={settings.theme}
             keyboardZoom={settings.keyboardZoom}
             showWaterfall={settings.showWaterfall}
-            keyboardState={audio.keyboardState}
+            keyboardState={combinedKeyboardState}
             activePianoName={activePianoName}
             activeMidiOutName={activeMidiOutName}
+            audioState={audio.audioState}
             playbackTarget={trainingPlaybackTarget}
             pieces={training.pieces}
             userPieces={training.userPieces}
@@ -865,10 +1024,12 @@ export default function App() {
             activeStepNoteIds={training.activeStepNoteIds}
             noteStatuses={training.noteStatuses}
             liveErrors={training.liveErrors}
+            liveStepFeedback={training.liveStepFeedback}
             lastRunReport={training.lastRunReport}
             pieceHistory={training.pieceHistory}
             pianoGuideState={training.pianoGuideState}
-            onChangePlaybackTarget={setTrainingPlaybackTarget}
+            onEnableAudio={handleEnableDeviceAudio}
+            onChangePlaybackTarget={handleChangeTrainingPlaybackTarget}
             onSelectPiece={training.selectPiece}
             onAddPiece={training.addPiece}
             onDeletePiece={training.deletePiece}

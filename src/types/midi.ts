@@ -116,6 +116,8 @@ export interface StudioSettings {
   transpose: number;
   tuningHz: number;
   hwSostenutoEmulation: boolean;
+  mutePianoLocalControl: boolean;
+  echoKeyboardToSamePiano: boolean;
   waitForNote: boolean;
   midiOutProgram: number;
 }

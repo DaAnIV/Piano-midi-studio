@@ -237,11 +237,39 @@ export function SoundControls({
             connected keyboard or synth in MIDI Out Thru and Hybrid modes, and saves locally per
             device.
           </p>
+
+          <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-200/80 pt-3.5 dark:border-[#1f2636]">
+            <div>
+              <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Echo Keys Back to Same Piano
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Keep Off for Roland FP-10 &amp; Local-On pianos to prevent doubled/flanged notes
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.echoKeyboardToSamePiano}
+              onClick={() =>
+                onUpdateSettings({
+                  echoKeyboardToSamePiano: !settings.echoKeyboardToSamePiano,
+                })
+              }
+              className={`min-h-[38px] whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                settings.echoKeyboardToSamePiano
+                  ? 'border-amber-400/70 bg-amber-50 text-amber-800 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200'
+                  : 'border-slate-300 bg-white text-slate-600 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-400'
+              }`}
+            >
+              {settings.echoKeyboardToSamePiano ? 'Echo On' : 'No Self-Echo'}
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Studio Calibration Strip */}
-      <div className="grid grid-cols-1 gap-5 border-t border-slate-200 bg-slate-50/80 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-4 dark:border-[#1f2636] dark:bg-[#0d1017]/60">
+      <div className="grid grid-cols-1 gap-5 border-t border-slate-200 bg-slate-50/80 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-5 dark:border-[#1f2636] dark:bg-[#0d1017]/60">
         <div>
           <label
             htmlFor="vel-curve"
@@ -343,6 +371,32 @@ export function SoundControls({
             }`}
           >
             {settings.hwSostenutoEmulation ? 'Emulated' : 'Raw CC 66'}
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              Piano Local Control
+            </div>
+            <div className="text-[11px] text-slate-500">
+              Sends CC 122 Off in Device Audio (turn FP-10 volume to 0 if ignored)
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.mutePianoLocalControl}
+            onClick={() =>
+              onUpdateSettings({ mutePianoLocalControl: !settings.mutePianoLocalControl })
+            }
+            className={`min-h-[40px] whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              settings.mutePianoLocalControl
+                ? 'border-emerald-500/60 bg-emerald-50 text-emerald-800 dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-200'
+                : 'border-slate-300 bg-white text-slate-600 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-400'
+            }`}
+          >
+            {settings.mutePianoLocalControl ? 'Muted' : 'Local On'}
           </button>
         </div>
       </div>

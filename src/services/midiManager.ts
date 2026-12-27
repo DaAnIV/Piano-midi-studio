@@ -5,7 +5,7 @@ const BLE_MIDI_SERVICE_UUID = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
 const BLE_MIDI_CHAR_UUID = '7772e5db-3868-4112-a1a9-f2669d106bf3';
 
 export interface MidiManagerCallbacks {
-  onMidiMessage: (source: MidiSource, data: Uint8Array) => void;
+  onMidiMessage: (source: MidiSource, data: Uint8Array, fromExternalPedalPort: boolean) => void;
   onPortsChanged: (inputs: MidiPortInfo[], outputs: MidiPortInfo[], autoSelected: {
     keyboardInputId: string;
     pedalInputId: string;
@@ -72,6 +72,28 @@ export function classifyIncomingMidiSource(
   return 'keys';
 }
 
+function normalizeMidiDeviceToken(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\b(roland|yamaha|kawai|casio|korg|nord|bluetooth|ble|midi|usb|input|output|in|out|port)\b/gi, ' ')
+    .replace(/[^a-z0-9]+/g, '')
+    .trim();
+}
+
+export function isSameMidiDeviceName(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false;
+  const al = a.trim().toLowerCase();
+  const bl = b.trim().toLowerCase();
+  if (!al || !bl) return false;
+  if (al === bl || al.includes(bl) || bl.includes(al)) return true;
+  const ta = normalizeMidiDeviceToken(al);
+  const tb = normalizeMidiDeviceToken(bl);
+  if (ta.length >= 3 && tb.length >= 3) {
+    return ta === tb || ta.includes(tb) || tb.includes(ta);
+  }
+  return false;
+}
+
 export function resolveAutoPortRouting(params: {
   inputs: MidiPortInfo[];
   outputs: MidiPortInfo[];
@@ -82,29 +104,10 @@ export function resolveAutoPortRouting(params: {
 }): { keyboardInputId: string; pedalInputId: string; outputId: string } {
   const { inputs, outputs, current, preferred, bleConnected, bleDeviceName } = params;
 
-  const normalizeDeviceToken = (name: string): string =>
-    name
-      .toLowerCase()
-      .replace(/\b(roland|yamaha|kawai|casio|korg|nord|bluetooth|ble|midi|usb|input|output|in|out|port)\b/gi, ' ')
-      .replace(/[^a-z0-9]+/g, '')
-      .trim();
-
-  const bleLower = bleDeviceName?.trim().toLowerCase() ?? '';
-  const bleToken = bleLower ? normalizeDeviceToken(bleLower) : '';
-
   const isSameAsBlePort = (port: MidiPortInfo): boolean => {
     if (!bleConnected) return false;
-    const lower = port.name.toLowerCase();
-    if (bleLower) {
-      if (lower === bleLower || lower.includes(bleLower) || bleLower.includes(lower)) {
-        return true;
-      }
-      const portToken = normalizeDeviceToken(port.name);
-      if (bleToken.length >= 3 && portToken.length >= 3) {
-        if (portToken === bleToken || portToken.includes(bleToken) || bleToken.includes(portToken)) {
-          return true;
-        }
-      }
+    if (bleDeviceName && isSameMidiDeviceName(port.name, bleDeviceName)) {
+      return true;
     }
     return /\b(bluetooth|ble)\b/i.test(port.name);
   };
@@ -169,17 +172,20 @@ export function resolveAutoPortRouting(params: {
     pedalInputId = validSavedPedal?.id ?? autoExternalPedal?.id ?? '';
   }
 
-  // 3. Assign Hardware MIDI Output (prefer matching output of the connected keyboard)
+  // 3. Assign Hardware MIDI Output (prefer matching output of the connected keyboard, never duplicating BLE)
+  const currentOutPort = current.outputId
+    ? outputs.find((p) => p.id === current.outputId)
+    : undefined;
   let outputId =
-    current.outputId && outputs.some((p) => p.id === current.outputId) ? current.outputId : '';
+    currentOutPort && !isSameAsBlePort(currentOutPort) ? currentOutPort.id : '';
 
   if (!outputId) {
     const savedOut = preferred.outputName
-      ? outputs.find((p) => p.name === preferred.outputName)
+      ? outputs.find((p) => p.name === preferred.outputName && !isSameAsBlePort(p))
       : undefined;
     const activeKbPort = inputs.find((p) => p.id === keyboardInputId);
     const matchingKbOut = activeKbPort
-      ? outputs.find((p) => p.name === activeKbPort.name)
+      ? outputs.find((p) => !isSameAsBlePort(p) && isSameMidiDeviceName(p.name, activeKbPort.name))
       : undefined;
     const knownKbOut = outputs.find((p) => !isSameAsBlePort(p) && isKnownKeyboardPort(p));
     const nonPedalOut = outputs.find(
@@ -277,7 +283,7 @@ export class StudioMidiManager {
         const msgs = parseBleMidiPacket(target.value);
         for (const msg of msgs) {
           const source = classifyIncomingMidiSource('keyboard', msg);
-          this.callbacks.onMidiMessage(source, msg);
+          this.callbacks.onMidiMessage(source, msg, false);
         }
       });
 
@@ -468,7 +474,7 @@ export class StudioMidiManager {
         input.onmidimessage = (ev: MIDIMessageEvent) => {
           if (!ev.data || ev.data.length === 0) return;
           const source = classifyIncomingMidiSource(role, ev.data);
-          this.callbacks.onMidiMessage(source, ev.data);
+          this.callbacks.onMidiMessage(source, ev.data, role === 'external-pedal');
         };
       } else {
         input.onmidimessage = null;

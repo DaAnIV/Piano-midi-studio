@@ -4,6 +4,8 @@ export type HandFilter = 'both' | 'rh' | 'lh';
 
 export type PracticeMode = 'wait' | 'tempo';
 
+export type WaitPolicy = 'strict' | 'flow';
+
 export type ScoreSourceType = 'builtin' | 'musicxml' | 'midi' | 'image' | 'pdf';
 
 export type AccidentalKind = 'sharp' | 'flat' | 'natural' | null;
@@ -65,8 +67,37 @@ export interface TrainingError {
   timestampMs: number;
 }
 
+export interface LiveStepNoteSummary {
+  id: string;
+  midi: number;
+  hand: HandId;
+}
+
+export interface StepOutcomeSummary {
+  measure: number;
+  beat: number;
+  outcome: 'perfect' | 'partial' | 'missed';
+  matchedMidi: number[];
+  missedMidi: number[];
+  wrongMidi: number[];
+  timestampMs: number;
+}
+
+export interface LiveStepFeedback {
+  measure: number;
+  beat: number;
+  stepIndex: number;
+  totalSteps: number;
+  totalNotesInStep: number;
+  matchedNotes: LiveStepNoteSummary[];
+  remainingNotes: LiveStepNoteSummary[];
+  wrongMidiOnStep: number[];
+  lastOutcome: StepOutcomeSummary | null;
+}
+
 export interface PracticeSettings {
   mode: PracticeMode;
+  waitPolicy: WaitPolicy;
   handFilter: HandFilter;
   /** 0.4 to 1.25 */
   tempoScale: number;
@@ -105,6 +136,7 @@ export interface PracticeRunRecord {
 export interface PianoGuideState {
   expectedRh: Set<number>;
   expectedLh: Set<number>;
+  matchedNotes: Set<number>;
   hitNotes: Set<number>;
   errorNotes: Set<number>;
 }

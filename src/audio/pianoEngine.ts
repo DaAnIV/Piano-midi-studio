@@ -75,6 +75,7 @@ export class ConcertGrandEngine {
 
   private voices: ActiveVoice[] = [];
   private nextVoiceId = 1;
+  private pendingDeferredNotes = new Map<number, { released: boolean }>();
 
   // Pedal physics state (normalized 0..1)
   private damperValue = 0;
@@ -92,17 +93,42 @@ export class ConcertGrandEngine {
 
   private onSampleStatusChange?: (status: SampleEngineStatus, progress: number) => void;
   private onStateChange?: (state: KeyboardVisualState) => void;
+  private onAudioStateChange?: (state: AudioContextState | 'idle') => void;
 
   constructor(callbacks?: {
     onSampleStatusChange?: (status: SampleEngineStatus, progress: number) => void;
     onStateChange?: (state: KeyboardVisualState) => void;
+    onAudioStateChange?: (state: AudioContextState | 'idle') => void;
   }) {
     this.onSampleStatusChange = callbacks?.onSampleStatusChange;
     this.onStateChange = callbacks?.onStateChange;
+    this.onAudioStateChange = callbacks?.onAudioStateChange;
+  }
+
+  private setPlaybackAudioSession(): void {
+    try {
+      const nav = navigator as unknown as { audioSession?: { type: string } };
+      if (nav.audioSession && nav.audioSession.type !== 'playback') {
+        nav.audioSession.type = 'playback';
+      }
+    } catch {
+      // Ignore browsers without AudioSession API
+    }
   }
 
   public ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
+
+    this.setPlaybackAudioSession();
+
+    if (this.ctx && this.ctx.state === 'closed') {
+      this.ctx = null;
+      this.pianoBus = null;
+      this.masterGain = null;
+      this.dryGain = null;
+      this.wetGain = null;
+      this.convolver = null;
+    }
 
     if (!this.ctx) {
       const AudioCtx =
@@ -110,55 +136,120 @@ export class ConcertGrandEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
 
-      const ctx = new AudioCtx({ latencyHint: 'interactive' });
+      let ctx: AudioContext;
+      try {
+        ctx = new AudioCtx({ latencyHint: 'interactive' });
+      } catch {
+        ctx = new AudioCtx();
+      }
       this.ctx = ctx;
 
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -10;
-      compressor.knee.value = 12;
-      compressor.ratio.value = 4;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.16;
+      const safeVol = Number.isFinite(this.volume) ? Math.max(0, Math.min(1, this.volume)) : 0.86;
+      const safeReverb = Number.isFinite(this.reverbMix)
+        ? Math.max(0, Math.min(1, this.reverbMix))
+        : 0.24;
 
       const masterGain = ctx.createGain();
-      masterGain.gain.value = this.volume;
+      masterGain.gain.value = safeVol;
 
       const pianoBus = ctx.createGain();
       pianoBus.gain.value = 1.0;
 
       const dryGain = ctx.createGain();
-      dryGain.gain.value = 1.0 - this.reverbMix * 0.4;
+      dryGain.gain.value = 1.0 - safeReverb * 0.4;
 
       const wetGain = ctx.createGain();
-      wetGain.gain.value = this.reverbMix * 0.72;
-
-      const convolver = ctx.createConvolver();
-      convolver.buffer = this.createConcertHallImpulse(ctx, 2.5, 2.8);
+      wetGain.gain.value = safeReverb * 0.72;
 
       pianoBus.connect(dryGain);
-      pianoBus.connect(convolver);
-      convolver.connect(wetGain);
       dryGain.connect(masterGain);
-      wetGain.connect(masterGain);
-      masterGain.connect(compressor);
-      compressor.connect(ctx.destination);
+
+      try {
+        const convolver = ctx.createConvolver();
+        convolver.buffer = this.createConcertHallImpulse(ctx, 2.5, 2.8);
+        pianoBus.connect(convolver);
+        convolver.connect(wetGain);
+        wetGain.connect(masterGain);
+        this.convolver = convolver;
+      } catch {
+        this.convolver = null;
+      }
+
+      try {
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -10;
+        compressor.knee.value = 12;
+        compressor.ratio.value = 4;
+        compressor.attack.value = 0.003;
+        compressor.release.value = 0.16;
+        masterGain.connect(compressor);
+        compressor.connect(ctx.destination);
+      } catch {
+        masterGain.connect(ctx.destination);
+      }
 
       this.pianoBus = pianoBus;
       this.dryGain = dryGain;
       this.wetGain = wetGain;
-      this.convolver = convolver;
       this.masterGain = masterGain;
+
+      ctx.onstatechange = () => {
+        this.onAudioStateChange?.(ctx.state);
+      };
+      this.onAudioStateChange?.(ctx.state);
 
       if (!this.loadingStarted) {
         void this.loadGrandSamples();
       }
     }
 
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    if (this.ctx.state !== 'running') {
+      const ctxRef = this.ctx;
+      void ctxRef
+        .resume()
+        .then(() => {
+          this.onAudioStateChange?.(ctxRef.state);
+        })
+        .catch(() => {
+          this.onAudioStateChange?.(ctxRef.state);
+        });
+    } else {
+      this.onAudioStateChange?.(this.ctx.state);
     }
 
     return this.ctx;
+  }
+
+  /**
+   * Synchronously unlocks hardware Web Audio output on iOS Safari, iPadOS, Chrome, and Edge.
+   * Must be invoked inside a real user gesture (click / touchend / pointerdown / keydown).
+   */
+  public unlockAudio(): AudioContext | null {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+
+    try {
+      const silentBuf = ctx.createBuffer(1, 1, Math.max(22050, ctx.sampleRate || 44100));
+      const src = ctx.createBufferSource();
+      src.buffer = silentBuf;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignore silent unlock errors
+    }
+
+    if (ctx.state !== 'running') {
+      void ctx
+        .resume()
+        .then(() => {
+          this.onAudioStateChange?.(ctx.state);
+        })
+        .catch(() => {
+          this.onAudioStateChange?.(ctx.state);
+        });
+    }
+
+    return ctx;
   }
 
   public async loadGrandSamples(): Promise<void> {
@@ -207,34 +298,45 @@ export class ConcertGrandEngine {
   }
 
   public applySettings(settings: Partial<StudioSettings>): void {
-    if (typeof settings.volume === 'number') {
-      this.volume = settings.volume;
+    if (typeof settings.volume === 'number' && Number.isFinite(settings.volume)) {
+      this.volume = Math.max(0, Math.min(1, settings.volume));
       if (this.masterGain && this.ctx) {
-        this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.02);
+        if (this.ctx.state === 'running') {
+          this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.02);
+        } else {
+          this.masterGain.gain.value = this.volume;
+        }
       }
     }
-    if (typeof settings.reverb === 'number') {
-      this.reverbMix = settings.reverb;
+    if (typeof settings.reverb === 'number' && Number.isFinite(settings.reverb)) {
+      this.reverbMix = Math.max(0, Math.min(1, settings.reverb));
       if (this.dryGain && this.wetGain && this.ctx) {
-        this.dryGain.gain.setTargetAtTime(1.0 - this.reverbMix * 0.38, this.ctx.currentTime, 0.03);
-        this.wetGain.gain.setTargetAtTime(this.reverbMix * 0.72, this.ctx.currentTime, 0.03);
+        const dryVal = 1.0 - this.reverbMix * 0.38;
+        const wetVal = this.reverbMix * 0.72;
+        if (this.ctx.state === 'running') {
+          this.dryGain.gain.setTargetAtTime(dryVal, this.ctx.currentTime, 0.03);
+          this.wetGain.gain.setTargetAtTime(wetVal, this.ctx.currentTime, 0.03);
+        } else {
+          this.dryGain.gain.value = dryVal;
+          this.wetGain.gain.value = wetVal;
+        }
       }
     }
-    if (typeof settings.brightness === 'number') {
-      this.brightness = settings.brightness;
+    if (typeof settings.brightness === 'number' && Number.isFinite(settings.brightness)) {
+      this.brightness = Math.max(0, Math.min(1, settings.brightness));
     }
     if (typeof settings.halfDamperEnabled === 'boolean') {
       this.halfDamperEnabled = settings.halfDamperEnabled;
       this.reevaluateSustainedVoices();
     }
-    if (typeof settings.halfDamperCurve === 'number') {
+    if (typeof settings.halfDamperCurve === 'number' && Number.isFinite(settings.halfDamperCurve)) {
       this.halfDamperCurve = settings.halfDamperCurve;
     }
     if (settings.soundPreset) {
       this.soundPreset = settings.soundPreset;
     }
-    if (typeof settings.tuningHz === 'number') {
-      this.tuningHz = settings.tuningHz;
+    if (typeof settings.tuningHz === 'number' && Number.isFinite(settings.tuningHz)) {
+      this.tuningHz = Math.max(415, Math.min(466, settings.tuningHz));
     }
   }
 
@@ -269,6 +371,41 @@ export class ConcertGrandEngine {
       return;
     }
 
+    if (ctx.state !== 'running') {
+      const requestedAt = performance.now();
+      const pendingToken = { released: false };
+      this.pendingDeferredNotes.set(note, pendingToken);
+      void ctx
+        .resume()
+        .then(() => {
+          this.onAudioStateChange?.(ctx.state);
+          if (this.pendingDeferredNotes.get(note) === pendingToken) {
+            this.pendingDeferredNotes.delete(note);
+          }
+          if (ctx.state === 'running' && performance.now() - requestedAt < 450) {
+            this.triggerVoice(ctx, note, velocity);
+            if (pendingToken.released) {
+              window.setTimeout(() => {
+                this.noteOff(note);
+              }, 160);
+            }
+          }
+        })
+        .catch(() => {
+          if (this.pendingDeferredNotes.get(note) === pendingToken) {
+            this.pendingDeferredNotes.delete(note);
+          }
+          this.onAudioStateChange?.(ctx.state);
+        });
+      return;
+    }
+
+    this.pendingDeferredNotes.delete(note);
+    this.triggerVoice(ctx, note, velocity);
+  }
+
+  private triggerVoice(ctx: AudioContext, note: number, velocity: number): void {
+    if (!this.pianoBus) return;
     const now = ctx.currentTime;
 
     // Retrigger management: gently damp older voices on the same pitch so repeated notes stay clean
@@ -318,11 +455,12 @@ export class ConcertGrandEngine {
     const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
     if (panner) panner.pan.value = pan;
 
-    // Dynamic brightness / Una Corda hammer felt filter
+    // Dynamic brightness / Una Corda hammer felt filter (clamped safely below Nyquist)
+    const maxSafeHz = Math.max(3000, Math.min(18500, (ctx.sampleRate || 44100) * 0.45));
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
     const softCutoff = baseCutoff * (1 - this.softValue * 0.56);
-    filter.frequency.setValueAtTime(Math.min(18500, softCutoff), now);
+    filter.frequency.setValueAtTime(Math.min(maxSafeHz, softCutoff), now);
     filter.Q.value = filterQ;
 
     const extraNodes: AudioNode[] = [];
@@ -534,6 +672,10 @@ export class ConcertGrandEngine {
   }
 
   public noteOff(note: number): void {
+    const pending = this.pendingDeferredNotes.get(note);
+    if (pending) {
+      pending.released = true;
+    }
     const ctx = this.ctx;
     if (!ctx) return;
 
