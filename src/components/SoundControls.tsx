@@ -251,19 +251,22 @@ export function SoundControls({
                   ? isAutoSamePianoThruActive
                     ? 'Auto (Active): sending keys & pedals to MIDI Out so external pedals, Sostenuto, transpose, velocity, or custom MIDI sound work on your piano'
                     : 'Auto (No Self-Echo): prevents doubled notes on Local-On pianos; turns on automatically with external pedals, Sostenuto, transpose, velocity, or custom MIDI sound'
-                  : settings.samePianoThruMode === 'on'
-                    ? 'Always On: sends all played keys & pedals to MIDI Out even when input and output are the same piano'
-                    : 'Off: suppresses keyboard note echo to the same piano (external pedal CCs still route to MIDI Out)'}
+                  : settings.samePianoThruMode === 'handoff'
+                    ? 'Handoff (Experimental): pre-triggers keys silently on MIDI Ch 2–16 while held and unmutes via CC 11 on key-up when Sustain or Sostenuto is down — prevents doubled attacks and 2→1 volume drops on Local-On pianos like Roland FP-10 (up to 14 notes)'
+                    : settings.samePianoThruMode === 'on'
+                      ? 'Always On: sends all played keys & pedals to MIDI Out even when input and output are the same piano'
+                      : 'Off: suppresses keyboard note echo to the same piano (external pedal CCs still route to MIDI Out)'}
               </div>
             </div>
             <div
               role="radiogroup"
               aria-label="Echo keys back to same piano"
-              className="grid shrink-0 grid-cols-3 rounded-xl border border-slate-200 bg-slate-100 p-0.5 sm:inline-flex dark:border-[#232b3d] dark:bg-[#0a0c10]"
+              className="grid shrink-0 grid-cols-4 rounded-xl border border-slate-200 bg-slate-100 p-0.5 sm:inline-flex dark:border-[#232b3d] dark:bg-[#0a0c10]"
             >
               {(
                 [
                   { id: 'auto', label: 'Auto' },
+                  { id: 'handoff', label: 'Handoff' },
                   { id: 'on', label: 'On' },
                   { id: 'off', label: 'Off' },
                 ] as const satisfies ReadonlyArray<{ id: SamePianoThruMode; label: string }>
@@ -276,11 +279,13 @@ export function SoundControls({
                     role="radio"
                     aria-checked={active}
                     onClick={() => onUpdateSettings({ samePianoThruMode: option.id })}
-                    className={`min-h-[36px] whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
+                    className={`min-h-[36px] whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
                       active
-                        ? option.id === 'on' || (option.id === 'auto' && isAutoSamePianoThruActive)
-                          ? 'bg-white text-amber-800 shadow-xs dark:bg-amber-500/20 dark:text-amber-200 dark:shadow-none'
-                          : 'bg-white text-slate-900 shadow-xs dark:bg-[#1e2638] dark:text-slate-100 dark:shadow-none'
+                        ? option.id === 'handoff'
+                          ? 'bg-white text-emerald-700 shadow-xs dark:bg-emerald-500/20 dark:text-emerald-200 dark:shadow-none'
+                          : option.id === 'on' || (option.id === 'auto' && isAutoSamePianoThruActive)
+                            ? 'bg-white text-amber-800 shadow-xs dark:bg-amber-500/20 dark:text-amber-200 dark:shadow-none'
+                            : 'bg-white text-slate-900 shadow-xs dark:bg-[#1e2638] dark:text-slate-100 dark:shadow-none'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                     }`}
                   >

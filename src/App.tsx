@@ -30,6 +30,7 @@ import {
   isSameMidiDeviceName,
   migrateLegacySamePianoThruMode,
   shouldSendMidiThru,
+  shouldUseSamePianoHandoff,
 } from './services/midiManager';
 import type {
   KeyboardVisualState,
@@ -566,7 +567,7 @@ export default function App() {
     trainingPlaybackTargetRef.current = trainingPlaybackTarget;
   }, [trainingPlaybackTarget]);
 
-  const { sendThruNote, setLocalControl } = midi;
+  const { flushHandoff, sendThruNote, setLocalControl } = midi;
   const { allNotesOff: audioAllNotesOff } = audio;
   const { allNotesOff: visualAllNotesOff } = visualKb;
 
@@ -582,6 +583,16 @@ export default function App() {
       sentThruNotesRef.current.clear();
     }
   }, [audioAllNotesOff, sendThruNote, settings.liveMode, visualAllNotesOff]);
+
+  useEffect(() => {
+    if (
+      settings.liveMode === 'app-audio' ||
+      settings.samePianoThruMode !== 'handoff' ||
+      settings.transpose !== 0
+    ) {
+      flushHandoff();
+    }
+  }, [flushHandoff, settings.liveMode, settings.samePianoThruMode, settings.transpose]);
 
   // Mute connected piano's built-in speakers via MIDI CC 122 (Local Control Off) in Device Audio mode,
   // and restore Local Control On automatically when switching modes or disconnecting.
@@ -694,7 +705,7 @@ export default function App() {
     setDamper: visualSetDamper,
     setSostenuto: visualSetSostenuto,
   } = visualKb;
-  const { sendRawOut, sendThruSostenuto } = midi;
+  const { sendHandoffNote, sendThruDamper, sendThruSoft, sendThruSostenuto } = midi;
   const { pedalsRef, setPedalValues } = dualPedals;
 
   const dispatchNote = useCallback(
@@ -702,6 +713,13 @@ export default function App() {
       const clampedNote = Math.max(21, Math.min(108, note));
       const mode = settingsRef.current.liveMode;
       const playLocal = mode === 'app-audio' || mode === 'hybrid';
+      const useHandoff = shouldUseSamePianoHandoff({
+        liveMode: mode,
+        fromHardwarePiano,
+        isSameOutputAsPiano: isSameOutputAsPianoRef.current,
+        samePianoThruMode: settingsRef.current.samePianoThruMode,
+        transpose: settingsRef.current.transpose,
+      });
       const sendThru = shouldSendMidiThru({
         liveMode: mode,
         fromHardwarePiano,
@@ -722,7 +740,10 @@ export default function App() {
         } else {
           visualNoteOn(clampedNote);
         }
-        if (sendThru) {
+        if (useHandoff) {
+          recentlySentMidiOutAtRef.current.set(clampedNote, performance.now());
+          sendHandoffNote(clampedNote, velocity);
+        } else if (sendThru) {
           sentThruNotesRef.current.add(clampedNote);
           recentlySentMidiOutAtRef.current.set(clampedNote, performance.now());
           sendThruNote(clampedNote, velocity);
@@ -739,14 +760,30 @@ export default function App() {
         } else {
           visualNoteOff(clampedNote);
         }
-        if (sendThru || sentThruNotesRef.current.has(clampedNote)) {
-          sentThruNotesRef.current.delete(clampedNote);
-          sendThruNote(clampedNote, 0);
+        if (useHandoff) {
+          sendHandoffNote(clampedNote, 0);
+          if (sentThruNotesRef.current.delete(clampedNote)) {
+            sendThruNote(clampedNote, 0);
+          }
+        } else {
+          if (sendThru || sentThruNotesRef.current.has(clampedNote)) {
+            sentThruNotesRef.current.delete(clampedNote);
+            sendThruNote(clampedNote, 0);
+          }
+          sendHandoffNote(clampedNote, 0);
         }
         if (!skipRecord) recordEventRef.current(0x80, clampedNote, 0);
       }
     },
-    [audioNoteOff, audioNoteOn, pedalsRef, sendThruNote, visualNoteOff, visualNoteOn]
+    [
+      audioNoteOff,
+      audioNoteOn,
+      pedalsRef,
+      sendHandoffNote,
+      sendThruNote,
+      visualNoteOff,
+      visualNoteOn,
+    ]
   );
 
   const dispatchPedalFunction = useCallback(
@@ -782,7 +819,7 @@ export default function App() {
         } else {
           visualSetDamper(effVal);
         }
-        if (sendThru) sendRawOut([0xb0, 64, effVal]);
+        if (sendThru) sendThruDamper(effVal);
         if (!skipRecord) recordEventRef.current(0xb0, 64, effVal);
       } else if (fn === 'sostenuto') {
         const isOn = v >= 64;
@@ -796,7 +833,7 @@ export default function App() {
         if (!skipRecord) recordEventRef.current(0xb0, 66, binVal);
       } else if (fn === 'soft') {
         if (playLocal) audioSetSoft(v);
-        if (sendThru) sendRawOut([0xb0, 67, v]);
+        if (sendThru) sendThruSoft(v);
         if (!skipRecord) recordEventRef.current(0xb0, 67, v);
       }
     },
@@ -805,7 +842,8 @@ export default function App() {
       audioSetSoft,
       audioSetSostenuto,
       pedalsRef,
-      sendRawOut,
+      sendThruDamper,
+      sendThruSoft,
       sendThruSostenuto,
       visualSetDamper,
       visualSetSostenuto,

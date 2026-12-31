@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isKnownKeyboardPort, StudioMidiManager } from '../services/midiManager';
+import { MidiThruHandoffEngine } from '../services/midiThruHandoff';
 import type {
   MidiLogEntry,
   MidiPortInfo,
@@ -33,6 +34,8 @@ export function useWebMidi({
   const hwSostEmulRef = useRef(hwSostenutoEmulation);
   const savedProgramRef = useRef(savedMidiOutProgram);
   const notifyRef = useRef(onNotify);
+  const handoffEngineRef = useRef<MidiThruHandoffEngine>(new MidiThruHandoffEngine());
+  const ch0VolumeBoostedRef = useRef(false);
 
   useEffect(() => {
     incomingRef.current = onIncomingMidi;
@@ -59,6 +62,7 @@ export function useWebMidi({
 
   useEffect(() => {
     savedProgramRef.current = savedMidiOutProgram;
+    handoffEngineRef.current.setProgram(savedMidiOutProgram);
   }, [savedMidiOutProgram]);
 
   useEffect(() => {
@@ -171,6 +175,8 @@ export function useWebMidi({
           midiOutputsRef.current = outputs;
           if (!autoSelected.outputId) {
             localControlMutedRef.current = false;
+            ch0VolumeBoostedRef.current = false;
+            handoffEngineRef.current.reset();
           }
           setMidiInputs(inputs);
           setMidiOutputs(outputs);
@@ -180,6 +186,8 @@ export function useWebMidi({
         onBleStateChanged: (connected, name) => {
           if (!connected) {
             localControlMutedRef.current = false;
+            ch0VolumeBoostedRef.current = false;
+            handoffEngineRef.current.reset();
           }
           setBleConnected(connected);
           setBleDeviceName(name);
@@ -221,11 +229,24 @@ export function useWebMidi({
     [appendLog, pulseLed]
   );
 
+  const sendBatchOut = useCallback(
+    (messages: number[][]) => {
+      for (const msg of messages) {
+        sendRawOut(msg);
+      }
+    },
+    [sendRawOut]
+  );
+
   const sendThruNote = useCallback(
     (note: number, velocity: number) => {
       if (velocity > 0) {
         hwHeldNotesRef.current.add(note);
         hwSostPendingOffRef.current.delete(note);
+        if (!ch0VolumeBoostedRef.current && managerRef.current?.hasHardwareOutput()) {
+          ch0VolumeBoostedRef.current = true;
+          sendRawOut([0xb0, 7, 127]);
+        }
         sendRawOut([0x90, note, velocity]);
       } else {
         hwHeldNotesRef.current.delete(note);
@@ -243,8 +264,49 @@ export function useWebMidi({
     [sendRawOut]
   );
 
+  const sendHandoffNote = useCallback(
+    (note: number, velocity: number) => {
+      sendBatchOut(
+        velocity > 0
+          ? handoffEngineRef.current.noteOn(note, velocity)
+          : handoffEngineRef.current.noteOff(note)
+      );
+    },
+    [sendBatchOut]
+  );
+
+  const sendThruDamper = useCallback(
+    (effVal: number) => {
+      sendRawOut([0xb0, 64, effVal]);
+      sendBatchOut(handoffEngineRef.current.setDamper(effVal));
+    },
+    [sendBatchOut, sendRawOut]
+  );
+
+  const sendThruSoft = useCallback(
+    (value: number) => {
+      sendRawOut([0xb0, 67, value]);
+      sendBatchOut(handoffEngineRef.current.setSoft(value));
+    },
+    [sendBatchOut, sendRawOut]
+  );
+
+  const flushHandoff = useCallback(() => {
+    sendBatchOut(handoffEngineRef.current.flushActive());
+  }, [sendBatchOut]);
+
   const sendThruSostenuto = useCallback(
     (isOn: boolean) => {
+      const handoffMsgs = handoffEngineRef.current.setSostenuto(isOn);
+      sendBatchOut(handoffMsgs);
+      if (
+        isOn &&
+        handoffEngineRef.current.hasActiveNotes() &&
+        managerRef.current?.hasHardwareOutput()
+      ) {
+        pulseLed('out');
+      }
+
       if (hwSostEmulRef.current) {
         const wasOn = hwSostActiveRef.current;
         hwSostActiveRef.current = isOn;
@@ -278,7 +340,7 @@ export function useWebMidi({
         sendRawOut([0xb0, 66, isOn ? 127 : 0]);
       }
     },
-    [pulseLed, sendRawOut]
+    [pulseLed, sendBatchOut, sendRawOut]
   );
 
   const sendHardwarePanic = useCallback(() => {
@@ -287,11 +349,13 @@ export function useWebMidi({
     hwSostPendingOffRef.current.clear();
     hwSostActiveRef.current = false;
     hwSostSentNativeRef.current = false;
+    ch0VolumeBoostedRef.current = false;
+    sendBatchOut(handoffEngineRef.current.reset());
     sendRawOut([0xb0, 64, 0]);
     sendRawOut([0xb0, 66, 0]);
     sendRawOut([0xb0, 67, 0]);
     sendRawOut([0xb0, 123, 0], 'Panic: All Notes Off + Pedals Reset');
-  }, [sendRawOut]);
+  }, [sendBatchOut, sendRawOut]);
 
   const setLocalControl = useCallback(
     (enabled: boolean) => {
@@ -361,6 +425,8 @@ export function useWebMidi({
         }
         if (partial.outputId !== undefined) {
           localControlMutedRef.current = false;
+          ch0VolumeBoostedRef.current = false;
+          handoffEngineRef.current.reset();
         }
         managerRef.current?.setPortRouting(next);
         return next;
@@ -414,7 +480,11 @@ export function useWebMidi({
     resetPreferredPorts,
     sendRawOut,
     sendThruNote,
+    sendHandoffNote,
+    sendThruDamper,
+    sendThruSoft,
     sendThruSostenuto,
+    flushHandoff,
     sendHardwarePanic,
     setLocalControl,
   };

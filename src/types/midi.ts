@@ -101,7 +101,7 @@ export interface PreferredMidiPorts {
   outputName: string;
 }
 
-export type SamePianoThruMode = 'auto' | 'on' | 'off';
+export type SamePianoThruMode = 'auto' | 'handoff' | 'on' | 'off';
 
 export interface StudioSettings {
   theme: ThemeMode;

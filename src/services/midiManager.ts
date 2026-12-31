@@ -97,7 +97,7 @@ export function shouldSendMidiThru(params: {
   if (!params.fromHardwarePiano || !params.isSameOutputAsPiano || params.isTransformedPedal) {
     return true;
   }
-  if (params.samePianoThruMode === 'on') return true;
+  if (params.samePianoThruMode === 'on' || params.samePianoThruMode === 'handoff') return true;
   if (params.samePianoThruMode === 'off') return false;
   return (
     params.hasExternalPedalPort ||
@@ -108,12 +108,29 @@ export function shouldSendMidiThru(params: {
   );
 }
 
+export function shouldUseSamePianoHandoff(params: {
+  liveMode: LivePlayMode;
+  fromHardwarePiano: boolean;
+  isSameOutputAsPiano: boolean;
+  samePianoThruMode: SamePianoThruMode;
+  transpose: number;
+}): boolean {
+  return (
+    (params.liveMode === 'hw-thru' || params.liveMode === 'hybrid') &&
+    params.fromHardwarePiano &&
+    params.isSameOutputAsPiano &&
+    params.samePianoThruMode === 'handoff' &&
+    params.transpose === 0
+  );
+}
+
 export function migrateLegacySamePianoThruMode(raw: {
   samePianoThruMode?: unknown;
   echoKeyboardToSamePiano?: unknown;
 }): SamePianoThruMode {
   if (
     raw.samePianoThruMode === 'auto' ||
+    raw.samePianoThruMode === 'handoff' ||
     raw.samePianoThruMode === 'on' ||
     raw.samePianoThruMode === 'off'
   ) {

@@ -17,7 +17,13 @@ import {
   migrateLegacySamePianoThruMode,
   resolveAutoPortRouting,
   shouldSendMidiThru,
+  shouldUseSamePianoHandoff,
 } from '../services/midiManager';
+import {
+  HANDOFF_CHANNELS,
+  HANDOFF_MUTED_EXPRESSION,
+  MidiThruHandoffEngine,
+} from '../services/midiThruHandoff';
 import type { MidiPortInfo, PedalConfig, RecordingTake } from '../types/midi';
 import type { ScoreNote, TrainingPiece } from '../types/training';
 import {
@@ -336,7 +342,219 @@ describe('MIDI port routing', () => {
       })
     ).toBe('off');
     expect(migrateLegacySamePianoThruMode({ samePianoThruMode: 'auto' })).toBe('auto');
+    expect(migrateLegacySamePianoThruMode({ samePianoThruMode: 'handoff' })).toBe('handoff');
     expect(migrateLegacySamePianoThruMode({ samePianoThruMode: 'on' })).toBe('on');
+  });
+
+  test('gates shouldUseSamePianoHandoff to live same-piano un-transposed Thru/Hybrid', () => {
+    const base = {
+      liveMode: 'hw-thru' as const,
+      fromHardwarePiano: true,
+      isSameOutputAsPiano: true,
+      samePianoThruMode: 'handoff' as const,
+      transpose: 0,
+    };
+
+    expect(shouldUseSamePianoHandoff(base)).toBe(true);
+    expect(shouldUseSamePianoHandoff({ ...base, liveMode: 'hybrid' })).toBe(true);
+    expect(shouldUseSamePianoHandoff({ ...base, liveMode: 'app-audio' })).toBe(false);
+    expect(shouldUseSamePianoHandoff({ ...base, fromHardwarePiano: false })).toBe(false);
+    expect(shouldUseSamePianoHandoff({ ...base, isSameOutputAsPiano: false })).toBe(false);
+    expect(shouldUseSamePianoHandoff({ ...base, transpose: 2 })).toBe(false);
+    expect(shouldUseSamePianoHandoff({ ...base, samePianoThruMode: 'auto' })).toBe(false);
+
+    expect(
+      shouldSendMidiThru({
+        liveMode: 'hw-thru',
+        fromHardwarePiano: true,
+        isSameOutputAsPiano: true,
+        samePianoThruMode: 'handoff',
+        hasExternalPedalPort: false,
+        hasCustomPedalRouting: false,
+        transpose: 0,
+        velocityCurve: 'normal',
+        midiOutProgram: 0,
+      })
+    ).toBe(true);
+  });
+});
+
+describe('MidiThruHandoffEngine', () => {
+  test('pre-triggers dry note silently and reuses channel without resending muted CC 11', () => {
+    const engine = new MidiThruHandoffEngine();
+    engine.setProgram(2);
+
+    const on1 = engine.noteOn(60, 88);
+    expect(on1).toEqual([
+      [0xc1, 2],
+      [0xb1, 7, 127],
+      [0xb1, 11, HANDOFF_MUTED_EXPRESSION],
+      [0x91, 60, 88],
+    ]);
+
+    const off1 = engine.noteOff(60);
+    expect(off1).toEqual([[0x81, 60, 0]]);
+    expect(engine.hasActiveNotes()).toBe(false);
+
+    const on2 = engine.noteOn(64, 72);
+    expect(on2).toEqual([[0x91, 64, 72]]);
+  });
+
+  test('performs syncopated Sustain handoff and frees slot when damper releases', () => {
+    const engine = new MidiThruHandoffEngine();
+    engine.noteOn(60, 90);
+
+    const damperDown = engine.setDamper(127);
+    expect(damperDown).toEqual([[0xb1, 64, 127]]);
+
+    const off = engine.noteOff(60);
+    expect(off).toEqual([
+      [0xb1, 11, 127],
+      [0x81, 60, 0],
+    ]);
+    expect(engine.hasActiveNotes()).toBe(true);
+
+    const damperUp = engine.setDamper(0);
+    expect(damperUp).toEqual([[0xb1, 64, 0]]);
+    expect(engine.hasActiveNotes()).toBe(false);
+  });
+
+  test('supports half-damper Sustain handoff and forwards continuous CC 64 updates', () => {
+    const engine = new MidiThruHandoffEngine();
+    engine.noteOn(62, 80);
+    expect(engine.setDamper(52)).toEqual([[0xb1, 64, 52]]);
+
+    expect(engine.noteOff(62)).toEqual([
+      [0xb1, 11, 127],
+      [0x81, 62, 0],
+    ]);
+    expect(engine.hasActiveNotes()).toBe(true);
+
+    expect(engine.setDamper(40)).toEqual([[0xb1, 64, 40]]);
+    // Below threshold frees slot and resets channel damper cleanly to 0
+    expect(engine.setDamper(10)).toEqual([
+      [0xb1, 64, 10],
+      [0xb1, 64, 0],
+    ]);
+    expect(engine.hasActiveNotes()).toBe(false);
+  });
+
+  test('captures only held notes on Sostenuto and interacts cleanly with Sustain', () => {
+    const engine = new MidiThruHandoffEngine();
+
+    // Note 48 is already released under Sustain before Sostenuto is pressed
+    engine.noteOn(48, 85);
+    engine.setDamper(127);
+    engine.noteOff(48);
+
+    // Note 60 is held when Sostenuto engages
+    engine.noteOn(60, 92);
+    expect(engine.setSostenuto(true)).toEqual([]);
+
+    // Releasing note 60 unmutes WITHOUT sending Note Off
+    expect(engine.noteOff(60)).toEqual([[0xb2, 11, 127]]);
+
+    // Lifting Sustain frees note 48 (not Sostenuto-captured) while note 60 stays held
+    expect(engine.setDamper(0)).toEqual([
+      [0xb1, 64, 0],
+      [0xb2, 64, 0],
+    ]);
+    expect(engine.hasActiveNotes()).toBe(true);
+
+    // Pressing Sustain again before releasing Sostenuto hands note 60 off to damper
+    expect(engine.setDamper(127)).toEqual([[0xb2, 64, 127]]);
+    expect(engine.setSostenuto(false)).toEqual([[0x82, 60, 0]]);
+    expect(engine.hasActiveNotes()).toBe(true);
+
+    expect(engine.setDamper(0)).toEqual([[0xb2, 64, 0]]);
+    expect(engine.hasActiveNotes()).toBe(false);
+  });
+
+  test('re-striking a Sostenuto-captured note reuses its channel and preserves capture', () => {
+    const engine = new MidiThruHandoffEngine();
+    engine.noteOn(60, 80);
+    engine.setSostenuto(true);
+    expect(engine.noteOff(60)).toEqual([[0xb1, 11, 127]]);
+
+    // Re-strike same note while Sostenuto is still down
+    expect(engine.noteOn(60, 95)).toEqual([
+      [0xb1, 11, HANDOFF_MUTED_EXPRESSION],
+      [0x81, 60, 0],
+      [0x91, 60, 95],
+    ]);
+
+    // Lifting again unmutes without Note Off because Sostenuto capture was preserved
+    expect(engine.noteOff(60)).toEqual([[0xb1, 11, 127]]);
+    expect(engine.setSostenuto(false)).toEqual([[0x81, 60, 0]]);
+    expect(engine.hasActiveNotes()).toBe(false);
+  });
+
+  test('skips drum channel 9 across all 14 slots and recycles oldest sustained channel', () => {
+    expect(HANDOFF_CHANNELS.length).toBe(14);
+    expect(HANDOFF_CHANNELS.includes(9 as (typeof HANDOFF_CHANNELS)[number])).toBe(false);
+
+    const engine = new MidiThruHandoffEngine();
+    engine.setDamper(127);
+
+    // Fill all 14 slots with sustained notes
+    for (let i = 0; i < HANDOFF_CHANNELS.length; i++) {
+      const note = 48 + i;
+      const onMsgs = engine.noteOn(note, 80);
+      const ch = onMsgs.at(-1)![0] & 0x0f;
+      expect(ch).toBe(HANDOFF_CHANNELS[i]);
+      expect(ch).not.toBe(9);
+      engine.noteOff(note);
+    }
+
+    // 15th note recycles the oldest audible-sustained slot (HANDOFF_CHANNELS[0], note 48)
+    const recycled = engine.noteOn(80, 90);
+    expect(recycled).toEqual([
+      [0xb1, 11, HANDOFF_MUTED_EXPRESSION],
+      [0xb1, 64, 0],
+      [0x81, 48, 0],
+      [0xb1, 64, 127],
+      [0x91, 80, 90],
+    ]);
+  });
+
+  test('flushActive and reset release all active channels and restore CC 11 to 127', () => {
+    const engine = new MidiThruHandoffEngine();
+    engine.noteOn(60, 80);
+    engine.noteOn(64, 85);
+
+    const flushed = engine.flushActive();
+    expect(engine.hasActiveNotes()).toBe(false);
+    expect(flushed).toEqual([
+      [0xb1, 64, 0],
+      [0xb1, 66, 0],
+      [0x81, 60, 0],
+      [0xb1, 123, 0],
+      [0xb1, 11, 127],
+      [0xb2, 64, 0],
+      [0xb2, 66, 0],
+      [0x82, 64, 0],
+      [0xb2, 123, 0],
+      [0xb2, 11, 127],
+    ]);
+
+    engine.noteOn(67, 90);
+    const resetMsgs = engine.reset();
+    expect(engine.hasActiveNotes()).toBe(false);
+    expect(resetMsgs).toEqual([
+      [0xb1, 64, 0],
+      [0xb1, 66, 0],
+      [0x81, 67, 0],
+      [0xb1, 123, 0],
+      [0xb1, 11, 127],
+    ]);
+
+    // After reset(), channels must re-emit program and CC 7 = 127
+    expect(engine.noteOn(60, 75)).toEqual([
+      [0xc1, 0],
+      [0xb1, 7, 127],
+      [0xb1, 11, HANDOFF_MUTED_EXPRESSION],
+      [0x91, 60, 75],
+    ]);
   });
 });
 
