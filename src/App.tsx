@@ -14,7 +14,12 @@ const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
 import { normalizeDeviceProfileId, useDeviceProfiles } from './hooks/useDeviceProfiles';
-import { useDualPedals } from './hooks/useDualPedals';
+import {
+  doesPedalMatchIncoming,
+  isIncomingSourceAllowed,
+  resolvePedalValue,
+  useDualPedals,
+} from './hooks/useDualPedals';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useRecorder } from './hooks/useRecorder';
 import { useTrainingSession } from './hooks/useTrainingSession';
@@ -26,8 +31,11 @@ import type {
   KeyboardZoomMode,
   LivePlayMode,
   MidiSource,
+  PedalConfig,
   PedalFunction,
   PedalId,
+  PedalInputSource,
+  PedalSourceMode,
   SettingsTab,
   SoundPresetId,
   StudioSettings,
@@ -81,6 +89,7 @@ const DEFAULT_SETTINGS: StudioSettings = {
   brightness: 0.72,
   halfDamperEnabled: true,
   halfDamperCurve: 1.0,
+  pedalSourceMode: 'piano',
   velocityCurve: 'normal',
   transpose: 0,
   tuningHz: 440,
@@ -389,14 +398,15 @@ export default function App() {
   const activePianoName =
     (midi.bleConnected ? midi.bleDeviceName ?? 'Bluetooth MIDI' : null) ?? usbKeyboardName;
   const externalPedalDeviceName = usbPedalName;
-  const activePedalDeviceName = externalPedalDeviceName ?? activePianoName;
   const activeProfileDeviceName = activePianoName ?? externalPedalDeviceName;
 
   // Automatic per-device profile recall on connect
   const lastLoadedProfileIdRef = useRef<string | null>(null);
   const skipNextAutoSaveRef = useRef(false);
+  const profileExplicitlySetSourceRef = useRef(false);
+  const prevExternalPedalNameRef = useRef<string | null>(externalPedalDeviceName);
   const { getProfileByName, saveProfile } = deviceProfiles;
-  const { replacePedals } = dualPedals;
+  const { replacePedals, syncPedalsForSourceMode } = dualPedals;
 
   useEffect(() => {
     if (!activeProfileDeviceName) {
@@ -411,9 +421,20 @@ export default function App() {
     const existing = getProfileByName(activeProfileDeviceName);
     if (existing) {
       skipNextAutoSaveRef.current = true;
+      const inferredPedalSourceMode: PedalSourceMode =
+        existing.settings.pedalSourceMode ??
+        (existing.pedalDeviceName || externalPedalDeviceName
+          ? activePianoName
+            ? 'both'
+            : 'external'
+          : 'piano');
+      if (existing.settings.pedalSourceMode !== undefined) {
+        profileExplicitlySetSourceRef.current = true;
+      }
       setSettings({
         ...DEFAULT_SETTINGS,
         ...existing.settings,
+        pedalSourceMode: inferredPedalSourceMode,
         liveMode: settingsRef.current.liveMode,
         theme: settingsRef.current.theme,
         keyboardZoom: settingsRef.current.keyboardZoom,
@@ -428,6 +449,7 @@ export default function App() {
       });
     }
   }, [
+    activePianoName,
     externalPedalDeviceName,
     activeProfileDeviceName,
     dualPedals.pedalsRef,
@@ -436,6 +458,30 @@ export default function App() {
     saveProfile,
     showToast,
   ]);
+
+  // Auto-promote Pedal Source when a dedicated USB adapter (e.g. MPC-10) is newly connected
+  useEffect(() => {
+    const prev = prevExternalPedalNameRef.current;
+    prevExternalPedalNameRef.current = externalPedalDeviceName;
+    if (!prev && externalPedalDeviceName) {
+      if (profileExplicitlySetSourceRef.current) {
+        profileExplicitlySetSourceRef.current = false;
+        return;
+      }
+      if (settingsRef.current.pedalSourceMode === 'piano') {
+        const nextMode: PedalSourceMode = activePianoName ? 'both' : 'external';
+        updateSettings({ pedalSourceMode: nextMode });
+        if (nextMode === 'both') {
+          syncPedalsForSourceMode('both');
+        }
+        showToast(
+          nextMode === 'both'
+            ? `Detected pedal adapter (${externalPedalDeviceName}) — using Piano + Adapter`
+            : `Connected pedal adapter: ${externalPedalDeviceName}`
+        );
+      }
+    }
+  }, [activePianoName, externalPedalDeviceName, showToast, syncPedalsForSourceMode, updateSettings]);
 
   // Automatic per-device profile save whenever settings or pedals change while connected
   useEffect(() => {
@@ -604,6 +650,23 @@ export default function App() {
     };
   }, [training.handlePlayedNote, training.stopListenPlayback, training.stopPractice]);
 
+  const {
+    ensureAudioReady,
+    noteOn: audioNoteOn,
+    noteOff: audioNoteOff,
+    setDamper: audioSetDamper,
+    setSostenuto: audioSetSostenuto,
+    setSoft: audioSetSoft,
+  } = audio;
+  const {
+    noteOn: visualNoteOn,
+    noteOff: visualNoteOff,
+    setDamper: visualSetDamper,
+    setSostenuto: visualSetSostenuto,
+  } = visualKb;
+  const { sendThruNote, sendRawOut, sendThruSostenuto } = midi;
+  const { pedalsRef, setPedalValues } = dualPedals;
+
   const dispatchNote = useCallback(
     (note: number, velocity: number, skipRecord = false, fromHardwarePiano = false) => {
       const clampedNote = Math.max(21, Math.min(108, note));
@@ -617,13 +680,13 @@ export default function App() {
 
       if (velocity > 0) {
         if (playLocal) {
-          audio.noteOn(clampedNote, velocity);
+          audioNoteOn(clampedNote, velocity);
         } else {
-          visualKb.noteOn(clampedNote);
+          visualNoteOn(clampedNote);
         }
         if (sendThru) {
           recentlySentMidiOutAtRef.current.set(clampedNote, performance.now());
-          midi.sendThruNote(clampedNote, velocity);
+          sendThruNote(clampedNote, velocity);
         }
         if (!skipRecord) {
           recordEventRef.current(0x90, clampedNote, velocity);
@@ -633,15 +696,15 @@ export default function App() {
         }
       } else {
         if (playLocal) {
-          audio.noteOff(clampedNote);
+          audioNoteOff(clampedNote);
         } else {
-          visualKb.noteOff(clampedNote);
+          visualNoteOff(clampedNote);
         }
-        if (sendThru) midi.sendThruNote(clampedNote, 0);
+        if (sendThru) sendThruNote(clampedNote, 0);
         if (!skipRecord) recordEventRef.current(0x80, clampedNote, 0);
       }
     },
-    [audio, midi, visualKb]
+    [audioNoteOff, audioNoteOn, sendThruNote, visualNoteOff, visualNoteOn]
   );
 
   const dispatchPedalFunction = useCallback(
@@ -658,29 +721,37 @@ export default function App() {
       if (fn === 'sustain') {
         const effVal = settingsRef.current.halfDamperEnabled ? v : v >= 64 ? 127 : 0;
         if (playLocal) {
-          audio.setDamper(effVal);
+          audioSetDamper(effVal);
         } else {
-          visualKb.setDamper(effVal);
+          visualSetDamper(effVal);
         }
-        if (sendThru) midi.sendRawOut([0xb0, 64, effVal]);
+        if (sendThru) sendRawOut([0xb0, 64, effVal]);
         if (!skipRecord) recordEventRef.current(0xb0, 64, effVal);
       } else if (fn === 'sostenuto') {
         const isOn = v >= 64;
         const binVal = isOn ? 127 : 0;
         if (playLocal) {
-          audio.setSostenuto(binVal);
+          audioSetSostenuto(binVal);
         } else {
-          visualKb.setSostenuto(binVal);
+          visualSetSostenuto(binVal);
         }
-        if (sendThru) midi.sendThruSostenuto(isOn);
+        if (sendThru) sendThruSostenuto(isOn);
         if (!skipRecord) recordEventRef.current(0xb0, 66, binVal);
       } else if (fn === 'soft') {
-        if (playLocal) audio.setSoft(v);
-        if (sendThru) midi.sendRawOut([0xb0, 67, v]);
+        if (playLocal) audioSetSoft(v);
+        if (sendThru) sendRawOut([0xb0, 67, v]);
         if (!skipRecord) recordEventRef.current(0xb0, 67, v);
       }
     },
-    [audio, midi, visualKb]
+    [
+      audioSetDamper,
+      audioSetSoft,
+      audioSetSostenuto,
+      sendRawOut,
+      sendThruSostenuto,
+      visualSetDamper,
+      visualSetSostenuto,
+    ]
   );
 
   // 5. Dedicated MIDI Recorder & Playback Hook
@@ -750,32 +821,57 @@ export default function App() {
       }
 
       if (cmd === 0xb0) {
-        // 1. Guided Detect Pedals wizard captures raw CC telemetry directly
+        const incomingSource: PedalInputSource = fromExternalPedalPort ? 'external' : 'piano';
+        const sourceMode = settingsRef.current.pedalSourceMode;
+        const sourceAllowed = isIncomingSourceAllowed(incomingSource, sourceMode);
+
+        // 1. Guided Auto-Detect captures raw CC telemetry only from allowed source(s)
         if (dualPedals.isDetectingRef.current) {
-          dualPedals.recordDetectionCc(d1, d2);
+          if (sourceAllowed) {
+            dualPedals.recordDetectionCc(d1, d2, incomingSource);
+          }
           midi.appendLog(source, describeMidiMessage(data));
           return;
         }
 
-        // 2. Single-pedal MIDI Learn
+        // 2. Single-pedal MIDI Learn (captures source too in Both mode, marks autoDetected)
         const learnId = dualPedals.learningRef.current;
         if (learnId !== null && d2 > 10) {
-          dualPedals.updatePedal(learnId, { cc: d1 });
+          if (!sourceAllowed) {
+            return;
+          }
+          dualPedals.updatePedal(
+            learnId,
+            {
+              cc: d1,
+              autoDetected: true,
+              ...(sourceMode === 'both' ? { source: incomingSource } : {}),
+            },
+            sourceMode
+          );
           dualPedals.setLearningPedalId(null);
-          showToast(`Pedal ${learnId} learned CC ${d1}`);
-          midi.appendLog('sys', `MIDI Learn: Pedal ${learnId} mapped to CC ${d1}`);
+          const sourceSuffix =
+            sourceMode === 'both'
+              ? ` (${incomingSource === 'external' ? 'Adapter' : 'Piano'})`
+              : '';
+          showToast(`Pedal ${learnId} learned CC ${d1}${sourceSuffix}`);
+          midi.appendLog('sys', `MIDI Learn: Pedal ${learnId} mapped to CC ${d1}${sourceSuffix}`);
           return;
         }
 
-        // 3. Always-on smart pedal auto-detection (Continuous promotion + auto-expand up to 3 pedals)
-        dualPedals.autoDetectIncomingCc(d1, d2);
+        // 3. Always-on smart pedal auto-expansion (up to 3 pedals)
+        dualPedals.autoDetectIncomingCc(d1, d2, incomingSource, sourceMode);
 
         let matched = false;
         for (const p of dualPedals.pedalsRef.current) {
-          if (p.fn !== 'off' && p.cc === d1) {
+          if (doesPedalMatchIncoming(p, incomingSource, d1, sourceMode)) {
             matched = true;
-            const rawVal = p.invert ? 127 - d2 : d2;
-            const val = p.continuous ? rawVal : rawVal >= 64 ? 127 : 0;
+            const val = resolvePedalValue(
+              p.fn,
+              d2,
+              p.invert,
+              settingsRef.current.halfDamperEnabled
+            );
             dualPedals.setPedalValues((prev) =>
               prev[p.id] === val ? prev : { ...prev, [p.id]: val }
             );
@@ -790,7 +886,14 @@ export default function App() {
           isFromPianoPort &&
           isSameOutputAsPianoRef.current &&
           !settingsRef.current.echoKeyboardToSamePiano;
-        if (!matched && !suppressSelfEcho && (mode === 'hw-thru' || mode === 'hybrid')) {
+        const isIgnoredStandardPedalCc =
+          !sourceAllowed && (d1 === 64 || d1 === 66 || d1 === 67);
+        if (
+          !matched &&
+          !isIgnoredStandardPedalCc &&
+          !suppressSelfEcho &&
+          (mode === 'hw-thru' || mode === 'hybrid')
+        ) {
           midi.sendRawOut([status, d1, d2]);
         }
       }
@@ -799,26 +902,27 @@ export default function App() {
 
   const handleVirtualPedalChange = useCallback(
     (id: PedalId, rawValue: number) => {
-      audio.ensureAudioReady();
-      const pedal = dualPedals.pedalsRef.current.find((p) => p.id === id);
+      ensureAudioReady();
+      const pedal = pedalsRef.current.find((p) => p.id === id);
       if (!pedal || pedal.fn === 'off') return;
-      const val = pedal.continuous
-        ? Math.max(0, Math.min(127, Math.round(rawValue)))
-        : rawValue >= 64
-          ? 127
-          : 0;
-      dualPedals.setPedalValues((prev) => ({ ...prev, [id]: val }));
+      const val = resolvePedalValue(
+        pedal.fn,
+        rawValue,
+        false,
+        settingsRef.current.halfDamperEnabled
+      );
+      setPedalValues((prev) => ({ ...prev, [id]: val }));
       dispatchPedalFunction(pedal.fn, val, false);
     },
-    [audio, dispatchPedalFunction, dualPedals]
+    [dispatchPedalFunction, ensureAudioReady, pedalsRef, setPedalValues]
   );
 
   const handleVirtualNoteOn = useCallback(
     (note: number, velocity = 92) => {
-      audio.ensureAudioReady();
+      ensureAudioReady();
       dispatchNote(note, velocity, false);
     },
-    [audio, dispatchNote]
+    [dispatchNote, ensureAudioReady]
   );
 
   const handleVirtualNoteOff = useCallback(
@@ -971,16 +1075,74 @@ export default function App() {
       const profile = deviceProfiles.getProfileById(profileId);
       if (!profile) return;
       skipNextAutoSaveRef.current = true;
+      const inferredPedalSourceMode: PedalSourceMode =
+        profile.settings.pedalSourceMode ??
+        (profile.pedalDeviceName || externalPedalDeviceName
+          ? activePianoName
+            ? 'both'
+            : 'external'
+          : 'piano');
+      if (profile.settings.pedalSourceMode !== undefined) {
+        profileExplicitlySetSourceRef.current = true;
+      }
       setSettings({
         ...DEFAULT_SETTINGS,
         ...profile.settings,
+        pedalSourceMode: inferredPedalSourceMode,
         theme: settingsRef.current.theme,
         keyboardZoom: settingsRef.current.keyboardZoom,
       });
       dualPedals.replacePedals(profile.pedals);
       showToast(`Loaded profile: ${profile.deviceName}`);
     },
-    [deviceProfiles, dualPedals, showToast]
+    [activePianoName, deviceProfiles, dualPedals, externalPedalDeviceName, showToast]
+  );
+
+  const handleChangePedalSourceMode = useCallback(
+    (mode: PedalSourceMode) => {
+      if (dualPedals.isDetectingPedals) {
+        dualPedals.cancelPedalDetection();
+      }
+      dualPedals.setLearningPedalId(null);
+      updateSettings({ pedalSourceMode: mode });
+      dualPedals.syncPedalsForSourceMode(mode);
+      if (mode !== 'piano' && !midi.usbConnected) {
+        void midi.connectUsbMidi();
+      }
+    },
+    [dualPedals, midi, updateSettings]
+  );
+
+  const handleUpdatePortRouting = useCallback(
+    (
+      partial: Partial<{ keyboardInputId: string; pedalInputId: string; outputId: string }>,
+      options?: { syncSourceModeOnClear?: boolean }
+    ) => {
+      midi.updatePortRouting(partial);
+      if (partial.pedalInputId) {
+        if (settingsRef.current.pedalSourceMode === 'piano') {
+          const nextMode: PedalSourceMode = activePianoName ? 'both' : 'external';
+          updateSettings({ pedalSourceMode: nextMode });
+          if (nextMode === 'both') {
+            dualPedals.syncPedalsForSourceMode('both');
+          }
+        }
+      } else if (
+        partial.pedalInputId === '' &&
+        options?.syncSourceModeOnClear &&
+        settingsRef.current.pedalSourceMode !== 'piano'
+      ) {
+        updateSettings({ pedalSourceMode: 'piano' });
+      }
+    },
+    [activePianoName, dualPedals, midi, updateSettings]
+  );
+
+  const handleUpdatePedal = useCallback(
+    (id: PedalId, partial: Partial<PedalConfig>) => {
+      dualPedals.updatePedal(id, partial, settingsRef.current.pedalSourceMode);
+    },
+    [dualPedals]
   );
 
   const handleDeleteDeviceProfile = useCallback(
@@ -1054,7 +1216,6 @@ export default function App() {
     };
   }, [audio.keyboardState, visualKb.keyboardState]);
 
-  const currentDamperTau = audio.getDamperTauSeconds(dualPedals.sustainCcValue);
   const isThreePedalLayout = dualPedals.pedals.length === 3;
 
   return (
@@ -1122,7 +1283,6 @@ export default function App() {
                   pedals={dualPedals.pedals}
                   pedalValues={dualPedals.pedalValues}
                   halfDamperEnabled={settings.halfDamperEnabled}
-                  currentDamperTau={currentDamperTau}
                   onVirtualPedalChange={handleVirtualPedalChange}
                   onOpenPedalSettings={() => navigateTo('settings', 'pedals')}
                 />
@@ -1263,7 +1423,6 @@ export default function App() {
               ledState={midi.ledState}
               activePianoName={activePianoName}
               externalPedalDeviceName={externalPedalDeviceName}
-              activePedalDeviceName={activePedalDeviceName}
               activeProfileDeviceName={activeProfileDeviceName}
               deviceProfiles={deviceProfiles.profiles}
               sampleStatus={audio.sampleStatus}
@@ -1272,11 +1431,9 @@ export default function App() {
               activeMidiOutName={activeMidiOutName}
               pedals={dualPedals.pedals}
               pedalValues={dualPedals.pedalValues}
-              activePedalPreset={dualPedals.activePreset}
               learningPedalId={dualPedals.learningPedalId}
               isDetectingPedals={dualPedals.isDetectingPedals}
               detectedCandidates={dualPedals.detectedCandidates}
-              currentDamperTau={currentDamperTau}
               logs={midi.logs}
               onChangeTab={handleChangeSettingsTab}
               onSelectThemePreference={handleSelectThemePreference}
@@ -1290,7 +1447,7 @@ export default function App() {
                 audio.ensureAudioReady();
                 void midi.connectUsbMidi();
               }}
-              onUpdatePortRouting={midi.updatePortRouting}
+              onUpdatePortRouting={handleUpdatePortRouting}
               onLoadDeviceProfile={handleLoadDeviceProfile}
               onDeleteDeviceProfile={handleDeleteDeviceProfile}
               onUpdateSettings={updateSettings}
@@ -1298,10 +1455,11 @@ export default function App() {
               onSelectMidiOutProgram={handleSelectMidiOutProgram}
               onAuditionDeviceAudio={handleAuditionDeviceAudio}
               onAuditionMidiOut={handleAuditionMidiOut}
-              onApplyPedalPreset={dualPedals.applyPreset}
-              onUpdatePedal={dualPedals.updatePedal}
-              onAddPedal={dualPedals.addPedal}
-              onRemovePedal={dualPedals.removePedal}
+              onChangePedalSourceMode={handleChangePedalSourceMode}
+              onSetPedalCount={(count) =>
+                dualPedals.setPedalCount(count, settingsRef.current.pedalSourceMode)
+              }
+              onUpdatePedal={handleUpdatePedal}
               onToggleLearn={(id) => {
                 if (dualPedals.isDetectingPedals) {
                   dualPedals.cancelPedalDetection();
@@ -1311,7 +1469,6 @@ export default function App() {
               onStartPedalDetection={dualPedals.startPedalDetection}
               onCancelPedalDetection={dualPedals.cancelPedalDetection}
               onApplyDetectedPedals={dualPedals.applyDetectedPedals}
-              onVirtualPedalChange={handleVirtualPedalChange}
               onClearLogs={midi.clearLogs}
               onResetAllSettings={handleResetAllSettings}
             />

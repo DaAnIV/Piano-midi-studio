@@ -1,8 +1,16 @@
 import { describe, expect, test } from 'bun:test';
 import { computeDamperTauSeconds } from '../audio/pianoEngine';
+import {
+  doesPedalMatchIncoming,
+  getEffectivePedalSource,
+  preparePedalsForSourceMode,
+  resizePedalList,
+  resolvePedalValue,
+  updatePedalConfig,
+} from '../hooks/useDualPedals';
 import { buildSteps } from '../hooks/useTrainingSession';
 import { isSameMidiDeviceName, resolveAutoPortRouting } from '../services/midiManager';
-import type { MidiPortInfo, RecordingTake } from '../types/midi';
+import type { MidiPortInfo, PedalConfig, RecordingTake } from '../types/midi';
 import type { ScoreNote, TrainingPiece } from '../types/training';
 import {
   encodeBleMidiPacket,
@@ -304,5 +312,170 @@ describe('MIDI chunk decoding and immutability', () => {
     const originalNoteIds = piece.notes.map((n) => n.id);
     trainingPieceToMusicXml(piece);
     expect(piece.notes.map((n) => n.id)).toEqual(originalNoteIds);
+  });
+});
+
+describe('pedal configuration helpers', () => {
+  test('resolvePedalValue handles sustain half-damper/switch, sostenuto binary, soft, off, and polarity', () => {
+    // Sustain continuous
+    expect(resolvePedalValue('sustain', 50, false, true)).toBe(50);
+    expect(resolvePedalValue('sustain', 50, true, true)).toBe(77);
+    // Sustain switch (on/off only)
+    expect(resolvePedalValue('sustain', 63, false, false)).toBe(0);
+    expect(resolvePedalValue('sustain', 64, false, false)).toBe(127);
+    expect(resolvePedalValue('sustain', 10, true, false)).toBe(127);
+    expect(resolvePedalValue('sustain', 100, true, false)).toBe(0);
+    // Sostenuto is always binary
+    expect(resolvePedalValue('sostenuto', 63, false, true)).toBe(0);
+    expect(resolvePedalValue('sostenuto', 64, false, true)).toBe(127);
+    expect(resolvePedalValue('sostenuto', 10, true, true)).toBe(127);
+    // Soft passes continuous 0..127 and respects invert
+    expect(resolvePedalValue('soft', 40, false, false)).toBe(40);
+    expect(resolvePedalValue('soft', 40, true, false)).toBe(87);
+    // Off always returns 0
+    expect(resolvePedalValue('off', 127, false, true)).toBe(0);
+  });
+
+  test('doesPedalMatchIncoming isolates Piano vs External Adapter and disambiguates CC 64 in Both mode', () => {
+    const pianoSustain: PedalConfig = {
+      id: 1,
+      label: 'Pedal 1',
+      hardwareTag: 'Continuous',
+      fn: 'sustain',
+      cc: 64,
+      invert: false,
+      continuous: true,
+      source: 'piano',
+    };
+    const adapterSostenutoOnCc64: PedalConfig = {
+      id: 2,
+      label: 'Pedal 2',
+      hardwareTag: 'Switch',
+      fn: 'sostenuto',
+      cc: 64,
+      invert: false,
+      continuous: false,
+      source: 'external',
+    };
+
+    // Piano mode ignores external adapter CC 64
+    expect(doesPedalMatchIncoming(pianoSustain, 'piano', 64, 'piano')).toBe(true);
+    expect(doesPedalMatchIncoming(pianoSustain, 'external', 64, 'piano')).toBe(false);
+
+    // External mode ignores piano CC 64
+    expect(doesPedalMatchIncoming(pianoSustain, 'external', 64, 'external')).toBe(true);
+    expect(doesPedalMatchIncoming(pianoSustain, 'piano', 64, 'external')).toBe(false);
+
+    // Both mode matches each pedal strictly to its own input source even on identical CC 64
+    expect(doesPedalMatchIncoming(pianoSustain, 'piano', 64, 'both')).toBe(true);
+    expect(doesPedalMatchIncoming(pianoSustain, 'external', 64, 'both')).toBe(false);
+    expect(doesPedalMatchIncoming(adapterSostenutoOnCc64, 'external', 64, 'both')).toBe(true);
+    expect(doesPedalMatchIncoming(adapterSostenutoOnCc64, 'piano', 64, 'both')).toBe(false);
+
+    // Legacy pedal without explicit source defaults Pedal 1 -> piano, Pedal 2 -> external in Both mode
+    const legacyP1: PedalConfig = { ...pianoSustain, source: undefined };
+    const legacyP2: PedalConfig = { ...adapterSostenutoOnCc64, source: undefined };
+    expect(getEffectivePedalSource(legacyP1, 'both')).toBe('piano');
+    expect(getEffectivePedalSource(legacyP2, 'both')).toBe('external');
+  });
+
+  test('resizePedalList expands with unused standard roles and shrinks while preserving Pedal 1', () => {
+    const onePedal: PedalConfig[] = [
+      {
+        id: 1,
+        label: 'Pedal 1',
+        hardwareTag: 'Continuous',
+        fn: 'sustain',
+        cc: 64,
+        invert: true,
+        continuous: true,
+        source: 'piano',
+      },
+    ];
+
+    const two = resizePedalList(onePedal, 2, 'piano');
+    expect(two.length).toBe(2);
+    expect(two[0].invert).toBe(true);
+    expect(two[1].fn).toBe('sostenuto');
+    expect(two[1].cc).toBe(66);
+
+    const three = resizePedalList(two, 3, 'piano');
+    expect(three.length).toBe(3);
+    expect(three[2].fn).toBe('soft');
+    expect(three[2].cc).toBe(67);
+
+    const backToOne = resizePedalList(three, 1, 'piano');
+    expect(backToOne.length).toBe(1);
+    expect(backToOne[0].invert).toBe(true);
+    expect(backToOne[0].cc).toBe(64);
+  });
+
+  test('updatePedalConfig auto-syncs standard CC only for non-auto-detected standard pedals', () => {
+    const list: PedalConfig[] = [
+      {
+        id: 1,
+        label: 'Pedal 1',
+        hardwareTag: 'Continuous',
+        fn: 'sustain',
+        cc: 64,
+        invert: false,
+        continuous: true,
+        source: 'piano',
+      },
+      {
+        id: 2,
+        label: 'Pedal 2',
+        hardwareTag: 'Switch',
+        fn: 'sostenuto',
+        cc: 66,
+        invert: false,
+        continuous: false,
+        source: 'piano',
+        autoDetected: false,
+      },
+    ];
+
+    // Standard non-detected pedal switches CC 66 -> 67 automatically
+    const updatedStandard = updatePedalConfig(list, 2, { fn: 'soft' }, 'piano');
+    expect(updatedStandard[1].cc).toBe(67);
+    expect(updatedStandard[1].fn).toBe('soft');
+
+    // Auto-detected / learned pedal keeps its hardware CC
+    const learnedList = list.map((p) =>
+      p.id === 2 ? { ...p, autoDetected: true, cc: 66 } : p
+    );
+    const updatedLearned = updatePedalConfig(learnedList, 2, { fn: 'soft' }, 'piano');
+    expect(updatedLearned[1].cc).toBe(66);
+
+    // Custom non-standard CC is preserved across function changes
+    const customCcList = list.map((p) => (p.id === 2 ? { ...p, cc: 11 } : p));
+    const updatedCustom = updatePedalConfig(customCcList, 2, { fn: 'soft' }, 'piano');
+    expect(updatedCustom[1].cc).toBe(11);
+  });
+
+  test('preparePedalsForSourceMode expands to 2 pedals on entering both and preserves metadata', () => {
+    const single: PedalConfig[] = [
+      {
+        id: 1,
+        label: 'Pedal 1',
+        hardwareTag: 'Continuous',
+        fn: 'sustain',
+        cc: 64,
+        invert: false,
+        continuous: true,
+        source: 'piano',
+      },
+    ];
+
+    const both = preparePedalsForSourceMode(single, 'both');
+    expect(both.length).toBe(2);
+    expect(both[0].source).toBe('piano');
+    expect(both[1].source).toBe('external');
+
+    // Leaving both preserves existing list and source metadata untouched
+    const pianoAgain = preparePedalsForSourceMode(both, 'piano');
+    expect(pianoAgain).toBe(both);
+    expect(pianoAgain[0].source).toBe('piano');
+    expect(pianoAgain[1].source).toBe('external');
   });
 });

@@ -1,6 +1,11 @@
 import { useState } from 'react';
 import { Bluetooth, Trash2, Usb } from 'lucide-react';
-import type { DeviceProfile, MidiPortInfo, PreferredMidiPorts } from '../types/midi';
+import type {
+  DeviceProfile,
+  MidiPortInfo,
+  PedalSourceMode,
+  PreferredMidiPorts,
+} from '../types/midi';
 
 interface MidiConnectionsPanelProps {
   bleConnected: boolean;
@@ -17,15 +22,17 @@ interface MidiConnectionsPanelProps {
   ledState: { keys: boolean; pedal: boolean; out: boolean };
   activePianoName: string | null;
   externalPedalDeviceName: string | null;
-  pianoPedalCount: number;
+  pedalSourceMode: PedalSourceMode;
   activeProfileDeviceName: string | null;
   deviceProfiles: DeviceProfile[];
   onConnectBle: () => void;
   onDisconnectBle: () => void;
   onConnectUsb: () => void;
   onUpdatePortRouting: (
-    partial: Partial<{ keyboardInputId: string; pedalInputId: string; outputId: string }>
+    partial: Partial<{ keyboardInputId: string; pedalInputId: string; outputId: string }>,
+    options?: { syncSourceModeOnClear?: boolean }
   ) => void;
+  onOpenPedalSettings: () => void;
   onLoadDeviceProfile: (profileId: string) => void;
   onDeleteDeviceProfile: (profileId: string) => void;
 }
@@ -41,13 +48,14 @@ export function MidiConnectionsPanel({
   ledState,
   activePianoName,
   externalPedalDeviceName,
-  pianoPedalCount,
+  pedalSourceMode,
   activeProfileDeviceName,
   deviceProfiles,
   onConnectBle,
   onDisconnectBle,
   onConnectUsb,
   onUpdatePortRouting,
+  onOpenPedalSettings,
   onLoadDeviceProfile,
   onDeleteDeviceProfile,
 }: MidiConnectionsPanelProps) {
@@ -56,6 +64,26 @@ export function MidiConnectionsPanel({
     selectedProfileId && deviceProfiles.some((p) => p.id === selectedProfileId)
       ? selectedProfileId
       : deviceProfiles[0]?.id ?? '';
+
+  const pedalStatusLabel =
+    pedalSourceMode === 'piano'
+      ? 'Piano Built-in'
+      : pedalSourceMode === 'external'
+        ? externalPedalDeviceName
+          ? `Adapter (${externalPedalDeviceName})`
+          : 'External Adapter (Not connected)'
+        : externalPedalDeviceName
+          ? `Piano + ${externalPedalDeviceName}`
+          : 'Piano + Adapter';
+
+  const pedalStatusClass =
+    pedalSourceMode === 'external' && !externalPedalDeviceName
+      ? 'font-medium text-amber-700 dark:text-amber-300'
+      : pedalSourceMode !== 'piano'
+        ? 'font-medium text-violet-700 dark:text-violet-300'
+        : activePianoName
+          ? 'font-medium text-emerald-700 dark:text-emerald-400'
+          : 'font-medium text-slate-700 dark:text-slate-300';
 
   return (
     <section
@@ -68,7 +96,7 @@ export function MidiConnectionsPanel({
             MIDI &amp; Hardware Connections
           </h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Connect a Bluetooth MIDI piano and/or USB MIDI keyboard and pedal interface. Each
+            Connect a Bluetooth MIDI piano and/or USB MIDI keyboard and pedal adapter. Each
             device&apos;s sound and pedal setup saves automatically by device name.
           </p>
         </div>
@@ -151,7 +179,7 @@ export function MidiConnectionsPanel({
           </button>
         </div>
 
-        {/* Clear hardware counts: Keyboard · Piano Pedal · External Pedals */}
+        {/* Clear 2-item hardware summary synced with Pedal Source */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
           <span>
             Keyboard:{' '}
@@ -162,38 +190,20 @@ export function MidiConnectionsPanel({
                   : 'font-normal text-slate-400 dark:text-slate-500'
               }
             >
-              {activePianoName ? `1 (${activePianoName})` : '0'}
+              {activePianoName ?? 'Not connected'}
             </strong>
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            Piano {activePianoName && pianoPedalCount > 1 && !externalPedalDeviceName ? 'Pedals' : 'Pedal'}:{' '}
-            <strong
-              className={
-                activePianoName
-                  ? 'font-medium text-slate-800 dark:text-slate-200'
-                  : 'font-normal text-slate-400 dark:text-slate-500'
-              }
+            Pedals:{' '}
+            <button
+              type="button"
+              onClick={onOpenPedalSettings}
+              className={`${pedalStatusClass} rounded hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500`}
+              title="Open Pedal settings"
             >
-              {activePianoName
-                ? externalPedalDeviceName
-                  ? '1 (Built-in)'
-                  : `${pianoPedalCount} (Built-in)`
-                : '0'}
-            </strong>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            External Pedals:{' '}
-            <strong
-              className={
-                externalPedalDeviceName
-                  ? 'font-medium text-violet-700 dark:text-violet-300'
-                  : 'font-normal text-slate-400 dark:text-slate-500'
-              }
-            >
-              {externalPedalDeviceName ? `1 (${externalPedalDeviceName})` : '0'}
-            </strong>
+              {pedalStatusLabel}
+            </button>
           </span>
         </div>
       </div>
@@ -293,12 +303,17 @@ export function MidiConnectionsPanel({
             htmlFor="pedal-port"
             className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
           >
-            External Pedal Interface (USB)
+            External Pedal Adapter (USB)
           </label>
           <select
             id="pedal-port"
             value={selectedPorts.pedalInputId}
-            onChange={(e) => onUpdatePortRouting({ pedalInputId: e.target.value })}
+            onChange={(e) =>
+              onUpdatePortRouting(
+                { pedalInputId: e.target.value },
+                { syncSourceModeOnClear: true }
+              )
+            }
             className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
           >
             <option value="">None (use piano&apos;s built-in pedal)</option>
@@ -308,10 +323,17 @@ export function MidiConnectionsPanel({
               </option>
             ))}
           </select>
-          {preferredPorts.pedalInputName && !selectedPorts.pedalInputId && (
-            <p className="mt-1 text-[11px] text-slate-500">
-              Saved: {preferredPorts.pedalInputName}
+          {pedalSourceMode === 'piano' && selectedPorts.pedalInputId ? (
+            <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+              Paused while Pedal Source is set to Piano Built-in
             </p>
+          ) : (
+            preferredPorts.pedalInputName &&
+            !selectedPorts.pedalInputId && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                Saved: {preferredPorts.pedalInputName}
+              </p>
+            )
           )}
         </div>
 

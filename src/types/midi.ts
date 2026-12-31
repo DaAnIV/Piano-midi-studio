@@ -13,13 +13,9 @@ export type PedalId = 1 | 2 | 3;
 
 export type PedalFunction = 'sustain' | 'sostenuto' | 'soft' | 'off';
 
-export type PedalPresetId =
-  | 'single-sustain'
-  | 'concert'
-  | 'soft-sustain'
-  | 'triple-grand'
-  | 'reverse'
-  | 'custom';
+export type PedalSourceMode = 'piano' | 'external' | 'both';
+
+export type PedalInputSource = 'piano' | 'external';
 
 export type VelocityCurve = 'normal' | 'soft' | 'heavy' | 'fixed';
 
@@ -33,11 +29,13 @@ export interface PedalConfig {
   cc: number;
   invert: boolean;
   continuous: boolean;
+  source?: PedalInputSource;
   autoDetected?: boolean;
 }
 
 export interface PedalDetectionCandidate {
   cc: number;
+  source: PedalInputSource;
   firstValue: number;
   minValue: number;
   maxValue: number;
@@ -114,6 +112,7 @@ export interface StudioSettings {
   brightness: number;
   halfDamperEnabled: boolean;
   halfDamperCurve: number;
+  pedalSourceMode: PedalSourceMode;
   velocityCurve: VelocityCurve;
   transpose: number;
   tuningHz: number;

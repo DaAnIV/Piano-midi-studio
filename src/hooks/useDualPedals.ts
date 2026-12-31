@@ -4,7 +4,8 @@ import type {
   PedalDetectionCandidate,
   PedalFunction,
   PedalId,
-  PedalPresetId,
+  PedalInputSource,
+  PedalSourceMode,
 } from '../types/midi';
 
 const STORAGE_PEDALS_KEY = 'concert_midi_studio_pedals_v1';
@@ -19,6 +20,7 @@ export const DEFAULT_PEDALS: PedalConfig[] = [
     cc: 64,
     invert: false,
     continuous: true,
+    source: 'piano',
   },
 ];
 
@@ -39,13 +41,80 @@ export function isLegacyDefaultTwoPedals(list: PedalConfig[]): boolean {
   );
 }
 
-const STANDARD_PEDAL_CCS: Record<number, { fn: PedalFunction; label: string; defaultContinuous: boolean }> = {
-  64: { fn: 'sustain', label: 'Half-Damper Sustain', defaultContinuous: true },
-  66: { fn: 'sostenuto', label: 'Sostenuto', defaultContinuous: false },
-  67: { fn: 'soft', label: 'Una Corda Soft', defaultContinuous: false },
+const STANDARD_PEDAL_CCS: Record<number, { fn: PedalFunction; label: string }> = {
+  64: { fn: 'sustain', label: 'Sustain' },
+  66: { fn: 'sostenuto', label: 'Sostenuto' },
+  67: { fn: 'soft', label: 'Soft' },
+};
+
+const PEDAL_FUNCTION_LABELS: Record<PedalFunction, string> = {
+  sustain: 'Sustain',
+  sostenuto: 'Sostenuto',
+  soft: 'Soft',
+  off: 'Disabled',
 };
 
 const IGNORED_UTILITY_CCS = new Set([0, 7, 10, 32]);
+
+export function getStandardCcForFunction(fn: PedalFunction): number | null {
+  switch (fn) {
+    case 'sustain':
+      return 64;
+    case 'sostenuto':
+      return 66;
+    case 'soft':
+      return 67;
+    case 'off':
+    default:
+      return null;
+  }
+}
+
+export function getEffectivePedalSource(
+  pedal: Pick<PedalConfig, 'id' | 'source'>,
+  mode: PedalSourceMode
+): PedalInputSource {
+  if (mode === 'piano') return 'piano';
+  if (mode === 'external') return 'external';
+  return pedal.source ?? (pedal.id === 1 ? 'piano' : 'external');
+}
+
+export function isIncomingSourceAllowed(
+  incomingSource: PedalInputSource,
+  mode: PedalSourceMode
+): boolean {
+  return mode === 'both' || incomingSource === mode;
+}
+
+export function doesPedalMatchIncoming(
+  pedal: PedalConfig,
+  incomingSource: PedalInputSource,
+  cc: number,
+  mode: PedalSourceMode
+): boolean {
+  if (pedal.fn === 'off' || pedal.cc !== cc || !isIncomingSourceAllowed(incomingSource, mode)) {
+    return false;
+  }
+  return getEffectivePedalSource(pedal, mode) === incomingSource;
+}
+
+export function resolvePedalValue(
+  fn: PedalFunction,
+  rawCcValue: number,
+  invert: boolean,
+  halfDamperEnabled: boolean
+): number {
+  if (fn === 'off') return 0;
+  const clamped = Math.max(0, Math.min(127, Math.round(rawCcValue)));
+  const oriented = invert ? 127 - clamped : clamped;
+  if (fn === 'sustain') {
+    return halfDamperEnabled ? oriented : oriented >= 64 ? 127 : 0;
+  }
+  if (fn === 'sostenuto') {
+    return oriented >= 64 ? 127 : 0;
+  }
+  return oriented;
+}
 
 function normalizePedalList(list: PedalConfig[]): PedalConfig[] {
   const clamped = list.slice(0, 3);
@@ -57,6 +126,133 @@ function normalizePedalList(list: PedalConfig[]): PedalConfig[] {
       id,
       label: `Pedal ${id}`,
       hardwareTag: p.continuous ? 'Continuous' : 'Switch',
+    };
+  });
+}
+
+export function resizePedalList(
+  list: PedalConfig[],
+  targetCount: PedalId,
+  mode: PedalSourceMode = 'piano'
+): PedalConfig[] {
+  if (targetCount === list.length) return list;
+  if (targetCount < list.length) {
+    return normalizePedalList(list.slice(0, targetCount));
+  }
+
+  const next = list.map((p) => ({ ...p }));
+  while (next.length < targetCount) {
+    const usedFns = new Set(next.map((p) => p.fn));
+    const nextFn: PedalFunction = !usedFns.has('sustain')
+      ? 'sustain'
+      : !usedFns.has('sostenuto')
+        ? 'sostenuto'
+        : !usedFns.has('soft')
+          ? 'soft'
+          : 'off';
+
+    const source: PedalInputSource =
+      mode === 'external'
+        ? 'external'
+        : mode === 'piano'
+          ? 'piano'
+          : next.some((p) => getEffectivePedalSource(p, 'both') === 'piano')
+            ? 'external'
+            : 'piano';
+
+    const usedCcsOnSource = new Set(
+      next
+        .filter((p) => p.fn !== 'off' && getEffectivePedalSource(p, mode) === source)
+        .map((p) => p.cc)
+    );
+    const preferredCc = getStandardCcForFunction(nextFn) ?? 68;
+    const nextCc = !usedCcsOnSource.has(preferredCc)
+      ? preferredCc
+      : [64, 66, 67, 68, 69].find((c) => !usedCcsOnSource.has(c)) ?? 68;
+
+    const nextId = (next.length + 1) as PedalId;
+    const isContinuous = nextFn === 'sustain';
+    next.push({
+      id: nextId,
+      label: `Pedal ${nextId}`,
+      hardwareTag: isContinuous ? 'Continuous' : 'Switch',
+      fn: nextFn,
+      cc: nextCc,
+      invert: false,
+      continuous: isContinuous,
+      source,
+      autoDetected: false,
+    });
+  }
+
+  return normalizePedalList(next);
+}
+
+export function preparePedalsForSourceMode(
+  list: PedalConfig[],
+  nextMode: PedalSourceMode
+): PedalConfig[] {
+  if (nextMode !== 'both') {
+    return list;
+  }
+
+  const base = list.length < 2 ? resizePedalList(list, 2, 'both') : list;
+  const hasExplicitBoth =
+    base.some((p) => p.source === 'piano') && base.some((p) => p.source === 'external');
+
+  if (hasExplicitBoth) {
+    return normalizePedalList(
+      base.map((p) => ({
+        ...p,
+        source: p.source ?? (p.id === 1 ? 'piano' : 'external'),
+      }))
+    );
+  }
+
+  return normalizePedalList(
+    base.map((p, index) => ({
+      ...p,
+      source: index === 0 ? 'piano' : 'external',
+    }))
+  );
+}
+
+export function updatePedalConfig(
+  list: PedalConfig[],
+  id: PedalId,
+  partial: Partial<PedalConfig>,
+  mode: PedalSourceMode = 'piano'
+): PedalConfig[] {
+  return list.map((p) => {
+    if (p.id !== id) return p;
+    const merged: PedalConfig = { ...p, ...partial };
+
+    if (partial.cc !== undefined) {
+      merged.cc = Math.max(0, Math.min(127, Math.round(partial.cc)));
+    } else if (partial.fn !== undefined && partial.fn !== p.fn) {
+      if (!p.autoDetected && p.cc === getStandardCcForFunction(p.fn)) {
+        const nextStdCc = getStandardCcForFunction(partial.fn);
+        const targetSource = getEffectivePedalSource(merged, mode);
+        const ccUsedByOther =
+          nextStdCc !== null &&
+          list.some(
+            (other) =>
+              other.id !== id &&
+              other.fn !== 'off' &&
+              getEffectivePedalSource(other, mode) === targetSource &&
+              other.cc === nextStdCc
+          );
+        if (nextStdCc !== null && !ccUsedByOther) {
+          merged.cc = nextStdCc;
+        }
+      }
+    }
+
+    const isContinuous = partial.continuous ?? merged.fn === 'sustain';
+    return {
+      ...merged,
+      continuous: isContinuous,
+      hardwareTag: isContinuous ? 'Continuous' : 'Switch',
     };
   });
 }
@@ -125,18 +321,19 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
     detectedCandidatesRef.current = detectedCandidates;
   }, [detectedCandidates]);
 
-  const updatePedal = useCallback((id: PedalId, partial: Partial<PedalConfig>) => {
-    setPedals((prev) =>
-      prev.map((p) => {
-        if (p.id !== id) return p;
-        const merged = { ...p, ...partial };
-        return {
-          ...merged,
-          hardwareTag: merged.continuous ? 'Continuous' : 'Switch',
-        };
-      })
-    );
+  const cancelPedalDetection = useCallback(() => {
+    setIsDetectingPedals(false);
+    isDetectingRef.current = false;
+    setDetectedCandidates([]);
+    detectedCandidatesRef.current = [];
   }, []);
+
+  const updatePedal = useCallback(
+    (id: PedalId, partial: Partial<PedalConfig>, mode: PedalSourceMode = 'piano') => {
+      setPedals((prev) => updatePedalConfig(prev, id, partial, mode));
+    },
+    []
+  );
 
   const replacePedals = useCallback((nextPedals: PedalConfig[]) => {
     const normalized = normalizePedalList(nextPedals);
@@ -144,225 +341,71 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
     setPedalValues({ 1: 0, 2: 0, 3: 0 });
   }, []);
 
-  const addPedal = useCallback(() => {
-    setPedals((prev) => {
-      if (prev.length >= 3) return prev;
-      const usedFns = new Set(prev.map((p) => p.fn));
-      const usedCcs = new Set(prev.map((p) => p.cc));
-      const nextFn: PedalFunction = !usedFns.has('sustain')
-        ? 'sustain'
-        : !usedFns.has('sostenuto')
-          ? 'sostenuto'
-          : !usedFns.has('soft')
-            ? 'soft'
-            : 'off';
-      const defaultCc =
-        nextFn === 'sustain'
-          ? 64
-          : nextFn === 'sostenuto'
-            ? 66
-            : nextFn === 'soft'
-              ? 67
-              : 68;
-      const nextCc = !usedCcs.has(defaultCc)
-        ? defaultCc
-        : [64, 66, 67, 68, 69].find((c) => !usedCcs.has(c)) ?? 68;
-      const nextId = (prev.length + 1) as PedalId;
-      const isContinuous = nextFn === 'sustain';
-      return [
-        ...prev,
-        {
-          id: nextId,
-          label: `Pedal ${nextId}`,
-          hardwareTag: isContinuous ? 'Continuous' : 'Switch',
-          fn: nextFn,
-          cc: nextCc,
-          invert: false,
-          continuous: isContinuous,
-          autoDetected: false,
-        },
-      ];
-    });
-  }, []);
-
-  const removePedal = useCallback((id: PedalId) => {
-    setPedals((prev) => {
-      if (prev.length <= 1) return prev;
-      return normalizePedalList(prev.filter((p) => p.id !== id));
-    });
-    setPedalValues({ 1: 0, 2: 0, 3: 0 });
-    setLearningPedalId((curr) => (curr === id ? null : curr));
-  }, []);
-
-  const applyPreset = useCallback(
-    (preset: Exclude<PedalPresetId, 'custom'>) => {
-      let next: PedalConfig[];
-      if (preset === 'single-sustain') {
-        next = [
-          {
-            id: 1,
-            label: 'Pedal 1',
-            hardwareTag: 'Continuous',
-            fn: 'sustain',
-            cc: 64,
-            invert: false,
-            continuous: true,
-          },
-        ];
-      } else if (preset === 'concert') {
-        next = [
-          {
-            id: 1,
-            label: 'Pedal 1',
-            hardwareTag: 'Continuous',
-            fn: 'sustain',
-            cc: 64,
-            invert: false,
-            continuous: true,
-          },
-          {
-            id: 2,
-            label: 'Pedal 2',
-            hardwareTag: 'Switch',
-            fn: 'sostenuto',
-            cc: 66,
-            invert: false,
-            continuous: false,
-          },
-        ];
-      } else if (preset === 'soft-sustain') {
-        next = [
-          {
-            id: 1,
-            label: 'Pedal 1',
-            hardwareTag: 'Continuous',
-            fn: 'sustain',
-            cc: 64,
-            invert: false,
-            continuous: true,
-          },
-          {
-            id: 2,
-            label: 'Pedal 2',
-            hardwareTag: 'Switch',
-            fn: 'soft',
-            cc: 67,
-            invert: false,
-            continuous: false,
-          },
-        ];
-      } else if (preset === 'triple-grand') {
-        next = [
-          {
-            id: 1,
-            label: 'Pedal 1',
-            hardwareTag: 'Continuous',
-            fn: 'sustain',
-            cc: 64,
-            invert: false,
-            continuous: true,
-          },
-          {
-            id: 2,
-            label: 'Pedal 2',
-            hardwareTag: 'Switch',
-            fn: 'sostenuto',
-            cc: 66,
-            invert: false,
-            continuous: false,
-          },
-          {
-            id: 3,
-            label: 'Pedal 3',
-            hardwareTag: 'Switch',
-            fn: 'soft',
-            cc: 67,
-            invert: false,
-            continuous: false,
-          },
-        ];
-      } else {
-        next = [
-          {
-            id: 1,
-            label: 'Pedal 1',
-            hardwareTag: 'Switch',
-            fn: 'sostenuto',
-            cc: 66,
-            invert: false,
-            continuous: false,
-          },
-          {
-            id: 2,
-            label: 'Pedal 2',
-            hardwareTag: 'Continuous',
-            fn: 'sustain',
-            cc: 64,
-            invert: false,
-            continuous: true,
-          },
-        ];
-      }
-
+  const setPedalCount = useCallback(
+    (count: PedalId, mode: PedalSourceMode = 'piano') => {
+      if (pedalsRef.current.length === count) return;
+      cancelPedalDetection();
+      setLearningPedalId((curr) => (curr !== null && curr > count ? null : curr));
+      const next = resizePedalList(pedalsRef.current, count, mode);
+      pedalsRef.current = next;
       setPedals(next);
       setPedalValues({ 1: 0, 2: 0, 3: 0 });
-      const names: Record<Exclude<PedalPresetId, 'custom'>, string> = {
-        'single-sustain': 'Single Sustain',
-        concert: '2-Pedal Concert (Sustain + Sostenuto)',
-        'soft-sustain': '2-Pedal (Sustain + Soft)',
-        'triple-grand': '3-Pedal Concert Grand',
-        reverse: 'Reversed (Sostenuto + Sustain)',
-      };
-      onNotify?.(`Applied pedal preset: ${names[preset]}`);
+      onNotify?.(`Pedal setup: ${count} ${count === 1 ? 'Pedal' : 'Pedals'}`);
     },
-    [onNotify]
+    [cancelPedalDetection, onNotify]
   );
 
+  const syncPedalsForSourceMode = useCallback((nextMode: PedalSourceMode) => {
+    const next = preparePedalsForSourceMode(pedalsRef.current, nextMode);
+    if (next !== pedalsRef.current) {
+      pedalsRef.current = next;
+      setPedals(next);
+    }
+    setPedalValues({ 1: 0, 2: 0, 3: 0 });
+  }, []);
+
   /**
-   * Always-on passive auto-detection during live playing:
-   * 1) Promotes a Switch pedal to Continuous Half-Damper if intermediate values (1..126) arrive.
-   * 2) Automatically expands pedal slots (up to 3) when an unmapped standard piano pedal CC (64/66/67) arrives.
+   * Always-on passive auto-expansion during live playing:
+   * Automatically adds pedal slots (up to 3) when an unmapped standard piano pedal CC (64/66/67)
+   * arrives from an allowed input source.
    */
   const autoDetectIncomingCc = useCallback(
-    (cc: number, rawValue: number): PedalConfig | null => {
+    (
+      cc: number,
+      rawValue: number,
+      incomingSource: PedalInputSource,
+      mode: PedalSourceMode
+    ): PedalConfig | null => {
+      if (!isIncomingSourceAllowed(incomingSource, mode)) return null;
+
       const current = pedalsRef.current;
-      const isIntermediate = rawValue > 0 && rawValue < 127;
+      const existingMatch = current.find((p) =>
+        doesPedalMatchIncoming(p, incomingSource, cc, mode)
+      );
+      if (existingMatch) return null;
 
-      // 1. Check if an already-mapped pedal should be upgraded to Continuous
-      const existing = current.find((p) => p.fn !== 'off' && p.cc === cc);
-      if (existing) {
-        if (!existing.continuous && isIntermediate) {
-          const updated = current.map((p) =>
-            p.id === existing.id
-              ? { ...p, continuous: true, hardwareTag: 'Continuous', autoDetected: true }
-              : p
-          );
-          pedalsRef.current = updated;
-          setPedals(updated);
-          onNotify?.(`Auto-detected Continuous Half-Damper on ${existing.label} (CC ${cc})`);
-        }
-        return null;
-      }
-
-      // 2. Auto-expand up to 3 pedals when an unseen standard piano pedal CC arrives
       const standard = STANDARD_PEDAL_CCS[cc];
       if (standard && current.length < 3 && rawValue > 10) {
         const nextId = (current.length + 1) as PedalId;
-        const continuous = isIntermediate || standard.defaultContinuous;
+        const usedFns = new Set(current.map((p) => p.fn));
+        const nextFn = suggestFunctionForCc(cc, usedFns);
+        const continuous = nextFn === 'sustain';
         const newPedal: PedalConfig = {
           id: nextId,
           label: `Pedal ${nextId}`,
           hardwareTag: continuous ? 'Continuous' : 'Switch',
-          fn: standard.fn,
+          fn: nextFn,
           cc,
           invert: false,
           continuous,
+          source: incomingSource,
           autoDetected: true,
         };
         const updated = [...current, newPedal];
         pedalsRef.current = updated;
         setPedals(updated);
-        onNotify?.(`Detected Pedal ${nextId}: ${standard.label} (CC ${cc})`);
+        const sourceLabel = incomingSource === 'external' ? 'Adapter' : 'Piano';
+        onNotify?.(`Detected ${sourceLabel} pedal: ${PEDAL_FUNCTION_LABELS[nextFn]} (CC ${cc})`);
         return newPedal;
       }
 
@@ -371,7 +414,7 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
     [onNotify]
   );
 
-  // Guided Detect Pedals Wizard
+  // Guided Auto-Detect wizard
   const startPedalDetection = useCallback(() => {
     setLearningPedalId(null);
     setDetectedCandidates([]);
@@ -380,68 +423,64 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
     isDetectingRef.current = true;
   }, []);
 
-  const cancelPedalDetection = useCallback(() => {
-    setIsDetectingPedals(false);
-    isDetectingRef.current = false;
-    setDetectedCandidates([]);
-    detectedCandidatesRef.current = [];
-  }, []);
+  const recordDetectionCc = useCallback(
+    (cc: number, value: number, source: PedalInputSource) => {
+      if (cc >= 120 || IGNORED_UTILITY_CCS.has(cc)) return;
 
-  const recordDetectionCc = useCallback((cc: number, value: number) => {
-    if (cc >= 120 || IGNORED_UTILITY_CCS.has(cc)) return;
+      setDetectedCandidates((prev) => {
+        const idx = prev.findIndex((c) => c.cc === cc && c.source === source);
+        const isIntermediate = value > 0 && value < 127;
 
-    setDetectedCandidates((prev) => {
-      const idx = prev.findIndex((c) => c.cc === cc);
-      const isIntermediate = value > 0 && value < 127;
+        if (idx !== -1) {
+          const existing = prev[idx];
+          const minValue = Math.min(existing.minValue, value);
+          const maxValue = Math.max(existing.maxValue, value);
+          const sawIntermediate = existing.sawIntermediate || isIntermediate;
+          const sampleCount = existing.sampleCount + 1;
+          // Polarity: inverted if resting state is high (>=96) while pressed drops low (<=31)
+          const invert =
+            (existing.firstValue >= 96 && minValue <= 31) ||
+            (value >= 96 && minValue <= 31 && sampleCount >= 2 && existing.firstValue <= 31);
 
-      if (idx !== -1) {
-        const existing = prev[idx];
-        const minValue = Math.min(existing.minValue, value);
-        const maxValue = Math.max(existing.maxValue, value);
-        const sawIntermediate = existing.sawIntermediate || isIntermediate;
-        const sampleCount = existing.sampleCount + 1;
-        // Polarity: inverted if resting state is high (>=96) while pressed drops low (<=31)
-        const invert =
-          (existing.firstValue >= 96 && minValue <= 31) ||
-          (value >= 96 && minValue <= 31 && sampleCount >= 2 && existing.firstValue <= 31);
+          const updated: PedalDetectionCandidate = {
+            ...existing,
+            minValue,
+            maxValue,
+            lastValue: value,
+            sawIntermediate,
+            sampleCount,
+            continuous: sawIntermediate,
+            invert,
+          };
+          const next = prev.map((item, i) => (i === idx ? updated : item));
+          detectedCandidatesRef.current = next;
+          return next;
+        }
 
-        const updated: PedalDetectionCandidate = {
-          ...existing,
-          minValue,
-          maxValue,
+        if (prev.length >= 3) return prev;
+
+        const usedFns = new Set(prev.map((c) => c.suggestedFn));
+        const suggestedFn = suggestFunctionForCc(cc, usedFns);
+        const candidate: PedalDetectionCandidate = {
+          cc,
+          source,
+          firstValue: value,
+          minValue: value,
+          maxValue: value,
           lastValue: value,
-          sawIntermediate,
-          sampleCount,
-          continuous: sawIntermediate,
-          invert,
+          sawIntermediate: isIntermediate,
+          sampleCount: 1,
+          continuous: isIntermediate,
+          invert: false,
+          suggestedFn,
         };
-        const next = prev.map((item, i) => (i === idx ? updated : item));
+        const next = [...prev, candidate];
         detectedCandidatesRef.current = next;
         return next;
-      }
-
-      // Max 3 pedals
-      if (prev.length >= 3) return prev;
-
-      const usedFns = new Set(prev.map((c) => c.suggestedFn));
-      const suggestedFn = suggestFunctionForCc(cc, usedFns);
-      const candidate: PedalDetectionCandidate = {
-        cc,
-        firstValue: value,
-        minValue: value,
-        maxValue: value,
-        lastValue: value,
-        sawIntermediate: isIntermediate,
-        sampleCount: 1,
-        continuous: isIntermediate,
-        invert: false,
-        suggestedFn,
-      };
-      const next = [...prev, candidate];
-      detectedCandidatesRef.current = next;
-      return next;
-    });
-  }, []);
+      });
+    },
+    []
+  );
 
   const applyDetectedPedals = useCallback(() => {
     const candidates = detectedCandidatesRef.current;
@@ -450,7 +489,6 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
       return;
     }
 
-    // Order standard functions cleanly: Sustain -> Sostenuto -> Soft
     const fnRank: Record<PedalFunction, number> = {
       sustain: 0,
       sostenuto: 1,
@@ -461,14 +499,16 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
 
     const nextPedals: PedalConfig[] = sorted.map((c, index) => {
       const id = (index + 1) as PedalId;
+      const isContinuous = c.suggestedFn === 'sustain';
       return {
         id,
         label: `Pedal ${id}`,
-        hardwareTag: c.continuous ? 'Continuous' : 'Switch',
+        hardwareTag: isContinuous ? 'Continuous' : 'Switch',
         fn: c.suggestedFn,
         cc: c.cc,
         invert: c.invert,
-        continuous: c.continuous,
+        continuous: isContinuous,
+        source: c.source,
         autoDetected: true,
       };
     });
@@ -484,25 +524,6 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
       `Applied ${nextPedals.length} detected pedal${nextPedals.length > 1 ? 's' : ''}`
     );
   }, [cancelPedalDetection, onNotify]);
-
-  const activePreset: PedalPresetId = (() => {
-    if (pedals.length === 1 && pedals[0].fn === 'sustain') return 'single-sustain';
-    if (pedals.length === 2) {
-      const [p1, p2] = pedals;
-      if (p1.fn === 'sustain' && p2.fn === 'sostenuto') return 'concert';
-      if (p1.fn === 'sustain' && p2.fn === 'soft') return 'soft-sustain';
-      if (p1.fn === 'sostenuto' && p2.fn === 'sustain') return 'reverse';
-    }
-    if (
-      pedals.length === 3 &&
-      pedals[0].fn === 'sustain' &&
-      pedals[1].fn === 'sostenuto' &&
-      pedals[2].fn === 'soft'
-    ) {
-      return 'triple-grand';
-    }
-    return 'custom';
-  })();
 
   const syncGaugeByFunction = useCallback((fn: PedalConfig['fn'], val: number) => {
     const matched = pedalsRef.current.filter((p) => p.fn === fn);
@@ -542,13 +563,11 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
     isDetectingPedals,
     isDetectingRef,
     detectedCandidates,
-    activePreset,
     sustainCcValue,
     updatePedal,
     replacePedals,
-    addPedal,
-    removePedal,
-    applyPreset,
+    setPedalCount,
+    syncPedalsForSourceMode,
     autoDetectIncomingCc,
     startPedalDetection,
     cancelPedalDetection,

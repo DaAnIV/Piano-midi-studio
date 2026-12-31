@@ -7,7 +7,7 @@ import type {
   PedalConfig,
   PedalDetectionCandidate,
   PedalId,
-  PedalPresetId,
+  PedalSourceMode,
   PreferredMidiPorts,
   SampleEngineStatus,
   SettingsTab,
@@ -40,7 +40,6 @@ interface SettingsViewProps {
   ledState: { keys: boolean; pedal: boolean; out: boolean };
   activePianoName: string | null;
   externalPedalDeviceName: string | null;
-  activePedalDeviceName: string | null;
   activeProfileDeviceName: string | null;
   deviceProfiles: DeviceProfile[];
   sampleStatus: SampleEngineStatus;
@@ -49,11 +48,9 @@ interface SettingsViewProps {
   activeMidiOutName: string | null;
   pedals: PedalConfig[];
   pedalValues: Record<PedalId, number>;
-  activePedalPreset: PedalPresetId;
   learningPedalId: PedalId | null;
   isDetectingPedals: boolean;
   detectedCandidates: PedalDetectionCandidate[];
-  currentDamperTau: number;
   logs: MidiLogEntry[];
   onChangeTab: (tab: SettingsTab) => void;
   onSelectThemePreference: (pref: ThemePreference) => void;
@@ -62,7 +59,8 @@ interface SettingsViewProps {
   onDisconnectBle: () => void;
   onConnectUsb: () => void;
   onUpdatePortRouting: (
-    partial: Partial<{ keyboardInputId: string; pedalInputId: string; outputId: string }>
+    partial: Partial<{ keyboardInputId: string; pedalInputId: string; outputId: string }>,
+    options?: { syncSourceModeOnClear?: boolean }
   ) => void;
   onLoadDeviceProfile: (profileId: string) => void;
   onDeleteDeviceProfile: (profileId: string) => void;
@@ -71,15 +69,13 @@ interface SettingsViewProps {
   onSelectMidiOutProgram: (program: number) => void;
   onAuditionDeviceAudio: () => void;
   onAuditionMidiOut: () => void;
-  onApplyPedalPreset: (preset: Exclude<PedalPresetId, 'custom'>) => void;
+  onChangePedalSourceMode: (mode: PedalSourceMode) => void;
+  onSetPedalCount: (count: PedalId) => void;
   onUpdatePedal: (id: PedalId, partial: Partial<PedalConfig>) => void;
-  onAddPedal: () => void;
-  onRemovePedal: (id: PedalId) => void;
   onToggleLearn: (id: PedalId) => void;
   onStartPedalDetection: () => void;
   onCancelPedalDetection: () => void;
   onApplyDetectedPedals: () => void;
-  onVirtualPedalChange: (id: PedalId, value: number) => void;
   onClearLogs: () => void;
   onResetAllSettings: () => void;
 }
@@ -114,7 +110,6 @@ export function SettingsView({
   ledState,
   activePianoName,
   externalPedalDeviceName,
-  activePedalDeviceName,
   activeProfileDeviceName,
   deviceProfiles,
   sampleStatus,
@@ -123,11 +118,9 @@ export function SettingsView({
   activeMidiOutName,
   pedals,
   pedalValues,
-  activePedalPreset,
   learningPedalId,
   isDetectingPedals,
   detectedCandidates,
-  currentDamperTau,
   logs,
   onChangeTab,
   onSelectThemePreference,
@@ -143,15 +136,13 @@ export function SettingsView({
   onSelectMidiOutProgram,
   onAuditionDeviceAudio,
   onAuditionMidiOut,
-  onApplyPedalPreset,
+  onChangePedalSourceMode,
+  onSetPedalCount,
   onUpdatePedal,
-  onAddPedal,
-  onRemovePedal,
   onToggleLearn,
   onStartPedalDetection,
   onCancelPedalDetection,
   onApplyDetectedPedals,
-  onVirtualPedalChange,
   onClearLogs,
   onResetAllSettings,
 }: SettingsViewProps) {
@@ -357,13 +348,14 @@ export function SettingsView({
               ledState={ledState}
               activePianoName={activePianoName}
               externalPedalDeviceName={externalPedalDeviceName}
-              pianoPedalCount={pedals.length}
+              pedalSourceMode={settings.pedalSourceMode}
               activeProfileDeviceName={activeProfileDeviceName}
               deviceProfiles={deviceProfiles}
               onConnectBle={onConnectBle}
               onDisconnectBle={onDisconnectBle}
               onConnectUsb={onConnectUsb}
               onUpdatePortRouting={onUpdatePortRouting}
+              onOpenPedalSettings={() => onChangeTab('pedals')}
               onLoadDeviceProfile={onLoadDeviceProfile}
               onDeleteDeviceProfile={onDeleteDeviceProfile}
             />
@@ -400,24 +392,25 @@ export function SettingsView({
           <DualPedalEngine
             pedals={pedals}
             pedalValues={pedalValues}
-            activePreset={activePedalPreset}
             learningPedalId={learningPedalId}
             isDetectingPedals={isDetectingPedals}
             detectedCandidates={detectedCandidates}
             activePianoName={activePianoName}
             externalPedalDeviceName={externalPedalDeviceName}
-            activePedalDeviceName={activePedalDeviceName}
+            usbConnected={usbConnected}
+            midiInputs={midiInputs}
+            selectedPorts={selectedPorts}
+            preferredPorts={preferredPorts}
             settings={settings}
-            currentDamperTau={currentDamperTau}
-            onApplyPreset={onApplyPedalPreset}
+            onConnectUsb={onConnectUsb}
+            onUpdatePortRouting={onUpdatePortRouting}
+            onChangePedalSourceMode={onChangePedalSourceMode}
+            onSetPedalCount={onSetPedalCount}
             onUpdatePedal={onUpdatePedal}
-            onAddPedal={onAddPedal}
-            onRemovePedal={onRemovePedal}
             onToggleLearn={onToggleLearn}
             onStartPedalDetection={onStartPedalDetection}
             onCancelPedalDetection={onCancelPedalDetection}
             onApplyDetectedPedals={onApplyDetectedPedals}
-            onVirtualPedalChange={onVirtualPedalChange}
             onUpdateSettings={onUpdateSettings}
           />
         </div>
