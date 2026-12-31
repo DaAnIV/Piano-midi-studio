@@ -16,6 +16,7 @@ import type {
   ThemeMode,
   ThemePreference,
 } from '../types/midi';
+import { hasCustomPedalRouting, shouldSendMidiThru } from '../services/midiManager';
 import { DualPedalEngine } from './DualPedalEngine';
 import { MidiConnectionsPanel } from './MidiConnectionsPanel';
 import { MidiMonitor } from './MidiMonitor';
@@ -375,6 +376,18 @@ export function SettingsView({
             sampleProgress={sampleProgress}
             settings={settings}
             activeMidiOutName={activeMidiOutName}
+            isAutoSamePianoThruActive={shouldSendMidiThru({
+              liveMode: 'hw-thru',
+              fromHardwarePiano: true,
+              isSameOutputAsPiano: true,
+              samePianoThruMode: 'auto',
+              hasExternalPedalPort:
+                Boolean(externalPedalDeviceName) && settings.pedalSourceMode !== 'piano',
+              hasCustomPedalRouting: hasCustomPedalRouting(pedals),
+              transpose: settings.transpose,
+              velocityCurve: settings.velocityCurve,
+              midiOutProgram: settings.midiOutProgram,
+            })}
             onUpdateSettings={onUpdateSettings}
             onSelectSoundPreset={onSelectSoundPreset}
             onSelectMidiOutProgram={onSelectMidiOutProgram}

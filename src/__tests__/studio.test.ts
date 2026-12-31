@@ -9,7 +9,15 @@ import {
   updatePedalConfig,
 } from '../hooks/useDualPedals';
 import { buildSteps } from '../hooks/useTrainingSession';
-import { isSameMidiDeviceName, resolveAutoPortRouting } from '../services/midiManager';
+import {
+  hasCustomPedalRouting,
+  isDedicatedExternalPedalPort,
+  isKnownKeyboardPort,
+  isSameMidiDeviceName,
+  migrateLegacySamePianoThruMode,
+  resolveAutoPortRouting,
+  shouldSendMidiThru,
+} from '../services/midiManager';
 import type { MidiPortInfo, PedalConfig, RecordingTake } from '../types/midi';
 import type { ScoreNote, TrainingPiece } from '../types/training';
 import {
@@ -217,6 +225,118 @@ describe('MIDI port routing', () => {
     expect(routedWithBle.keyboardInputId).toBe('');
     expect(routedWithBle.pedalInputId).toBe('usb-pedal');
     expect(routedWithBle.outputId).toBe('');
+  });
+
+  test('normalizes underscores and slashes in port names without misclassifying Akai MPC', () => {
+    expect(isDedicatedExternalPedalPort({ name: 'DOREMiDi_MPC10', manufacturer: '' })).toBe(true);
+    expect(isDedicatedExternalPedalPort({ name: 'MPC_10', manufacturer: '' })).toBe(true);
+    expect(isKnownKeyboardPort({ name: 'Roland_FP10', manufacturer: '' })).toBe(true);
+    expect(isDedicatedExternalPedalPort({ name: 'Roland_FP10', manufacturer: '' })).toBe(false);
+    expect(isKnownKeyboardPort({ name: 'Akai MPC Live', manufacturer: 'Akai' })).toBe(true);
+    expect(isDedicatedExternalPedalPort({ name: 'Akai MPC Live', manufacturer: 'Akai' })).toBe(
+      false
+    );
+  });
+
+  test('detects custom pedal routing beyond default single sustain CC 64', () => {
+    expect(hasCustomPedalRouting([{ fn: 'sustain', cc: 64, invert: false }])).toBe(false);
+    expect(
+      hasCustomPedalRouting([
+        { fn: 'sustain', cc: 64, invert: false },
+        { fn: 'off', cc: 66, invert: false },
+      ])
+    ).toBe(false);
+    expect(
+      hasCustomPedalRouting([
+        { fn: 'sustain', cc: 64, invert: false },
+        { fn: 'sostenuto', cc: 66, invert: false },
+      ])
+    ).toBe(true);
+    expect(hasCustomPedalRouting([{ fn: 'sostenuto', cc: 66, invert: false }])).toBe(true);
+    expect(hasCustomPedalRouting([{ fn: 'soft', cc: 67, invert: false }])).toBe(true);
+    expect(hasCustomPedalRouting([{ fn: 'sustain', cc: 64, invert: true }])).toBe(true);
+    expect(hasCustomPedalRouting([{ fn: 'sustain', cc: 21, invert: false }])).toBe(true);
+  });
+
+  test('evaluates shouldSendMidiThru across auto, on, off, playback, and transforms', () => {
+    const base = {
+      liveMode: 'hw-thru' as const,
+      fromHardwarePiano: true,
+      isSameOutputAsPiano: true,
+      samePianoThruMode: 'auto' as const,
+      hasExternalPedalPort: false,
+      hasCustomPedalRouting: false,
+      transpose: 0,
+      velocityCurve: 'normal' as const,
+      midiOutProgram: 0,
+    };
+
+    // Standalone same-piano with no transforms suppresses self-echo in auto mode
+    expect(shouldSendMidiThru(base)).toBe(false);
+
+    // Roland FP-10 + DOREMiDi MPC-10 enables thru in hw-thru and hybrid, never in app-audio
+    expect(shouldSendMidiThru({ ...base, hasExternalPedalPort: true })).toBe(true);
+    expect(
+      shouldSendMidiThru({ ...base, liveMode: 'hybrid', hasExternalPedalPort: true })
+    ).toBe(true);
+    expect(
+      shouldSendMidiThru({ ...base, liveMode: 'app-audio', hasExternalPedalPort: true })
+    ).toBe(false);
+
+    // Standalone piano with transforms enables thru automatically
+    expect(shouldSendMidiThru({ ...base, hasCustomPedalRouting: true })).toBe(true);
+    expect(shouldSendMidiThru({ ...base, transpose: 2 })).toBe(true);
+    expect(shouldSendMidiThru({ ...base, velocityCurve: 'heavy' })).toBe(true);
+    expect(shouldSendMidiThru({ ...base, midiOutProgram: 4 })).toBe(true);
+
+    // Explicit off suppresses live keyboard echo, while external/transformed pedals and playback still send
+    expect(
+      shouldSendMidiThru({
+        ...base,
+        samePianoThruMode: 'off',
+        hasExternalPedalPort: true,
+      })
+    ).toBe(false);
+    expect(
+      shouldSendMidiThru({
+        ...base,
+        samePianoThruMode: 'off',
+        fromHardwarePiano: false,
+      })
+    ).toBe(true);
+    expect(
+      shouldSendMidiThru({
+        ...base,
+        samePianoThruMode: 'off',
+        isTransformedPedal: true,
+      })
+    ).toBe(true);
+
+    // Explicit on forces thru in hw-thru/hybrid, stays false in app-audio
+    expect(shouldSendMidiThru({ ...base, samePianoThruMode: 'on' })).toBe(true);
+    expect(
+      shouldSendMidiThru({ ...base, liveMode: 'hybrid', samePianoThruMode: 'on' })
+    ).toBe(true);
+    expect(
+      shouldSendMidiThru({ ...base, liveMode: 'app-audio', samePianoThruMode: 'on' })
+    ).toBe(false);
+
+    // Separate MIDI output always receives thru
+    expect(shouldSendMidiThru({ ...base, isSameOutputAsPiano: false })).toBe(true);
+  });
+
+  test('migrates legacy echoKeyboardToSamePiano setting cleanly', () => {
+    expect(migrateLegacySamePianoThruMode({ echoKeyboardToSamePiano: false })).toBe('auto');
+    expect(migrateLegacySamePianoThruMode({ echoKeyboardToSamePiano: true })).toBe('on');
+    expect(migrateLegacySamePianoThruMode({})).toBe('auto');
+    expect(
+      migrateLegacySamePianoThruMode({
+        samePianoThruMode: 'off',
+        echoKeyboardToSamePiano: true,
+      })
+    ).toBe('off');
+    expect(migrateLegacySamePianoThruMode({ samePianoThruMode: 'auto' })).toBe('auto');
+    expect(migrateLegacySamePianoThruMode({ samePianoThruMode: 'on' })).toBe('on');
   });
 });
 

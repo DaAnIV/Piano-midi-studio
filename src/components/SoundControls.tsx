@@ -1,5 +1,6 @@
 import { Volume2 } from 'lucide-react';
 import type {
+  SamePianoThruMode,
   SampleEngineStatus,
   SoundPresetId,
   StudioSettings,
@@ -16,6 +17,7 @@ interface SoundControlsProps {
   sampleProgress: number;
   settings: StudioSettings;
   activeMidiOutName: string | null;
+  isAutoSamePianoThruActive: boolean;
   onUpdateSettings: (partial: Partial<StudioSettings>) => void;
   onSelectSoundPreset: (preset: SoundPresetId) => void;
   onSelectMidiOutProgram: (program: number) => void;
@@ -28,6 +30,7 @@ export function SoundControls({
   sampleProgress,
   settings,
   activeMidiOutName,
+  isAutoSamePianoThruActive,
   onUpdateSettings,
   onSelectSoundPreset,
   onSelectMidiOutProgram,
@@ -238,32 +241,54 @@ export function SoundControls({
             device.
           </p>
 
-          <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-200/80 pt-3.5 dark:border-[#1f2636]">
+          <div className="mt-4 flex flex-col gap-3 border-t border-slate-200/80 pt-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-[#1f2636]">
             <div>
               <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Echo Keys Back to Same Piano
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Keep Off for Roland FP-10 &amp; Local-On pianos to prevent doubled/flanged notes
+                {settings.samePianoThruMode === 'auto'
+                  ? isAutoSamePianoThruActive
+                    ? 'Auto (Active): sending keys & pedals to MIDI Out so external pedals, Sostenuto, transpose, velocity, or custom MIDI sound work on your piano'
+                    : 'Auto (No Self-Echo): prevents doubled notes on Local-On pianos; turns on automatically with external pedals, Sostenuto, transpose, velocity, or custom MIDI sound'
+                  : settings.samePianoThruMode === 'on'
+                    ? 'Always On: sends all played keys & pedals to MIDI Out even when input and output are the same piano'
+                    : 'Off: suppresses keyboard note echo to the same piano (external pedal CCs still route to MIDI Out)'}
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.echoKeyboardToSamePiano}
-              onClick={() =>
-                onUpdateSettings({
-                  echoKeyboardToSamePiano: !settings.echoKeyboardToSamePiano,
-                })
-              }
-              className={`min-h-[38px] whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
-                settings.echoKeyboardToSamePiano
-                  ? 'border-amber-400/70 bg-amber-50 text-amber-800 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200'
-                  : 'border-slate-300 bg-white text-slate-600 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-400'
-              }`}
+            <div
+              role="radiogroup"
+              aria-label="Echo keys back to same piano"
+              className="grid shrink-0 grid-cols-3 rounded-xl border border-slate-200 bg-slate-100 p-0.5 sm:inline-flex dark:border-[#232b3d] dark:bg-[#0a0c10]"
             >
-              {settings.echoKeyboardToSamePiano ? 'Echo On' : 'No Self-Echo'}
-            </button>
+              {(
+                [
+                  { id: 'auto', label: 'Auto' },
+                  { id: 'on', label: 'On' },
+                  { id: 'off', label: 'Off' },
+                ] as const satisfies ReadonlyArray<{ id: SamePianoThruMode; label: string }>
+              ).map((option) => {
+                const active = settings.samePianoThruMode === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => onUpdateSettings({ samePianoThruMode: option.id })}
+                    className={`min-h-[36px] whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
+                      active
+                        ? option.id === 'on' || (option.id === 'auto' && isAutoSamePianoThruActive)
+                          ? 'bg-white text-amber-800 shadow-xs dark:bg-amber-500/20 dark:text-amber-200 dark:shadow-none'
+                          : 'bg-white text-slate-900 shadow-xs dark:bg-[#1e2638] dark:text-slate-100 dark:shadow-none'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>

@@ -39,7 +39,22 @@ export function useWebMidi({
   }, [onIncomingMidi]);
 
   useEffect(() => {
+    const wasEmulated = hwSostEmulRef.current;
     hwSostEmulRef.current = hwSostenutoEmulation;
+    if (wasEmulated && !hwSostenutoEmulation && hwSostActiveRef.current) {
+      for (const pendingNote of hwSostPendingOffRef.current) {
+        if (!hwHeldNotesRef.current.has(pendingNote)) {
+          managerRef.current?.sendMidiOut([0x80, pendingNote, 0]);
+        }
+      }
+      if (hwSostSentNativeRef.current) {
+        managerRef.current?.sendMidiOut([0xb0, 66, 0]);
+        hwSostSentNativeRef.current = false;
+      }
+      hwSostActiveRef.current = false;
+      hwSostPendingOffRef.current.clear();
+      hwSostCapturedRef.current.clear();
+    }
   }, [hwSostenutoEmulation]);
 
   useEffect(() => {
@@ -116,6 +131,7 @@ export function useWebMidi({
   const hwSostCapturedRef = useRef<Set<number>>(new Set());
   const hwSostPendingOffRef = useRef<Set<number>>(new Set());
   const hwSostActiveRef = useRef(false);
+  const hwSostSentNativeRef = useRef(false);
   const localControlMutedRef = useRef(false);
 
   const appendLog = useCallback((source: MidiSource | 'out' | 'sys', message: string) => {
@@ -234,11 +250,26 @@ export function useWebMidi({
         hwSostActiveRef.current = isOn;
         if (!wasOn && isOn) {
           hwSostCapturedRef.current = new Set(hwHeldNotesRef.current);
+          if (hwSostCapturedRef.current.size === 0) {
+            hwSostSentNativeRef.current = true;
+            sendRawOut([0xb0, 66, 127]);
+          } else {
+            hwSostSentNativeRef.current = false;
+            if (managerRef.current?.hasHardwareOutput()) {
+              pulseLed('out');
+            }
+          }
         } else if (wasOn && !isOn) {
           for (const pendingNote of hwSostPendingOffRef.current) {
             if (!hwHeldNotesRef.current.has(pendingNote)) {
               sendRawOut([0x80, pendingNote, 0]);
             }
+          }
+          if (hwSostSentNativeRef.current) {
+            hwSostSentNativeRef.current = false;
+            sendRawOut([0xb0, 66, 0]);
+          } else if (hwSostPendingOffRef.current.size === 0 && managerRef.current?.hasHardwareOutput()) {
+            pulseLed('out');
           }
           hwSostPendingOffRef.current.clear();
           hwSostCapturedRef.current.clear();
@@ -247,7 +278,7 @@ export function useWebMidi({
         sendRawOut([0xb0, 66, isOn ? 127 : 0]);
       }
     },
-    [sendRawOut]
+    [pulseLed, sendRawOut]
   );
 
   const sendHardwarePanic = useCallback(() => {
@@ -255,6 +286,7 @@ export function useWebMidi({
     hwSostCapturedRef.current.clear();
     hwSostPendingOffRef.current.clear();
     hwSostActiveRef.current = false;
+    hwSostSentNativeRef.current = false;
     sendRawOut([0xb0, 64, 0]);
     sendRawOut([0xb0, 66, 0]);
     sendRawOut([0xb0, 67, 0]);

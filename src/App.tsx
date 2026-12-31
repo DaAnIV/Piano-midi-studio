@@ -25,7 +25,12 @@ import { useRecorder } from './hooks/useRecorder';
 import { useTrainingSession } from './hooks/useTrainingSession';
 import { useVisualKeyboard } from './hooks/useVisualKeyboard';
 import { useWebMidi } from './hooks/useWebMidi';
-import { isSameMidiDeviceName } from './services/midiManager';
+import {
+  hasCustomPedalRouting,
+  isSameMidiDeviceName,
+  migrateLegacySamePianoThruMode,
+  shouldSendMidiThru,
+} from './services/midiManager';
 import type {
   KeyboardVisualState,
   KeyboardZoomMode,
@@ -95,10 +100,24 @@ const DEFAULT_SETTINGS: StudioSettings = {
   tuningHz: 440,
   hwSostenutoEmulation: true,
   mutePianoLocalControl: true,
-  echoKeyboardToSamePiano: false,
+  samePianoThruMode: 'auto',
   waitForNote: true,
   midiOutProgram: 0,
 };
+
+function hydrateStudioSettings(
+  raw: Partial<StudioSettings> & { echoKeyboardToSamePiano?: unknown }
+): StudioSettings {
+  const { echoKeyboardToSamePiano, ...rest } = raw;
+  return {
+    ...DEFAULT_SETTINGS,
+    ...rest,
+    samePianoThruMode: migrateLegacySamePianoThruMode({
+      samePianoThruMode: rest.samePianoThruMode,
+      echoKeyboardToSamePiano,
+    }),
+  };
+}
 
 function liveModeToPlaybackTarget(mode: LivePlayMode): 'piano' | 'device' | 'both' {
   if (mode === 'hw-thru') return 'piano';
@@ -129,7 +148,9 @@ export default function App() {
     try {
       const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
       if (raw) {
-        return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<StudioSettings>) };
+        return hydrateStudioSettings(
+          JSON.parse(raw) as Partial<StudioSettings> & { echoKeyboardToSamePiano?: unknown }
+        );
       }
     } catch {
       // Ignore storage errors
@@ -432,8 +453,7 @@ export default function App() {
         profileExplicitlySetSourceRef.current = true;
       }
       setSettings({
-        ...DEFAULT_SETTINGS,
-        ...existing.settings,
+        ...hydrateStudioSettings(existing.settings),
         pedalSourceMode: inferredPedalSourceMode,
         liveMode: settingsRef.current.liveMode,
         theme: settingsRef.current.theme,
@@ -512,6 +532,11 @@ export default function App() {
   const activeTrainingVisualNotesRef = useRef<Set<number>>(new Set());
   const trainingNoteTimersRef = useRef<Map<number, number>>(new Map());
   const recentlySentMidiOutAtRef = useRef<Map<number, number>>(new Map());
+  const sentThruNotesRef = useRef<Set<number>>(new Set());
+  const externalPedalDeviceNameRef = useRef<string | null>(externalPedalDeviceName);
+  useEffect(() => {
+    externalPedalDeviceNameRef.current = externalPedalDeviceName;
+  }, [externalPedalDeviceName]);
 
   const activeMidiOutName =
     midi.midiOutputs.find((o) => o.id === midi.selectedPorts.outputId)?.name ??
@@ -541,7 +566,7 @@ export default function App() {
     trainingPlaybackTargetRef.current = trainingPlaybackTarget;
   }, [trainingPlaybackTarget]);
 
-  const { setLocalControl } = midi;
+  const { sendThruNote, setLocalControl } = midi;
   const { allNotesOff: audioAllNotesOff } = audio;
   const { allNotesOff: visualAllNotesOff } = visualKb;
 
@@ -550,8 +575,13 @@ export default function App() {
     visualAllNotesOff();
     if (settings.liveMode === 'hw-thru') {
       audioAllNotesOff();
+    } else if (settings.liveMode === 'app-audio' && sentThruNotesRef.current.size > 0) {
+      for (const note of sentThruNotesRef.current) {
+        sendThruNote(note, 0);
+      }
+      sentThruNotesRef.current.clear();
     }
-  }, [audioAllNotesOff, settings.liveMode, visualAllNotesOff]);
+  }, [audioAllNotesOff, sendThruNote, settings.liveMode, visualAllNotesOff]);
 
   // Mute connected piano's built-in speakers via MIDI CC 122 (Local Control Off) in Device Audio mode,
   // and restore Local Control On automatically when switching modes or disconnecting.
@@ -664,7 +694,7 @@ export default function App() {
     setDamper: visualSetDamper,
     setSostenuto: visualSetSostenuto,
   } = visualKb;
-  const { sendThruNote, sendRawOut, sendThruSostenuto } = midi;
+  const { sendRawOut, sendThruSostenuto } = midi;
   const { pedalsRef, setPedalValues } = dualPedals;
 
   const dispatchNote = useCallback(
@@ -672,11 +702,19 @@ export default function App() {
       const clampedNote = Math.max(21, Math.min(108, note));
       const mode = settingsRef.current.liveMode;
       const playLocal = mode === 'app-audio' || mode === 'hybrid';
-      const suppressSelfEcho =
-        fromHardwarePiano &&
-        isSameOutputAsPianoRef.current &&
-        !settingsRef.current.echoKeyboardToSamePiano;
-      const sendThru = (mode === 'hw-thru' || mode === 'hybrid') && !suppressSelfEcho;
+      const sendThru = shouldSendMidiThru({
+        liveMode: mode,
+        fromHardwarePiano,
+        isSameOutputAsPiano: isSameOutputAsPianoRef.current,
+        samePianoThruMode: settingsRef.current.samePianoThruMode,
+        hasExternalPedalPort:
+          Boolean(externalPedalDeviceNameRef.current) &&
+          settingsRef.current.pedalSourceMode !== 'piano',
+        hasCustomPedalRouting: hasCustomPedalRouting(pedalsRef.current),
+        transpose: settingsRef.current.transpose,
+        velocityCurve: settingsRef.current.velocityCurve,
+        midiOutProgram: settingsRef.current.midiOutProgram,
+      });
 
       if (velocity > 0) {
         if (playLocal) {
@@ -685,6 +723,7 @@ export default function App() {
           visualNoteOn(clampedNote);
         }
         if (sendThru) {
+          sentThruNotesRef.current.add(clampedNote);
           recentlySentMidiOutAtRef.current.set(clampedNote, performance.now());
           sendThruNote(clampedNote, velocity);
         }
@@ -700,23 +739,41 @@ export default function App() {
         } else {
           visualNoteOff(clampedNote);
         }
-        if (sendThru) sendThruNote(clampedNote, 0);
+        if (sendThru || sentThruNotesRef.current.has(clampedNote)) {
+          sentThruNotesRef.current.delete(clampedNote);
+          sendThruNote(clampedNote, 0);
+        }
         if (!skipRecord) recordEventRef.current(0x80, clampedNote, 0);
       }
     },
-    [audioNoteOff, audioNoteOn, sendThruNote, visualNoteOff, visualNoteOn]
+    [audioNoteOff, audioNoteOn, pedalsRef, sendThruNote, visualNoteOff, visualNoteOn]
   );
 
   const dispatchPedalFunction = useCallback(
-    (fn: PedalFunction, value: number, skipRecord = false, fromHardwarePiano = false) => {
+    (
+      fn: PedalFunction,
+      value: number,
+      skipRecord = false,
+      fromHardwarePiano = false,
+      isTransformedPedal = false
+    ) => {
       const v = Math.max(0, Math.min(127, Math.round(value)));
       const mode = settingsRef.current.liveMode;
       const playLocal = mode === 'app-audio' || mode === 'hybrid';
-      const suppressSelfEcho =
-        fromHardwarePiano &&
-        isSameOutputAsPianoRef.current &&
-        !settingsRef.current.echoKeyboardToSamePiano;
-      const sendThru = (mode === 'hw-thru' || mode === 'hybrid') && !suppressSelfEcho;
+      const sendThru = shouldSendMidiThru({
+        liveMode: mode,
+        fromHardwarePiano,
+        isSameOutputAsPiano: isSameOutputAsPianoRef.current,
+        samePianoThruMode: settingsRef.current.samePianoThruMode,
+        hasExternalPedalPort:
+          Boolean(externalPedalDeviceNameRef.current) &&
+          settingsRef.current.pedalSourceMode !== 'piano',
+        hasCustomPedalRouting: hasCustomPedalRouting(pedalsRef.current),
+        transpose: settingsRef.current.transpose,
+        velocityCurve: settingsRef.current.velocityCurve,
+        midiOutProgram: settingsRef.current.midiOutProgram,
+        isTransformedPedal,
+      });
 
       if (fn === 'sustain') {
         const effVal = settingsRef.current.halfDamperEnabled ? v : v >= 64 ? 127 : 0;
@@ -747,6 +804,7 @@ export default function App() {
       audioSetDamper,
       audioSetSoft,
       audioSetSostenuto,
+      pedalsRef,
       sendRawOut,
       sendThruSostenuto,
       visualSetDamper,
@@ -875,25 +933,34 @@ export default function App() {
             dualPedals.setPedalValues((prev) =>
               prev[p.id] === val ? prev : { ...prev, [p.id]: val }
             );
-            dispatchPedalFunction(p.fn, val, false, isFromPianoPort);
+            const targetCc = p.fn === 'sustain' ? 64 : p.fn === 'sostenuto' ? 66 : 67;
+            const isTransformedPedal =
+              p.invert ||
+              p.cc !== targetCc ||
+              (p.fn === 'sostenuto' && settingsRef.current.hwSostenutoEmulation);
+            dispatchPedalFunction(p.fn, val, false, isFromPianoPort, isTransformedPedal);
           }
         }
 
         midi.appendLog(source, describeMidiMessage(data));
 
         const mode = settingsRef.current.liveMode;
-        const suppressSelfEcho =
-          isFromPianoPort &&
-          isSameOutputAsPianoRef.current &&
-          !settingsRef.current.echoKeyboardToSamePiano;
         const isIgnoredStandardPedalCc =
           !sourceAllowed && (d1 === 64 || d1 === 66 || d1 === 67);
-        if (
-          !matched &&
-          !isIgnoredStandardPedalCc &&
-          !suppressSelfEcho &&
-          (mode === 'hw-thru' || mode === 'hybrid')
-        ) {
+        const sendUnmatchedThru = shouldSendMidiThru({
+          liveMode: mode,
+          fromHardwarePiano: isFromPianoPort,
+          isSameOutputAsPiano: isSameOutputAsPianoRef.current,
+          samePianoThruMode: settingsRef.current.samePianoThruMode,
+          hasExternalPedalPort:
+            Boolean(externalPedalDeviceNameRef.current) &&
+            settingsRef.current.pedalSourceMode !== 'piano',
+          hasCustomPedalRouting: hasCustomPedalRouting(dualPedals.pedalsRef.current),
+          transpose: settingsRef.current.transpose,
+          velocityCurve: settingsRef.current.velocityCurve,
+          midiOutProgram: settingsRef.current.midiOutProgram,
+        });
+        if (!matched && !isIgnoredStandardPedalCc && sendUnmatchedThru) {
           midi.sendRawOut([status, d1, d2]);
         }
       }
@@ -935,6 +1002,7 @@ export default function App() {
   const handlePanic = useCallback(() => {
     clearAuditionTimers();
     activeHardwareNoteMapRef.current.clear();
+    sentThruNotesRef.current.clear();
     training.stopPractice(false);
     recorder.stopPlayback();
     audio.allNotesOff();
@@ -1086,8 +1154,7 @@ export default function App() {
         profileExplicitlySetSourceRef.current = true;
       }
       setSettings({
-        ...DEFAULT_SETTINGS,
-        ...profile.settings,
+        ...hydrateStudioSettings(profile.settings),
         pedalSourceMode: inferredPedalSourceMode,
         theme: settingsRef.current.theme,
         keyboardZoom: settingsRef.current.keyboardZoom,

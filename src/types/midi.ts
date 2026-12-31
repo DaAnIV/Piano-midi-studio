@@ -101,6 +101,8 @@ export interface PreferredMidiPorts {
   outputName: string;
 }
 
+export type SamePianoThruMode = 'auto' | 'on' | 'off';
+
 export interface StudioSettings {
   theme: ThemeMode;
   keyboardZoom: KeyboardZoomMode;
@@ -118,7 +120,7 @@ export interface StudioSettings {
   tuningHz: number;
   hwSostenutoEmulation: boolean;
   mutePianoLocalControl: boolean;
-  echoKeyboardToSamePiano: boolean;
+  samePianoThruMode: SamePianoThruMode;
   waitForNote: boolean;
   midiOutProgram: number;
 }

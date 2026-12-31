@@ -1,4 +1,12 @@
-import type { MidiPortInfo, MidiSource, PreferredMidiPorts } from '../types/midi';
+import type {
+  LivePlayMode,
+  MidiPortInfo,
+  MidiSource,
+  PedalConfig,
+  PreferredMidiPorts,
+  SamePianoThruMode,
+  VelocityCurve,
+} from '../types/midi';
 import { encodeBleMidiPacket, parseBleMidiPacket } from '../utils/midiProtocol';
 
 const BLE_MIDI_SERVICE_UUID = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
@@ -44,17 +52,77 @@ const DEDICATED_EXTERNAL_PEDAL_PORT_PATTERN =
 
 const STANDARD_PEDAL_CCS = new Set([64, 66, 67]);
 
+function normalizePortMatchText(port: Pick<MidiPortInfo, 'name' | 'manufacturer'>): string {
+  return `${port.name} ${port.manufacturer}`.replace(/[_/]+/g, ' ').trim();
+}
+
 export function isKnownKeyboardPort(port: Pick<MidiPortInfo, 'name' | 'manufacturer'>): boolean {
-  const combined = `${port.name} ${port.manufacturer}`.trim();
-  return KNOWN_KEYBOARD_PORT_PATTERN.test(combined);
+  return KNOWN_KEYBOARD_PORT_PATTERN.test(normalizePortMatchText(port));
 }
 
 export function isDedicatedExternalPedalPort(
   port: Pick<MidiPortInfo, 'name' | 'manufacturer'>
 ): boolean {
   if (isKnownKeyboardPort(port)) return false;
-  const combined = `${port.name} ${port.manufacturer}`.trim();
-  return DEDICATED_EXTERNAL_PEDAL_PORT_PATTERN.test(combined);
+  return DEDICATED_EXTERNAL_PEDAL_PORT_PATTERN.test(normalizePortMatchText(port));
+}
+
+export function hasCustomPedalRouting(
+  pedals: ReadonlyArray<Pick<PedalConfig, 'fn' | 'cc' | 'invert'>>
+): boolean {
+  const active = pedals.filter((p) => p.fn !== 'off');
+  if (active.length > 1) return true;
+  return active.some(
+    (p) =>
+      p.fn === 'sostenuto' ||
+      p.fn === 'soft' ||
+      p.invert ||
+      (p.fn === 'sustain' && p.cc !== 64)
+  );
+}
+
+export function shouldSendMidiThru(params: {
+  liveMode: LivePlayMode;
+  fromHardwarePiano: boolean;
+  isSameOutputAsPiano: boolean;
+  samePianoThruMode: SamePianoThruMode;
+  hasExternalPedalPort: boolean;
+  hasCustomPedalRouting: boolean;
+  transpose: number;
+  velocityCurve: VelocityCurve;
+  midiOutProgram: number;
+  isTransformedPedal?: boolean;
+}): boolean {
+  if (params.liveMode !== 'hw-thru' && params.liveMode !== 'hybrid') return false;
+  if (!params.fromHardwarePiano || !params.isSameOutputAsPiano || params.isTransformedPedal) {
+    return true;
+  }
+  if (params.samePianoThruMode === 'on') return true;
+  if (params.samePianoThruMode === 'off') return false;
+  return (
+    params.hasExternalPedalPort ||
+    params.hasCustomPedalRouting ||
+    params.transpose !== 0 ||
+    params.velocityCurve !== 'normal' ||
+    params.midiOutProgram !== 0
+  );
+}
+
+export function migrateLegacySamePianoThruMode(raw: {
+  samePianoThruMode?: unknown;
+  echoKeyboardToSamePiano?: unknown;
+}): SamePianoThruMode {
+  if (
+    raw.samePianoThruMode === 'auto' ||
+    raw.samePianoThruMode === 'on' ||
+    raw.samePianoThruMode === 'off'
+  ) {
+    return raw.samePianoThruMode;
+  }
+  if (raw.echoKeyboardToSamePiano === true) {
+    return 'on';
+  }
+  return 'auto';
 }
 
 export function classifyIncomingMidiSource(
