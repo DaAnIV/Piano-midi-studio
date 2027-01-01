@@ -2,7 +2,7 @@ import type { HandFilter, NoteGradeStatus, PracticeMeasureSummary, PracticeRunRe
 
 type PassMetadata = Pick<PracticeRunRecord,
   'id' | 'pieceId' | 'pieceTitle' | 'mode' | 'handFilter' | 'measureStart' | 'measureEnd' |
-  'sessionId' | 'passNumber' | 'startTempoScale' | 'tempoScale' | 'finishReason' | 'completedAt' | 'activeDays'
+  'sessionId' | 'passNumber' | 'startTempoScale' | 'tempoScale' | 'finishReason' | 'completedAt' | 'activeDays' | 'guidedPracticeId' | 'guidedTargetPct'
 >;
 
 export function gradePracticePass(

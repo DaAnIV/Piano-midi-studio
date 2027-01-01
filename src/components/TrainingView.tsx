@@ -1,3 +1,4 @@
+import { GuidedPracticePanel, type GuidedPracticeTransport } from './GuidedPracticePanel';
 import { ScoreLibrary, type ScoreLibraryControls } from './ScoreLibrary';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
 import { isIosShell, keepScreenAwake } from '../platform/capacitorEnvironment';
@@ -58,6 +59,8 @@ import { TrainingReportPanel } from './TrainingReportPanel';
 type StandDocument = 'score' | 'reference';
 
 interface TrainingViewProps {
+  configureGuidedPractice: GuidedPracticeTransport['configure'];
+  restoreManualPractice: GuidedPracticeTransport['restore'];
   keyboardTranspose: number;
   annotationStorage: StandInkStore;
   hasStandMidi: boolean;
@@ -134,6 +137,8 @@ const noGradeStatuses: Record<string, NoteGradeStatus> = {};
 const noGradeTargets = new Set<string>();
 
 export function TrainingView({
+  configureGuidedPractice,
+  restoreManualPractice,
   keyboardTranspose,
   annotationStorage,
   hasStandMidi,
@@ -205,6 +210,7 @@ export function TrainingView({
   const [autoFollow, setAutoFollow] = useState(false);
   const [referenceInkId, setReferenceInkId] = useState('');
   const ink = useStandInk(annotationStorage, stand === 'reference' ? referenceInkId : activePiece.id);
+  const [guidedActive, setGuidedActive] = useState(false);
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [heatmapMeasures, setHeatmapMeasures] = useState<PracticeMeasureSummary[]>([]);
   const [measureReview, setMeasureReview] = useState<MeasureReview | null>(null);
@@ -831,7 +837,7 @@ export function TrainingView({
           </div>
         </dialog>
       )}
-      {phoneLayout && (
+      {phoneLayout && !guidedActive && (
         <section
           ref={phoneTransportRef}
           aria-label="Phone practice controls"
@@ -879,7 +885,7 @@ export function TrainingView({
           const dropped = e.dataTransfer.files?.[0];
           if (dropped) void handleIncomingFile(dropped);
         }}
-        hidden={compactPractice}
+        hidden={compactPractice || guidedActive}
         className={`min-w-0 rounded-2xl border bg-white p-4 shadow-xs transition-colors sm:p-5 dark:bg-[#11151e] dark:shadow-none ${
           isDragging
             ? 'border-sky-500 ring-2 ring-sky-500/20 dark:border-sky-400'
@@ -1106,6 +1112,29 @@ export function TrainingView({
         )}
       </section>
 
+      <GuidedPracticePanel
+        settings={practiceSettings}
+        activeMeasure={activeMeasure}
+        totalMeasures={activePiece.totalMeasures}
+        history={pieceHistory}
+        lastPass={lastRunReport}
+        isPracticing={isPracticing}
+        isListening={isPlayingPiece}
+        isPaused={navigation.isPaused}
+        countInBeat={countInBeat}
+        beat={tempoBeat}
+        onActive={setGuidedActive}
+        transport={{
+          configure: configureGuidedPractice,
+          restore: restoreManualPractice,
+          practice: onStartPractice,
+          stopPractice: onStopPractice,
+          listen: onStartListenPlayback,
+          stopListening: onStopListenPlayback,
+          pause: navigation.onTogglePause,
+        }}
+      />
+
       {/* 2. Reference Original PDF / Image Viewer */}
       {showReferenceSheet && referenceSheetUrl && (
         <section
@@ -1195,7 +1224,7 @@ export function TrainingView({
       {/* 3. Practice Transport, Mode, Hand Isolation, Tempo & A-B Loop Controls */}
       <section
         aria-label="Practice mode, tempo, hand isolation, and A-B loop controls"
-        hidden={compactPractice}
+        hidden={compactPractice || guidedActive}
         className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
       >
         <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">

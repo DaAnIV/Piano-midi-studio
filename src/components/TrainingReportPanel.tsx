@@ -82,7 +82,7 @@ export function TrainingReportPanel({
   const sessions = useMemo(() => {
     const groups = new Map<string, PracticeRunRecord[]>();
     for (const run of pieceHistory) {
-      const id = run.sessionId ?? run.id;
+      const id = run.guidedPracticeId ?? run.sessionId ?? run.id;
       const group = groups.get(id);
       if (group) group.push(run);
       else groups.set(id, [run]);
@@ -383,9 +383,9 @@ export function TrainingReportPanel({
         ) : (
           <div className="studio-scroll flex max-h-72 flex-col gap-2 overflow-y-auto pr-0.5">
             {sessions.map((session) => (
-              <div key={session[0].sessionId ?? session[0].id} className="flex flex-col gap-1.5">
+              <div key={session[0].guidedPracticeId ?? session[0].sessionId ?? session[0].id} className="flex flex-col gap-1.5">
                 {session.length > 1 && (
-                  <p className="px-1 text-xs font-medium">Session · {formatRunDate(session.at(-1)!.completedAt)}</p>
+                  <p className="px-1 text-xs font-medium">{session[0].guidedPracticeId ? 'Guided practice' : 'Session'} · {formatRunDate(session.at(-1)!.completedAt)}</p>
                 )}
                 {session.map((run) => {
                   const isSelected = inspectedRun?.id === run.id && !isPracticing;
@@ -410,9 +410,10 @@ export function TrainingReportPanel({
                               : 'Left Hand'}
                         </div>
                         <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                          {session.length > 1 ? `Pass ${run.passNumber}` : formatRunDate(run.completedAt)} ·{' '}
+                          {session.length > 1 && !run.guidedPracticeId ? `Pass ${run.passNumber}` : formatRunDate(run.completedAt)} ·{' '}
                           Speed {Math.round(run.tempoScale * 100)}% · M{run.measureStart}
                           {run.measureEnd !== run.measureStart && `–${run.measureEnd}`}
+                          {run.guidedTargetPct !== undefined && ` · ${run.guidedTargetPct}% target`}
                           {(run.finishReason === 'stopped' || run.finishReason === 'interrupted') && ' · Partial'}
                         </div>
                       </div>
@@ -430,7 +431,7 @@ export function TrainingReportPanel({
                           {run.accuracyPct}%
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {run.errors.length} {run.errors.length === 1 ? 'err' : 'errs'}
+                          {run.detailsPruned ? 'Summary' : `${run.errors.length} ${run.errors.length === 1 ? 'err' : 'errs'}`}
                         </div>
                       </div>
                     </button>

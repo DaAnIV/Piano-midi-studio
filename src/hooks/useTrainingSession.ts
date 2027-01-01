@@ -1,3 +1,4 @@
+import type { GuidedRange } from '../utils/guidedPractice';
 import { usePracticeHistory } from './usePracticeHistory';
 import { createPracticeDuration } from '../utils/practiceProgress';
 import { buildSteps, CHORD_GROUP_TOLERANCE_BEATS, type ChordStep } from '../utils/scoreOnsets';
@@ -200,6 +201,13 @@ export function useTrainingSession({
   const isPracticingRef = useRef(isPracticing);
   const isPlayingPieceRef = useRef(isPlayingPiece);
   const settingsRef = useRef(practiceSettings);
+  const manualPractice = useRef<{
+    pieceId: string;
+    beat: number;
+    settings: PracticeSettings;
+    guideId: string;
+    target: number;
+  } | null>(null);
   const pieceRef = useRef(activePiece);
   const noteStatusesRef = useRef<Record<string, NoteGradeStatus>>({});
   const liveErrorsRef = useRef<TrainingError[]>([]);
@@ -346,8 +354,10 @@ export function useTrainingSession({
   const rememberPosition = useCallback((beat: number) => {
     const piece = pieceRef.current;
     const next = clampPracticeBeat(piece, measureRangeRef.current, beat);
-    positions.current.set(piece.id, next);
-    storePracticePositions(positions.current);
+    if (!manualPractice.current) {
+      positions.current.set(piece.id, next);
+      storePracticePositions(positions.current);
+    }
     setStartMarkerBeat(next);
     return next;
   }, []);
@@ -457,6 +467,8 @@ export function useTrainingSession({
       pieceTitle: attempt.piece.title,
       completedAt: Date.now(),
       activeDays: activeDuration.take(),
+      guidedPracticeId: manualPractice.current?.guideId,
+      guidedTargetPct: manualPractice.current?.target,
       mode: attempt.settings.mode,
       handFilter: attempt.settings.handFilter,
       startTempoScale: attempt.settings.tempoScale,
@@ -520,6 +532,7 @@ export function useTrainingSession({
       const startMeter = measureTiming(p, measureAtBeat(p, startBeat));
       const countInPulse = p.timeSignatureBeatType / startMeter.beatType;
       const countInBeats = withCountIn ? startMeter.beats : 0;
+      setCountInBeat(countInBeats);
       const firstBeat = startBeat - countInBeats * countInPulse;
       const clock = new PracticeClock(firstBeat, performance.now(), getMsPerScoreBeat(p, s.tempoScale));
       practiceClockRef.current = clock;
@@ -1477,6 +1490,32 @@ export function useTrainingSession({
     [clearFlowSettleTimer, finalizeRun, onRetimingAccompaniment, onStopScheduledNotes, rememberPosition]
   );
 
+  const applyGuidedPractice = useCallback((range: GuidedRange, speed: number, guideId: string, target: number) => {
+    const pieceId = pieceRef.current.id;
+    manualPractice.current ??= {
+      pieceId, beat: positions.current.get(pieceId) ?? 0, settings: settingsRef.current, guideId, target,
+    };
+    updatePracticeSettings({
+      mode: 'tempo',
+      sectionEnabled: true,
+      focusSectionOnly: false,
+      loopEnabled: false,
+      loopStartMeasure: range.start,
+      loopEndMeasure: range.end,
+      tempoScale: speed,
+    });
+  }, [updatePracticeSettings]);
+
+  const exitGuidedPractice = useCallback(() => {
+    const manual = manualPractice.current;
+    if (!manual) return;
+    if (isPracticingRef.current) stopPractice(true);
+    if (isPlayingPieceRef.current) stopListenPlayback();
+    manualPractice.current = null;
+    updatePracticeSettings(manual.settings);
+    if (pieceRef.current.id === manual.pieceId) setPlayheadBeat(rememberPosition(manual.beat));
+  }, [rememberPosition, stopListenPlayback, stopPractice, updatePracticeSettings]);
+
   const loopProblemMeasures = useCallback(
     (startMeasure: number, endMeasure: number) => {
       const maxM = Math.max(1, pieceRef.current.totalMeasures);
@@ -1698,6 +1737,8 @@ export function useTrainingSession({
     fromBeginning,
     jumpToMeasure,
     loopProblemMeasures,
+    applyGuidedPractice,
+    exitGuidedPractice,
     clearHistoryForActivePiece,
     discardRuns,
     handlePlayedNote,

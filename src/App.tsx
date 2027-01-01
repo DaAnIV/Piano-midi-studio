@@ -1381,6 +1381,8 @@ export default function App() {
             }
           >
             <TrainingView
+              configureGuidedPractice={training.applyGuidedPractice}
+              restoreManualPractice={training.exitGuidedPractice}
               keyboardTranspose={settings.transpose}
               annotationStorage={annotationStorage}
               hasStandMidi={midi.bleConnected || midi.midiInputs.length > 0}

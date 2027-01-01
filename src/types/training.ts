@@ -165,6 +165,8 @@ export interface PracticeRunRecord {
   attemptedTargetIds?: string[];
   measureSummaries?: PracticeMeasureSummary[];
   activeDays?: PracticeDayTime[];
+  guidedPracticeId?: string;
+  guidedTargetPct?: number;
   detailsPruned?: boolean;
   sessionId?: string;
   passNumber?: number;

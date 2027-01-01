@@ -112,6 +112,7 @@ const history: Validator = (value) => matches(value, {
     milliseconds: nonnegative,
   })),
   detailsPruned: flag,
+  guidedPracticeId: id, guidedTargetPct: (value) => finite(value) && value >= 0 && value <= 100,
   attemptedNotes: count, attemptedTargetIds: list(id), sessionId: id, passNumber: count,
   startTempoScale: positive, finishReason: oneOf('completed', 'loop', 'stopped', 'interrupted'),
 });
