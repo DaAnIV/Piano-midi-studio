@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { CompactPedalMeters } from './components/CompactPedalMeters';
+import { DeletionRecovery } from './components/DeletionRecovery';
 import { MIDIStatusHeader } from './components/MIDIStatusHeader';
 import { ModeSelectorBar } from './components/ModeSelectorBar';
 import { PianoRoll } from './components/PianoRoll';
@@ -21,6 +22,7 @@ import {
   useDualPedals,
 } from './hooks/useDualPedals';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { useDeletionQueue } from './hooks/useDeletionQueue';
 import type { RecordedMidiEvent } from './types/midi';
 import type { MidiInputPacket } from './platform/midiProvider';
 import { MidiVoiceOwners } from './services/midiVoiceOwners';
@@ -401,7 +403,8 @@ export default function App() {
   const dualPedals = useDualPedals(showToast);
 
   // 3. Per-Device Saved Profiles Hook
-  const deviceProfiles = useDeviceProfiles();
+  const deletionQueue = useDeletionQueue(showToast);
+  const deviceProfiles = useDeviceProfiles(deletionQueue.entries);
 
   // Forward-declared ref so Web MIDI hook can dispatch into the unified note/pedal handlers
   const handleIncomingMidiRef = useRef<
@@ -702,6 +705,7 @@ export default function App() {
 
   // 5b. Dedicated Piano Training & Error Tracking Hook
   const training = useTrainingSession({
+    deletions: deletionQueue,
     onPlayAccompanimentNote: handlePlayAccompanimentNote,
     onRetimingAccompaniment: retimeAccompaniment,
     onPlayMetronomeClick: audio.playMetronomeClick,
@@ -899,6 +903,7 @@ export default function App() {
   };
 
   const recorder = useRecorder({
+    deletions: deletionQueue,
     waitForNote: settings.waitForNote,
     halfDamper: settings.halfDamperEnabled,
     scheduleEvent: (event, deadline) => {
@@ -929,6 +934,30 @@ export default function App() {
     onNotify: showToast,
     onLog: midi.appendLog,
   });
+
+  const { expire: expireDeletions } = deletionQueue;
+  const { discardTake } = recorder;
+  const { discardPiece, discardRuns } = training;
+  const { discardProfile } = deviceProfiles;
+  useEffect(() => {
+    expireDeletions((entry, finish) => {
+      switch (entry.kind) {
+        case 'take':
+          discardTake(entry.id, finish);
+          break;
+        case 'score':
+          discardPiece(entry.id, finish);
+          break;
+        case 'history':
+          discardRuns(entry.runIds, finish);
+          break;
+        case 'profile':
+          if (discardProfile(entry.id, entry.updatedAt)) finish();
+          else showToast('Unable to remove the device profile. Reopening the studio will retry.');
+          break;
+      }
+    });
+  }, [discardPiece, discardProfile, discardRuns, discardTake, expireDeletions, showToast]);
 
   useEffect(() => {
     recordEventRef.current = recorder.recordEventIfActive;
@@ -1328,12 +1357,11 @@ export default function App() {
   const handleDeleteDeviceProfile = useCallback(
     (profileId: string) => {
       const profile = deviceProfiles.getProfileById(profileId);
-      deviceProfiles.deleteProfile(profileId);
       if (profile) {
-        showToast(`Deleted profile: ${profile.deviceName}`);
+        deletionQueue.stage({ kind: 'profile', id: profileId, label: profile.deviceName, updatedAt: profile.updatedAt });
       }
     },
-    [deviceProfiles, showToast]
+    [deletionQueue.stage, deviceProfiles.getProfileById]
   );
 
   const handleResetAllSettings = useCallback(() => {
@@ -1395,6 +1423,7 @@ export default function App() {
       />
 
       <main className="mx-auto flex max-w-[1220px] flex-col gap-4 px-3 py-4 pb-16 sm:gap-5 sm:px-6 sm:py-5">
+        <DeletionRecovery {...deletionQueue} />
         <StorageWarning
           affected={[
             recorder.storage.error && 'recordings',

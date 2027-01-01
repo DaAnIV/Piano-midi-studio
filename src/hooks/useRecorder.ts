@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RecordedMidiEvent, RecordingTake } from '../types/midi';
 import { createDemoEtude, exportTakeToSmf } from '../utils/midiProtocol';
 import { isStudioPedal, pedalSnapshot, restoreRecordingState, type StudioPedal } from '../utils/recordingState';
 import { schedulePlayback } from '../utils/playbackScheduler';
 import { useStoredCollection } from './useStoredCollection';
+import type { DeletionQueue } from './useDeletionQueue';
 
 const STORAGE_TAKES_KEY = 'concert_midi_studio_takes_v1';
 const IDB_TAKES_KEY = 'takes_v1';
 
 interface UseRecorderOptions {
+  deletions: DeletionQueue;
   waitForNote: boolean;
   halfDamper: boolean;
   scheduleEvent: (event: RecordedMidiEvent, deadline: number) => void;
@@ -19,6 +21,7 @@ interface UseRecorderOptions {
 }
 
 export function useRecorder({
+  deletions: { entries, stage },
   waitForNote,
   halfDamper,
   scheduleEvent,
@@ -28,12 +31,15 @@ export function useRecorder({
   onLog,
 }: UseRecorderOptions) {
   const storage = useStoredCollection<RecordingTake>(IDB_TAKES_KEY, STORAGE_TAKES_KEY);
-  const { items: takes, edit: setTakes } = storage;
-  const takesRef = useRef(takes);
+  const { items, edit: setTakes } = storage;
+  const takes = useMemo(() => items.filter((take) => !entries.some(
+    (entry) => entry.kind === 'take' && entry.id === take.id
+  )), [entries, items]);
+  const takesRef = useRef(items);
 
   useEffect(() => {
-    takesRef.current = takes;
-  }, [takes]);
+    takesRef.current = items;
+  }, [items]);
 
   const [selectedTakeId, setSelectedTakeId] = useState<string | null>(null);
   const [activePlaybackTake, setActivePlaybackTake] = useState<RecordingTake | null>(null);
@@ -253,18 +259,22 @@ export function useRecorder({
 
   const deleteTake = useCallback(
     (id: string) => {
+      const take = takes.find((item) => item.id === id);
+      if (!take || !stage({ kind: 'take', id, label: take.name })) return;
       if (activeTakeRef.current?.id === id) {
         stopPlayback();
       }
-      setTakes((prev) => prev.filter((t) => t.id !== id));
       if (selectedTakeId === id) {
         setSelectedTakeId(null);
         setTransportMs(0);
       }
-      onNotify?.('Take deleted');
     },
-    [onNotify, selectedTakeId, setTakes, stopPlayback]
+    [selectedTakeId, stage, stopPlayback, takes]
   );
+
+  const discardTake = useCallback((id: string, finished: () => void) => {
+    setTakes((previous) => previous.filter((take) => take.id !== id), finished);
+  }, [setTakes]);
 
   const renameTake = useCallback((id: string, name: string) => {
     const trimmed = name.trim();
@@ -308,6 +318,7 @@ export function useRecorder({
     stopPlayback,
     playDemoEtude,
     deleteTake,
+    discardTake,
     renameTake,
     downloadTakeMidi,
   };

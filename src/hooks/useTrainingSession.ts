@@ -22,6 +22,7 @@ import { matchPracticeOnset } from '../utils/practiceMatching';
 import { gradePracticePass } from '../utils/practiceGrading';
 import { emitPracticeTicks, PracticeClock } from '../utils/practiceClock';
 import { useStoredCollection } from './useStoredCollection';
+import type { DeletionQueue } from './useDeletionQueue';
 
 const STORAGE_PIECES_KEY = 'concert_midi_studio_training_pieces_v1';
 const STORAGE_HISTORY_KEY = 'concert_midi_studio_training_history_v1';
@@ -37,6 +38,7 @@ const TEMPO_HIT_WINDOW_MS = 150;
 const TEMPO_TIMING_WINDOW_MS = 340;
 
 interface UseTrainingSessionOptions {
+  deletions: DeletionQueue;
   onPlayAccompanimentNote: (midi: number, velocity: number, durationMs: number, releaseAt?: () => number) => void;
   onRetimingAccompaniment: () => void;
   onPlayMetronomeClick?: (isAccent: boolean) => void;
@@ -130,6 +132,7 @@ function computePracticeScope(piece: TrainingPiece, settings: PracticeSettings) 
 }
 
 export function useTrainingSession({
+  deletions: { entries, stage },
   onPlayAccompanimentNote,
   onRetimingAccompaniment,
   onPlayMetronomeClick,
@@ -138,10 +141,16 @@ export function useTrainingSession({
 }: UseTrainingSessionOptions) {
   const pieceStorage = useStoredCollection<TrainingPiece>(IDB_PIECES_KEY, STORAGE_PIECES_KEY);
   const historyStorage = useStoredCollection<PracticeRunRecord>(IDB_HISTORY_KEY, STORAGE_HISTORY_KEY, 50);
-  const { items: libraryScores, edit: setUserPieces, hydrated: piecesHydrated } = pieceStorage;
+  const { items: storedPieces, edit: setUserPieces, hydrated: piecesHydrated } = pieceStorage;
+  const removedScores = useMemo(() => new Set(entries.filter((entry) => entry.kind === 'score').map((entry) => entry.id)), [entries]);
+  const libraryScores = useMemo(() => storedPieces.filter((piece) => !removedScores.has(piece.id)), [removedScores, storedPieces]);
   const workingLibrary = useMemo(() => libraryScores.map(applyScoreEdits), [libraryScores]);
   const userPieces = useMemo(() => workingLibrary.filter((piece) => !piece.archivedAt), [workingLibrary]);
-  const { items: history, edit: setHistory } = historyStorage;
+  const { items: storedHistory, edit: setHistory } = historyStorage;
+  const clearedRuns = useMemo(() => new Set(entries.flatMap((entry) => entry.kind === 'history' ? entry.runIds : [])), [entries]);
+  const history = useMemo(() => storedHistory.filter((run) =>
+    !removedScores.has(run.pieceId) && !clearedRuns.has(run.id)
+  ), [clearedRuns, removedScores, storedHistory]);
 
   const pieces = useMemo<TrainingPiece[]>(
     () => [...userPieces, ...STARTER_TRAINING_PIECES],
@@ -1306,21 +1315,30 @@ export function useTrainingSession({
 
   const deletePiece = useCallback(
     (pieceId: string) => {
-      setUserPieces((prev) => prev.filter((p) => p.id !== pieceId), (saved) => {
-        if (!saved.some((piece) => piece.id === pieceId)) {
-          void deleteRawMusicXml(pieceId).then((status) => {
-            if (status === 'failed') onNotify('Unable to remove the original MusicXML file from storage');
-          });
-        }
-      });
-      setHistory((prev) => prev.filter((h) => h.pieceId !== pieceId));
+      const piece = libraryScores.find((score) => score.id === pieceId);
+      const runCount = storedHistory.filter((run) => run.pieceId === pieceId).length;
+      if (!piece || !stage({ kind: 'score', id: pieceId, label: piece.title, runCount })) return;
       if (selectedPieceId === pieceId) {
         selectPiece(STARTER_TRAINING_PIECES[0].id);
       }
-      onNotify('Removed sheet from library');
     },
-    [onNotify, selectPiece, selectedPieceId, setHistory, setUserPieces]
+    [libraryScores, selectPiece, selectedPieceId, stage, storedHistory]
   );
+
+  const discardPiece = useCallback((id: string, finished: () => void) => {
+    let remaining = 2;
+    const afterCommit = () => {
+      if (--remaining > 0) return;
+      void deleteRawMusicXml(id).then((status) => {
+        if (status === 'committed') finished();
+        else onNotify('Unable to remove the original MusicXML file from storage. Reopening the studio will retry.');
+      });
+      positions.current.delete(id);
+      storePracticePositions(positions.current);
+    };
+    setUserPieces((previous) => previous.filter((piece) => piece.id !== id), afterCommit);
+    setHistory((previous) => previous.filter((run) => run.pieceId !== id), afterCommit);
+  }, [onNotify, setHistory, setUserPieces]);
 
   const archiveScore = useCallback((pieceId: string, archived: boolean) => {
     const archivedAt = archived ? Date.now() : undefined;
@@ -1494,10 +1512,17 @@ export function useTrainingSession({
   );
 
   const clearHistoryForActivePiece = useCallback(() => {
-    setHistory((prev) => prev.filter((h) => h.pieceId !== activePiece.id));
-    setLastRunReport(null);
-    onNotify('Cleared practice history for this piece');
-  }, [activePiece.id, onNotify, setHistory]);
+    const runIds = history.filter((run) => run.pieceId === activePiece.id).map((run) => run.id);
+    if (runIds.length > 0) {
+      stage({ kind: 'history', id: activePiece.id, label: activePiece.title, runIds, runCount: runIds.length });
+    }
+  }, [activePiece, history, stage]);
+
+  const discardRuns = useCallback((ids: string[], finished: () => void) => {
+    const removed = new Set(ids);
+    setHistory((previous) => previous.filter((run) => !removed.has(run.id)), finished);
+    setLastRunReport((report) => report && removed.has(report.id) ? null : report);
+  }, [setHistory]);
 
   // Compute live keyboard guide highlights (shifted by active transposeSemitones)
   const pianoGuideState = useMemo<PianoGuideState>(() => {
@@ -1654,12 +1679,13 @@ export function useTrainingSession({
     noteStatuses,
     liveErrors,
     liveStepFeedback,
-    lastRunReport,
+    lastRunReport: lastRunReport && !clearedRuns.has(lastRunReport.id) ? lastRunReport : null,
     pieceHistory,
     pianoGuideState,
     selectPiece,
     addPiece,
     deletePiece,
+    discardPiece,
     updatePracticeSettings,
     updateNoteInActivePiece,
     deleteNoteInActivePiece,
@@ -1679,6 +1705,7 @@ export function useTrainingSession({
     jumpToMeasure,
     loopProblemMeasures,
     clearHistoryForActivePiece,
+    discardRuns,
     handlePlayedNote,
   };
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeviceProfile, PedalConfig, StudioSettings } from '../types/midi';
 import { DEFAULT_PEDALS, isLegacyDefaultTwoPedals } from './useDualPedals';
+import type { PendingDeletion } from './useDeletionQueue';
 
 const STORAGE_PROFILES_KEY = 'concert_midi_studio_profiles_v1';
 const STORAGE_PROFILES_MIGRATED_KEY = 'concert_midi_studio_profiles_migrated_v2';
@@ -9,7 +10,7 @@ export function normalizeDeviceProfileId(deviceName: string): string {
   return deviceName.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-export function useDeviceProfiles() {
+export function useDeviceProfiles(pending: PendingDeletion[]) {
   const [profileMap, setProfileMap] = useState<Record<string, DeviceProfile>>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_PROFILES_KEY);
@@ -43,6 +44,11 @@ export function useDeviceProfiles() {
   });
 
   const profileMapRef = useRef(profileMap);
+  const hidden = useMemo(() => new Set(pending.flatMap((entry) =>
+    entry.kind === 'profile' && profileMap[entry.id]?.updatedAt === entry.updatedAt ? [entry.id] : []
+  )), [pending, profileMap]);
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
 
   useEffect(() => {
     profileMapRef.current = profileMap;
@@ -54,18 +60,18 @@ export function useDeviceProfiles() {
   }, [profileMap]);
 
   const profiles = useMemo(
-    () => Object.values(profileMap).sort((a, b) => b.updatedAt - a.updatedAt),
-    [profileMap]
+    () => Object.values(profileMap).filter((profile) => !hidden.has(profile.id)).sort((a, b) => b.updatedAt - a.updatedAt),
+    [hidden, profileMap]
   );
 
   const getProfileByName = useCallback((deviceName: string): DeviceProfile | null => {
     const id = normalizeDeviceProfileId(deviceName);
-    if (!id) return null;
+    if (!id || hiddenRef.current.has(id)) return null;
     return profileMapRef.current[id] ?? null;
   }, []);
 
   const getProfileById = useCallback((id: string): DeviceProfile | null => {
-    return profileMapRef.current[id] ?? null;
+    return hiddenRef.current.has(id) ? null : profileMapRef.current[id] ?? null;
   }, []);
 
   const saveProfile = useCallback(
@@ -100,13 +106,19 @@ export function useDeviceProfiles() {
     []
   );
 
-  const deleteProfile = useCallback((id: string) => {
-    setProfileMap((prev) => {
-      if (!(id in prev)) return prev;
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
+  const discardProfile = useCallback((id: string, updatedAt: number) => {
+    const current = profileMapRef.current;
+    if (current[id]?.updatedAt !== updatedAt) return true;
+    const next = { ...current };
+    delete next[id];
+    try {
+      localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(next));
+    } catch {
+      return false;
+    }
+    profileMapRef.current = next;
+    setProfileMap(next);
+    return true;
   }, []);
 
   return {
@@ -114,6 +126,6 @@ export function useDeviceProfiles() {
     getProfileByName,
     getProfileById,
     saveProfile,
-    deleteProfile,
+    discardProfile,
   };
 }
