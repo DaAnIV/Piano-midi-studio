@@ -867,14 +867,14 @@ export function useTrainingSession({
 
   // Unified real-time MIDI / Touch key grading callback
   const handlePlayedNote = useCallback(
-    (midi: number) => {
+    (midi: number, timestamp = performance.now()) => {
       if (!isPracticingRef.current) return;
       const s = settingsRef.current;
       const p = pieceRef.current;
 
       // === WAIT MODE (Strict Wait & Flow-Through) ===
       if (s.mode === 'wait') {
-        const nowMs = performance.now();
+        const nowMs = timestamp;
         // Ignore rapid duplicate triggers of the exact same MIDI pitch across step transitions
         // (e.g. hardware key bounce, dual BLE+USB ports, or MIDI loopback echo)
         const lastAccepted = lastAcceptedPitchAtRef.current.get(midi);
@@ -1004,7 +1004,7 @@ export function useTrainingSession({
       }
 
       // === TEMPO MODE ===
-      const now = performance.now();
+      const now = timestamp;
       if (now < countInEndTimeRef.current - TEMPO_TIMING_WINDOW_MS) {
         // Still in count-in before beat 1
         return;

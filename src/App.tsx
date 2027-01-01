@@ -21,6 +21,7 @@ import {
   useDualPedals,
 } from './hooks/useDualPedals';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import type { MidiInputPacket } from './platform/midiProvider';
 import { MidiVoiceOwners } from './services/midiVoiceOwners';
 import { StorageWarning } from './components/StorageWarning';
 import { useRecorder } from './hooks/useRecorder';
@@ -402,16 +403,19 @@ export default function App() {
 
   // Forward-declared ref so Web MIDI hook can dispatch into the unified note/pedal handlers
   const handleIncomingMidiRef = useRef<
-    (source: MidiSource, data: Uint8Array, fromExternalPedalPort: boolean) => void
+    (source: MidiSource, data: Uint8Array, fromExternalPedalPort: boolean, packet: MidiInputPacket) => void
   >(() => {});
+
+  const interruptMidiRef = useRef<() => void>(() => {});
 
   // 4. Dedicated Web MIDI & Web Bluetooth BLE MIDI Hook
   const midi = useWebMidi({
     hwSostenutoEmulation: settings.hwSostenutoEmulation,
     savedMidiOutProgram: settings.midiOutProgram,
     onNotify: showToast,
-    onIncomingMidi: (source, data, fromExternalPedalPort) =>
-      handleIncomingMidiRef.current(source, data, fromExternalPedalPort),
+    onIncomingMidi: (source, data, fromExternalPedalPort, packet) =>
+      handleIncomingMidiRef.current(source, data, fromExternalPedalPort, packet),
+    onPlaybackInterrupted: () => interruptMidiRef.current(),
   });
 
   // Derive real connected piano (keyboard + built-in pedal) & separate external pedal interface names
@@ -527,8 +531,8 @@ export default function App() {
   ]);
 
   // Forward-declared ref for recorder event capture & training grader
-  const recordEventRef = useRef<(status: number, d1: number, d2: number) => void>(() => {});
-  const trainingNoteHandlerRef = useRef<(midi: number) => void>(() => {});
+  const recordEventRef = useRef<(status: number, d1: number, d2: number, timestamp?: number) => void>(() => {});
+  const trainingNoteHandlerRef = useRef<(midi: number, timestamp?: number) => void>(() => {});
   const activeHardwareNoteMapRef = useRef<Map<string, number>>(new Map());
   const activeTrainingDeviceNotesRef = useRef<Set<number>>(new Set());
   const activeTrainingMidiOutNotesRef = useRef<Set<number>>(new Set());
@@ -734,7 +738,7 @@ export default function App() {
     visualNoteOff, visualNoteOn, visualSetDamper, visualSetSostenuto]);
 
   const dispatchNote = useCallback(
-    (note: number, velocity: number, skipRecord = false, fromHardwarePiano = false) => {
+    (note: number, velocity: number, skipRecord = false, fromHardwarePiano = false, timestamp?: number) => {
       const clampedNote = Math.max(21, Math.min(108, note));
       const mode = settingsRef.current.liveMode;
       const useHandoff = shouldUseSamePianoHandoff({
@@ -769,9 +773,9 @@ export default function App() {
           sendThruNote(clampedNote, velocity);
         }
         if (!skipRecord) {
-          recordEventRef.current(0x90, clampedNote, velocity);
+          recordEventRef.current(0x90, clampedNote, velocity, timestamp);
           if (activeViewRef.current === 'train') {
-            trainingNoteHandlerRef.current(clampedNote);
+            trainingNoteHandlerRef.current(clampedNote, timestamp);
           }
         }
       } else {
@@ -788,7 +792,7 @@ export default function App() {
           }
           sendHandoffNote(clampedNote, 0);
         }
-        if (!skipRecord) recordEventRef.current(0x80, clampedNote, 0);
+        if (!skipRecord) recordEventRef.current(0x80, clampedNote, 0, timestamp);
       }
     },
     [
@@ -805,7 +809,8 @@ export default function App() {
       value: number,
       skipRecord = false,
       fromHardwarePiano = false,
-      isTransformedPedal = false
+      isTransformedPedal = false,
+      timestamp?: number
     ) => {
       const v = Math.max(0, Math.min(127, Math.round(value)));
       const mode = settingsRef.current.liveMode;
@@ -828,17 +833,17 @@ export default function App() {
         const effVal = settingsRef.current.halfDamperEnabled ? v : v >= 64 ? 127 : 0;
         localVoices.apply('live', [0xb0, 64, effVal]);
         if (sendThru) sendThruDamper(effVal);
-        if (!skipRecord) recordEventRef.current(0xb0, 64, effVal);
+        if (!skipRecord) recordEventRef.current(0xb0, 64, effVal, timestamp);
       } else if (fn === 'sostenuto') {
         const isOn = v >= 64;
         const binVal = isOn ? 127 : 0;
         localVoices.apply('live', [0xb0, 66, binVal]);
         if (sendThru) sendThruSostenuto(isOn);
-        if (!skipRecord) recordEventRef.current(0xb0, 66, binVal);
+        if (!skipRecord) recordEventRef.current(0xb0, 66, binVal, timestamp);
       } else if (fn === 'soft') {
         localVoices.apply('live', [0xb0, 67, v]);
         if (sendThru) sendThruSoft(v);
-        if (!skipRecord) recordEventRef.current(0xb0, 67, v);
+        if (!skipRecord) recordEventRef.current(0xb0, 67, v, timestamp);
       }
     },
     [
@@ -890,7 +895,7 @@ export default function App() {
 
   // Wire incoming hardware MIDI routing (Notes, Detect Wizard, MIDI Learn, Smart Pedal Auto-Detect, Program Sync, Thru)
   useEffect(() => {
-    handleIncomingMidiRef.current = (source, data, fromExternalPedalPort) => {
+    handleIncomingMidiRef.current = (source, data, fromExternalPedalPort, packet) => {
       const status = data[0];
       const cmd = status & 0xf0;
       const d1 = data[1] ?? 0;
@@ -898,7 +903,7 @@ export default function App() {
       const isFromPianoPort = !fromExternalPedalPort;
 
       if (cmd === 0x90 || cmd === 0x80) {
-        const noteKey = `${source}:${status & 0x0f}:${d1}`;
+        const noteKey = `${packet.portId}:${status & 0x0f}:${d1}`;
         const isNoteOn = cmd === 0x90 && d2 > 0;
         if (isNoteOn) {
           const transposed = Math.max(21, Math.min(108, d1 + settingsRef.current.transpose));
@@ -910,17 +915,17 @@ export default function App() {
           }
           const prevLatched = activeHardwareNoteMapRef.current.get(noteKey);
           if (prevLatched !== undefined && prevLatched !== transposed) {
-            dispatchNote(prevLatched, 0, false, isFromPianoPort);
+            dispatchNote(prevLatched, 0, false, isFromPianoPort, packet.timestamp);
           }
           activeHardwareNoteMapRef.current.set(noteKey, transposed);
-          dispatchNote(transposed, shapedVel, false, isFromPianoPort);
+          dispatchNote(transposed, shapedVel, false, isFromPianoPort, packet.timestamp);
           midi.appendLog(source, describeMidiMessage([status, transposed, shapedVel]));
         } else {
           const latched =
             activeHardwareNoteMapRef.current.get(noteKey) ??
             Math.max(21, Math.min(108, d1 + settingsRef.current.transpose));
           activeHardwareNoteMapRef.current.delete(noteKey);
-          dispatchNote(latched, 0, false, isFromPianoPort);
+          dispatchNote(latched, 0, false, isFromPianoPort, packet.timestamp);
           midi.appendLog(source, describeMidiMessage([status, latched, 0]));
         }
         return;
@@ -993,7 +998,7 @@ export default function App() {
               p.invert ||
               p.cc !== targetCc ||
               (p.fn === 'sostenuto' && settingsRef.current.hwSostenutoEmulation);
-            dispatchPedalFunction(p.fn, val, false, isFromPianoPort, isTransformedPedal);
+            dispatchPedalFunction(p.fn, val, false, isFromPianoPort, isTransformedPedal, packet.timestamp);
           }
         }
 
@@ -1054,19 +1059,28 @@ export default function App() {
     [dispatchNote]
   );
 
-  const handlePanic = useCallback(() => {
+  const silenceStudio = useCallback(() => {
     clearAuditionTimers();
     activeHardwareNoteMapRef.current.clear();
     sentThruNotesRef.current.clear();
     localVoices.releaseAll();
     training.stopPractice(false);
+    training.stopListenPlayback();
     recorder.stopPlayback();
     audio.allNotesOff();
     visualKb.allNotesOff();
     dualPedals.resetPedalValues();
     midi.sendHardwarePanic();
+  }, [audio, clearAuditionTimers, dualPedals, localVoices, midi, recorder, training, visualKb]);
+
+  useEffect(() => {
+    interruptMidiRef.current = silenceStudio;
+  }, [silenceStudio]);
+
+  const handlePanic = useCallback(() => {
+    silenceStudio();
     showToast('All notes silenced & pedals reset');
-  }, [audio, clearAuditionTimers, dualPedals, localVoices, midi, recorder, showToast, training, visualKb]);
+  }, [showToast, silenceStudio]);
 
   const handleAuditionSingleNote = useCallback(
     (note: number) => {

@@ -25,6 +25,6 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src", "vite.config.ts"],
+  "include": ["src", "vite.config.ts", "capacitor.config.ts"],
   "exclude": ["dist", "node_modules", "src/__tests__"]
 }

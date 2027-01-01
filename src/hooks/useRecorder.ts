@@ -89,7 +89,7 @@ export function useRecorder({
     };
   }, [clearPlaybackTimers, onStopAllSound]);
 
-  const recordEventIfActive = useCallback((status: number, data1: number, data2: number) => {
+  const recordEventIfActive = useCallback((status: number, data1: number, data2: number, timestamp = performance.now()) => {
     const state = recStateRef.current;
     if (state === 'idle') return;
 
@@ -98,11 +98,11 @@ export function useRecorder({
       if (!isNoteOn) return;
       recStateRef.current = 'recording';
       setRecState('recording');
-      recStartPerfRef.current = performance.now();
+      recStartPerfRef.current = timestamp;
       recEventsRef.current = [];
     }
 
-    const t = Math.max(0, Math.round(performance.now() - recStartPerfRef.current));
+    const t = Math.max(recEventsRef.current.at(-1)?.t ?? 0, Math.round(timestamp - recStartPerfRef.current));
     recEventsRef.current.push({ t, status, data1, data2 });
     setRecordedEventCount(recEventsRef.current.length);
   }, []);

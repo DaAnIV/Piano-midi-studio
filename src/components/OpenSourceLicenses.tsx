@@ -53,6 +53,13 @@ const THIRD_PARTY_LICENSES: LicenseItem[] = [
     notice: 'Licensed under the Apache License, Version 2.0.',
   },
   {
+    name: 'Capacitor · tslib',
+    license: 'MIT / 0BSD',
+    copyright: 'Drifty Co. · Microsoft Corporation',
+    summary: 'Connects the shared app to native MIDI in the mobile shell.',
+    notice: 'The full license and copyright notices are in the downloadable notices.',
+  },
+  {
     name: 'fflate · Lucide Icons · React',
     license: 'MIT / ISC Licenses',
     copyright: 'fflate (Copyright (c) 2023 Arjun Barrett) · Lucide Contributors · Meta Platforms, Inc.',

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { MidiInputPacket } from '../platform/midiProvider';
 import { isKnownKeyboardPort, StudioMidiManager } from '../services/midiManager';
 import type { MidiVoiceSource } from '../services/midiVoiceOwners';
 import { MidiThruHandoffEngine } from '../services/midiThruHandoff';
@@ -18,7 +19,8 @@ const DEFAULT_PREFERRED_PORTS: PreferredMidiPorts = {
 };
 
 interface UseWebMidiOptions {
-  onIncomingMidi: (source: MidiSource, data: Uint8Array, fromExternalPedalPort: boolean) => void;
+  onIncomingMidi: (source: MidiSource, data: Uint8Array, fromExternalPedalPort: boolean, packet: MidiInputPacket) => void;
+  onPlaybackInterrupted?: () => void;
   hwSostenutoEmulation: boolean;
   savedMidiOutProgram: number;
   onNotify?: (message: string) => void;
@@ -26,12 +28,14 @@ interface UseWebMidiOptions {
 
 export function useWebMidi({
   onIncomingMidi,
+  onPlaybackInterrupted,
   hwSostenutoEmulation,
   savedMidiOutProgram,
   onNotify,
 }: UseWebMidiOptions) {
   const managerRef = useRef<StudioMidiManager | null>(null);
   const incomingRef = useRef(onIncomingMidi);
+  const interruptRef = useRef(onPlaybackInterrupted);
   const hwSostEmulRef = useRef(hwSostenutoEmulation);
   const savedProgramRef = useRef(savedMidiOutProgram);
   const notifyRef = useRef(onNotify);
@@ -40,7 +44,8 @@ export function useWebMidi({
 
   useEffect(() => {
     incomingRef.current = onIncomingMidi;
-  }, [onIncomingMidi]);
+    interruptRef.current = onPlaybackInterrupted;
+  }, [onIncomingMidi, onPlaybackInterrupted]);
 
   useEffect(() => {
     const wasEmulated = hwSostEmulRef.current;
@@ -166,11 +171,12 @@ export function useWebMidi({
   useEffect(() => {
     const mgr = new StudioMidiManager(
       {
-        onMidiMessage: (source, data, fromExternalPedalPort) => {
+        onMidiMessage: (source, data, fromExternalPedalPort, packet) => {
           if (data.length === 0 || data[0] === 0xfe || data[0] === 0xf8) return;
           pulseLed(source);
-          incomingRef.current(source, data, fromExternalPedalPort);
+          incomingRef.current(source, data, fromExternalPedalPort, packet);
         },
+        onConnectionLost: () => interruptRef.current?.(),
         onPortsChanged: (inputs, outputs, autoSelected) => {
           midiInputsRef.current = inputs;
           midiOutputsRef.current = outputs;
@@ -208,10 +214,25 @@ export function useWebMidi({
       }
     };
 
+    const suspend = () => {
+      interruptRef.current?.();
+      mgr.setSuspended(true);
+    };
+    const onVisibility = () => {
+      if (document.hidden) suspend();
+      else mgr.setSuspended(false);
+    };
+    const resume = () => mgr.setSuspended(false);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', suspend);
+    window.addEventListener('pageshow', resume);
     window.addEventListener('pagehide', restoreLocalControlIfMuted);
     window.addEventListener('beforeunload', restoreLocalControlIfMuted);
 
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', suspend);
+      window.removeEventListener('pageshow', resume);
       window.removeEventListener('pagehide', restoreLocalControlIfMuted);
       window.removeEventListener('beforeunload', restoreLocalControlIfMuted);
       restoreLocalControlIfMuted();

@@ -9,13 +9,16 @@ import type {
 } from '../types/midi';
 import { encodeBleMidiPacket, parseBleMidiPacket } from '../utils/midiProtocol';
 
+import { browserMidi, type MidiConnection, type MidiInputPacket, type MidiOutputPort, type MidiProvider } from '../platform/midiProvider';
+import { isNativeShell } from '../platform/capacitorEnvironment';
 import { MidiVoiceOwners, type MidiVoiceSource } from './midiVoiceOwners';
 
 const BLE_MIDI_SERVICE_UUID = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
 const BLE_MIDI_CHAR_UUID = '7772e5db-3868-4112-a1a9-f2669d106bf3';
 
 export interface MidiManagerCallbacks {
-  onMidiMessage: (source: MidiSource, data: Uint8Array, fromExternalPedalPort: boolean) => void;
+  onMidiMessage: (source: MidiSource, data: Uint8Array, fromExternalPedalPort: boolean, packet: MidiInputPacket) => void;
+  onConnectionLost?: () => void;
   onPortsChanged: (inputs: MidiPortInfo[], outputs: MidiPortInfo[], autoSelected: {
     keyboardInputId: string;
     pedalInputId: string;
@@ -286,7 +289,10 @@ export function resolveAutoPortRouting(params: {
 }
 
 export class StudioMidiManager {
-  private midiAccess: MIDIAccess | null = null;
+  private midiAccess: MidiConnection | null = null;
+  private connecting: Promise<boolean> | null = null;
+  private disposed = false;
+  private suspended = false;
   private keyboardInputId = '';
   private pedalInputId = '';
   private outputId = '';
@@ -304,13 +310,17 @@ export class StudioMidiManager {
 
   private usbVoices: MidiVoiceOwners | null = null;
   private bleVoices: MidiVoiceOwners | null = null;
-  private usbOutput: MIDIOutput | null = null;
+  private usbOutput: MidiOutputPort | null = null;
   private pendingUsbReleases = new Map<string, number[][]>();
   private pendingBleReleases = new Map<string, number[][]>();
 
   private callbacks: MidiManagerCallbacks;
 
-  constructor(callbacks: MidiManagerCallbacks, preferredPorts?: PreferredMidiPorts) {
+  constructor(
+    callbacks: MidiManagerCallbacks,
+    preferredPorts?: PreferredMidiPorts,
+    private provider: MidiProvider = browserMidi
+  ) {
     this.callbacks = callbacks;
     if (preferredPorts) {
       this.preferredPorts = { ...preferredPorts };
@@ -322,12 +332,12 @@ export class StudioMidiManager {
   }
 
   public isWebMidiSupported(): boolean {
-    return typeof navigator !== 'undefined' && typeof navigator.requestMIDIAccess === 'function';
+    return isNativeShell() || this.provider.available();
   }
 
   public isWebBluetoothSupported(): boolean {
     return (
-      typeof navigator !== 'undefined' &&
+      !isNativeShell() && typeof navigator !== 'undefined' &&
       'bluetooth' in navigator &&
       typeof (navigator as unknown as { bluetooth?: { requestDevice?: unknown } }).bluetooth
         ?.requestDevice === 'function'
@@ -370,6 +380,7 @@ export class StudioMidiManager {
         this.bleDevice = null;
         this.bleChar = null;
         this.callbacks.onBleStateChanged(false, null);
+        this.callbacks.onConnectionLost?.();
         if (this.midiAccess) this.refreshUsbPorts();
         this.callbacks.onLog('sys', `BLE MIDI disconnected (${device.name ?? 'Bluetooth Device'}).`);
       }, { signal: listeners.signal });
@@ -382,13 +393,17 @@ export class StudioMidiManager {
 
       await characteristic.startNotifications();
       characteristic.addEventListener('characteristicvaluechanged', (event: Event) => {
-        if (this.bleChar !== characteristic) return;
+        if (this.suspended || this.bleChar !== characteristic) return;
         const target = event.target as BleCharacteristicLike | null;
         if (!target?.value) return;
         const msgs = parseBleMidiPacket(target.value);
         for (const msg of msgs) {
           const source = classifyIncomingMidiSource('keyboard', msg);
-          this.callbacks.onMidiMessage(source, msg, false);
+          this.callbacks.onMidiMessage(source, msg, false, {
+            data: msg,
+            portId: `ble:${device.id}`,
+            timestamp: event.timeStamp,
+          });
         }
       }, { signal: listeners.signal });
 
@@ -432,8 +447,9 @@ export class StudioMidiManager {
     this.bleDevice = null;
     this.bleChar = null;
     this.callbacks.onBleStateChanged(false, null);
-    if (wasConnected && this.midiAccess) {
-      this.refreshUsbPorts();
+    if (wasConnected) {
+      this.callbacks.onConnectionLost?.();
+      if (this.midiAccess) this.refreshUsbPorts();
     }
     if (device?.gatt?.connected) {
       this.bleDisconnectPending = this.bleWriteQueue.then(() => device.gatt?.disconnect());
@@ -444,25 +460,52 @@ export class StudioMidiManager {
   /**
    * Connects USB Web MIDI devices (keyboards, controllers, and external pedal interfaces).
    */
-  public async connectUsbMidi(): Promise<boolean> {
-    if (!this.isWebMidiSupported()) {
-      this.callbacks.onLog('sys', 'Web MIDI API is unavailable in this browser (use Chrome/Edge).');
-      return false;
+  public connectUsbMidi(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    if (this.midiAccess) {
+      this.refreshUsbPorts();
+      return Promise.resolve(true);
     }
+    if (!this.connecting) {
+      this.connecting = this.connectMidiProvider().finally(() => { this.connecting = null; });
+    }
+    return this.connecting;
+  }
 
+  private async connectMidiProvider(): Promise<boolean> {
     try {
-      const access = await navigator.requestMIDIAccess({ sysex: false });
+      if (isNativeShell() && this.provider === browserMidi) {
+        const { nativeMidi } = await import('../platform/nativeMidi');
+        if (nativeMidi.available()) this.provider = nativeMidi;
+      }
+      if (!this.provider.available()) {
+        this.callbacks.onLog('sys', 'MIDI hardware access is unavailable. Touch and typing keyboard input still work.');
+        return false;
+      }
+      const access = await this.provider.connect();
+      if (this.disposed) {
+        await access.dispose();
+        return false;
+      }
       this.midiAccess = access;
-      access.onstatechange = () => {
-        this.refreshUsbPorts();
-      };
+      access.subscribe(() => this.refreshUsbPorts());
       this.refreshUsbPorts();
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'MIDI permission denied';
-      this.callbacks.onLog('sys', `USB MIDI error: ${msg}`);
+      const code = (err as { code?: string } | null)?.code;
+      const name = (err as { name?: string } | null)?.name;
+      const denied = code === 'PERMISSION_DENIED' || name === 'NotAllowedError' || name === 'SecurityError';
+      const message = denied ? 'Permission denied' : err instanceof Error ? err.message : 'Hardware connection failed';
+      this.callbacks.onLog('sys', `MIDI connection: ${message}.`);
       return false;
     }
+  }
+
+  public setSuspended(suspended: boolean): void {
+    if (this.suspended === suspended) return;
+    this.suspended = suspended;
+    if (suspended) this.releaseVoices();
+    else if (this.midiAccess) this.refreshUsbPorts();
   }
 
   public setPortRouting(routing: {
@@ -487,7 +530,7 @@ export class StudioMidiManager {
     });
   }
 
-  private sendUsb(out: MIDIOutput, message: number[]): boolean {
+  private sendUsb(out: MidiOutputPort, message: number[]): boolean {
     if (out.state === 'disconnected') return false;
     try {
       out.send(message);
@@ -524,6 +567,7 @@ export class StudioMidiManager {
 
   public sendMidiOut(message: number[], source?: MidiVoiceSource): void {
     if (source) {
+      if (this.suspended) return;
       this.usbVoices?.apply(source, message);
       this.bleVoices?.apply(source, message);
       return;
@@ -544,14 +588,11 @@ export class StudioMidiManager {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.selectUsbOutput('');
     void this.disconnectBluetooth();
-    if (this.midiAccess) {
-      for (const input of this.midiAccess.inputs.values()) {
-        input.onmidimessage = null;
-      }
-      this.midiAccess.onstatechange = null;
-    }
+    void this.midiAccess?.dispose();
+    this.midiAccess = null;
   }
 
   private refreshUsbPorts(): void {
@@ -561,6 +602,7 @@ export class StudioMidiManager {
     const outputs: MidiPortInfo[] = [];
 
     for (const input of this.midiAccess.inputs.values()) {
+      if (input.state !== 'connected') continue;
       inputs.push({
         id: input.id,
         name: input.name || 'USB MIDI Input',
@@ -592,6 +634,11 @@ export class StudioMidiManager {
       bleDeviceName: this.bleDevice?.name ?? null,
     });
 
+    const lostInput = [this.keyboardInputId, this.pedalInputId].some(
+      (id) => id && !inputs.some((port) => port.id === id)
+    );
+    const lostOutput = this.usbOutput && !outputs.some((port) => port.id === this.usbOutput?.id);
+    if (lostInput || lostOutput) this.callbacks.onConnectionLost?.();
     this.keyboardInputId = resolved.keyboardInputId;
     this.pedalInputId = resolved.pedalInputId;
     this.selectUsbOutput(resolved.outputId);
@@ -627,13 +674,13 @@ export class StudioMidiManager {
       if (isKbPort || isPedalPort) {
         const role: 'keyboard' | 'external-pedal' | 'both' =
           isKbPort && isPedalPort ? 'both' : isKbPort ? 'keyboard' : 'external-pedal';
-        input.onmidimessage = (ev: MIDIMessageEvent) => {
-          if (!ev.data || ev.data.length === 0) return;
-          const source = classifyIncomingMidiSource(role, ev.data);
-          this.callbacks.onMidiMessage(source, ev.data, role === 'external-pedal');
-        };
+        input.receive((packet) => {
+          if (this.suspended || packet.data.length === 0) return;
+          const source = classifyIncomingMidiSource(role, packet.data);
+          this.callbacks.onMidiMessage(source, packet.data, role === 'external-pedal', packet);
+        });
       } else {
-        input.onmidimessage = null;
+        input.receive(null);
       }
     }
   }
