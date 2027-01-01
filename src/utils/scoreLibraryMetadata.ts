@@ -42,4 +42,3 @@ export function libraryScore(entry: ScoreLibraryEntry, version = activeLibraryVe
     archivedAt: entry.archivedAt, lastOpenedAt: entry.lastOpenedAt,
   };
 }
-
