@@ -3,6 +3,7 @@ import type { RecordedMidiEvent, RecordingTake } from '../types/midi';
 import { createDemoEtude, exportTakeToSmf } from '../utils/midiProtocol';
 import { isStudioPedal, pedalSnapshot, restoreRecordingState, type StudioPedal } from '../utils/recordingState';
 import { schedulePlayback } from '../utils/playbackScheduler';
+import { validateTakeLoop, type TakeLoop } from '../utils/takeLoop';
 import { useStoredCollection } from './useStoredCollection';
 import type { DeletionQueue } from './useDeletionQueue';
 
@@ -48,6 +49,10 @@ export function useRecorder({
   const [transportMs, setTransportMs] = useState(0);
   const [playbackDurationMs, setPlaybackDurationMs] = useState(0);
   const [recordedEventCount, setRecordedEventCount] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [loop, setLoop] = useState<TakeLoop | null>(null);
+  const rateRef = useRef(1);
+  const loopRef = useRef<TakeLoop | null>(null);
 
   const recStateRef = useRef(recState);
   const waitForNoteRef = useRef(waitForNote);
@@ -60,9 +65,8 @@ export function useRecorder({
     livePedals.current.clear();
   }, []);
 
-  const cancelScheduleRef = useRef<(() => void) | null>(null);
+  const scheduleRef = useRef<ReturnType<typeof schedulePlayback> | null>(null);
   const playbackRafRef = useRef<number | null>(null);
-  const playbackStartPerfRef = useRef(0);
   const activeTakeRef = useRef<RecordingTake | null>(null);
 
   useEffect(() => {
@@ -85,8 +89,8 @@ export function useRecorder({
   }, [recState]);
 
   const clearPlaybackTimers = useCallback(() => {
-    cancelScheduleRef.current?.();
-    cancelScheduleRef.current = null;
+    scheduleRef.current?.cancel();
+    scheduleRef.current = null;
     if (playbackRafRef.current !== null) {
       cancelAnimationFrame(playbackRafRef.current);
       playbackRafRef.current = null;
@@ -184,9 +188,15 @@ export function useRecorder({
       }
       stopPlayback();
 
-      const clampedOffset = Math.max(0, Math.min(take.durationMs, startOffsetMs));
+      const selectedRange = loopRef.current;
+      const range = selectedRange?.enabled && selectedRange.takeId === take.id ? selectedRange : null;
+      const end = range?.endMs ?? take.durationMs;
+      const outsideRange = range && (startOffsetMs < range.startMs || startOffsetMs >= end);
+      const clampedOffset = outsideRange ? range.startMs : Math.max(0, Math.min(end, startOffsetMs));
       const sorted = take.events.toSorted((a, b) => a.t - b.t);
-      const { next, prelude } = restoreRecordingState(sorted, clampedOffset, halfDamper);
+      const outside = sorted.findIndex((event) => range ? event.t >= end : event.t > end);
+      const eventLimit = outside === -1 ? sorted.length : outside;
+      const loopStart = range ? restoreRecordingState(sorted, range.startMs, halfDamper) : null;
 
       activeTakeRef.current = take;
       setActivePlaybackTake(take);
@@ -195,46 +205,75 @@ export function useRecorder({
       }
       setPlaybackDurationMs(take.durationMs);
       setTransportMs(clampedOffset);
-      playbackStartPerfRef.current = performance.now() - clampedOffset;
       setIsPlaying(true);
 
-      const origin = playbackStartPerfRef.current;
-      const start = origin + clampedOffset;
-      for (const event of prelude) {
-        scheduleEvent(event, start);
-        presentEvent(event);
-      }
-      const cancel = schedulePlayback({
-        events: sorted,
-        firstEvent: next,
-        origin,
-        finishAt: origin + take.durationMs + 200,
-        schedule: scheduleEvent,
-        present: presentEvent,
-        finish: () => {
-          stopPlayback();
-          setTransportMs(0);
-        },
-      });
-      if (!activeTakeRef.current) {
-        cancel();
-        return;
-      }
-      cancelScheduleRef.current = cancel;
+      const startSegment = (position: number, state: ReturnType<typeof restoreRecordingState>) => {
+        const startAt = performance.now();
+        for (const event of state.prelude) {
+          scheduleEvent(event, startAt);
+          presentEvent(event);
+        }
+        const playback = schedulePlayback({
+          events: sorted, firstEvent: Math.min(state.next, eventLimit), eventLimit,
+          position, startAt, end, rate: rateRef.current, tailMs: range ? 0 : 200,
+          schedule: scheduleEvent,
+          present: presentEvent,
+          finish: () => {
+            if (range && loopStart) {
+              onStopAllSound();
+              setTransportMs(range.startMs);
+              startSegment(range.startMs, loopStart);
+            } else {
+              stopPlayback();
+              setTransportMs(0);
+            }
+          },
+        });
+        scheduleRef.current = playback;
+      };
 
       const tick = () => {
-        const activeTake = activeTakeRef.current;
-        if (!activeTake) return;
-        const elapsed = performance.now() - playbackStartPerfRef.current;
-        setTransportMs(Math.min(activeTake.durationMs, elapsed));
-        if (elapsed < activeTake.durationMs) {
-          playbackRafRef.current = requestAnimationFrame(tick);
-        }
+        const playback = scheduleRef.current;
+        if (!activeTakeRef.current || !playback) return;
+        const position = playback.position();
+        setTransportMs(position);
+        playbackRafRef.current = requestAnimationFrame(tick);
       };
+      startSegment(clampedOffset, loopStart && clampedOffset === range?.startMs
+        ? loopStart : restoreRecordingState(sorted, clampedOffset, halfDamper));
       playbackRafRef.current = requestAnimationFrame(tick);
     },
-    [halfDamper, presentEvent, scheduleEvent, stopPlayback, stopRecording]
+    [halfDamper, onStopAllSound, presentEvent, scheduleEvent, stopPlayback, stopRecording]
   );
+
+  const changePlaybackRate = useCallback((rate: number) => {
+    if (!Number.isFinite(rate) || rate < 0.25 || rate > 2 || rate === rateRef.current) return;
+    rateRef.current = rate;
+    setPlaybackRate(rate);
+    scheduleRef.current?.setRate(rate);
+  }, []);
+
+  const changeLoop = useCallback((take: RecordingTake, next: TakeLoop) => {
+    if (!validateTakeLoop(next, take.durationMs)) {
+      onNotify?.('Loop end must be after the start and within the take.');
+      return;
+    }
+    const previous = loopRef.current;
+    loopRef.current = next;
+    setLoop(next);
+    const running = activeTakeRef.current;
+    if (running?.id === take.id && (next.enabled || previous?.enabled)) {
+      playTake(running, scheduleRef.current?.position() ?? next.startMs);
+    }
+  }, [onNotify, playTake]);
+
+  const selectTake = useCallback((id: string) => {
+    if (id !== selectedTakeId || (activeTakeRef.current && activeTakeRef.current.id !== id)) {
+      stopPlayback();
+      setTransportMs(0);
+      setSelectedTakeId(id);
+    }
+  }, [selectedTakeId, stopPlayback]);
 
   const seekTo = useCallback(
     (targetMs: number, fallbackTake?: RecordingTake | null) => {
@@ -303,11 +342,15 @@ export function useRecorder({
     takes,
     selectedTakeId,
     activePlaybackTake,
-    setSelectedTakeId,
+    setSelectedTakeId: selectTake,
     recState,
     isPlaying,
     transportMs,
     playbackDurationMs,
+    playbackRate,
+    changePlaybackRate,
+    loop,
+    changeLoop,
     recordedEventCount,
     recordEventIfActive,
     resetRecordingPedals,

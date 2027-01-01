@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { RecordingTake } from '../types/midi';
 import { formatTimeMs } from '../utils/midiProtocol';
+import { validateTakeLoop, type TakeLoop } from '../utils/takeLoop';
 
 interface RecorderProps {
   takes: RecordingTake[];
@@ -22,6 +23,10 @@ interface RecorderProps {
   transportMs: number;
   playbackDurationMs: number;
   recordedEventCount: number;
+  playbackRate: number;
+  loop: TakeLoop | null;
+  onChangePlaybackRate: (rate: number) => void;
+  onChangeLoop: (take: RecordingTake, loop: TakeLoop) => void;
   onStopRecord: () => void;
   onPlayTake: (take: RecordingTake, offsetMs?: number) => void;
   onSeekTake: (targetMs: number, fallbackTake?: RecordingTake | null) => void;
@@ -67,6 +72,10 @@ export function Recorder({
   transportMs,
   playbackDurationMs,
   recordedEventCount,
+  playbackRate,
+  loop,
+  onChangePlaybackRate,
+  onChangeLoop,
   onStopRecord,
   onPlayTake,
   onSeekTake,
@@ -90,6 +99,16 @@ export function Recorder({
   const canSeek = recState === 'idle' && Boolean(scrubTargetTake) && scrubDurationMs > 0;
   const clampedTransportMs =
     scrubDurationMs > 0 ? Math.min(scrubDurationMs, transportMs) : transportMs;
+  const storedRange = loop?.takeId === scrubTargetTake?.id ? loop : null;
+  const range = scrubTargetTake && scrubDurationMs > 0
+    ? storedRange ?? { takeId: scrubTargetTake.id, startMs: 0, endMs: scrubDurationMs, enabled: false }
+    : null;
+  const commitMarker = (key: 'startMs' | 'endMs', input: HTMLInputElement) => {
+    if (!range || !scrubTargetTake) return;
+    const changed = { ...range, [key]: Math.round(input.valueAsNumber * 1000) };
+    if (!validateTakeLoop(changed, scrubDurationMs)) input.value = String(range[key] / 1000);
+    if (changed[key] !== range[key]) onChangeLoop(scrubTargetTake, changed);
+  };
 
   const handlePlayButton = () => {
     if (isPlaying) {
@@ -137,6 +156,29 @@ export function Recorder({
           {isPlaying ? 'Playing' : selectedTake ? 'Play' : 'Demo'}
         </button>
 
+        <div className="inline-flex min-h-11 items-center gap-1.5 text-sm">
+          <label htmlFor="recorder-speed">Speed</label>
+          <select
+            id="recorder-speed"
+            value={playbackRate}
+            onChange={(event) => onChangePlaybackRate(Number(event.target.value))}
+            className="min-h-11 rounded-lg border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-950"
+          >
+            {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => (
+              <option key={rate} value={rate}>{Math.round(rate * 100)}%</option>
+            ))}
+          </select>
+        </div>
+        <button
+          type="button"
+          onClick={() => onChangePlaybackRate(1)}
+          disabled={playbackRate === 1}
+          aria-label="Reset speed to 100 percent"
+          className="min-h-11 rounded-lg border border-slate-300 px-2 text-sm font-semibold disabled:opacity-45 dark:border-slate-700"
+        >
+          100%
+        </button>
+
         <button
           type="button"
           onClick={handleStopButton}
@@ -173,6 +215,7 @@ export function Recorder({
             min={0}
             max={Math.max(1, scrubDurationMs)}
             step={50}
+            aria-valuetext={formatTimeMs(clampedTransportMs)}
             disabled={!canSeek}
             value={canSeek ? Math.round(clampedTransportMs) : 0}
             onChange={(e) => {
@@ -194,6 +237,55 @@ export function Recorder({
           )}
         </div>
       </div>
+
+      {range && scrubTargetTake && (
+        <details className="mt-2">
+          <summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold">
+            Loop range{range.enabled ? ' · On' : ''}
+          </summary>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            {(['startMs', 'endMs'] as const).map((key) => (
+              <label key={key} className="inline-flex items-center gap-1.5">
+                {key === 'startMs' ? 'Loop start (seconds)' : 'Loop end (seconds)'}
+                <input
+                  key={`${range.takeId}:${range[key]}`}
+                  type="number"
+                  step="0.001"
+                  min={0}
+                  max={scrubDurationMs / 1000}
+                  defaultValue={range[key] / 1000}
+                  disabled={recState !== 'idle'}
+                  onBlur={(event) => commitMarker(key, event.currentTarget)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur();
+                  }}
+                  className="min-h-11 w-24 rounded-lg border border-slate-300 bg-white px-2 tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                />
+              </label>
+            ))}
+            <button
+              type="button"
+              aria-pressed={range.enabled}
+              disabled={recState !== 'idle'}
+              onClick={() => onChangeLoop(scrubTargetTake, { ...range, enabled: !range.enabled })}
+              className={`min-h-11 rounded-lg border px-3 font-semibold disabled:opacity-45 ${range.enabled
+                ? 'border-sky-500 bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200'
+                : 'border-slate-300 dark:border-slate-700'}`}
+            >
+              Loop take range
+            </button>
+          </div>
+          <div
+            aria-hidden="true"
+            className="mt-2 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700"
+          >
+            <div className="h-full rounded-full bg-sky-600" style={{
+              marginInlineStart: `${range.startMs / scrubDurationMs * 100}%`,
+              width: `${(range.endMs - range.startMs) / scrubDurationMs * 100}%`,
+            }} />
+          </div>
+        </details>
+      )}
 
       {/* Inline Collapsible Saved Takes Drawer (native details keeps take names searchable) */}
       <details className="group mt-3.5 border-t border-slate-200 pt-3 dark:border-[#1f2636]">
@@ -238,10 +330,7 @@ export function Recorder({
                         : 'border-slate-200 bg-slate-50/80 hover:border-slate-300 dark:border-[#232b3d] dark:bg-[#0d1017] dark:hover:border-slate-600'
                     }`}
                   >
-                    <div
-                      onClick={() => onSelectTake(take.id)}
-                      className="min-w-0 flex-1 cursor-pointer"
-                    >
+                    <div className="min-w-0 flex-1">
                       {isEditing ? (
                         <div
                           className="flex items-center gap-1.5"
@@ -277,14 +366,20 @@ export function Recorder({
                           </button>
                         </div>
                       ) : (
-                        <>
-                          <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        <button
+                          type="button"
+                          aria-label={`Select ${take.name}`}
+                          aria-pressed={isSelected}
+                          onClick={() => onSelectTake(take.id)}
+                          className="min-h-11 w-full text-left"
+                        >
+                          <span className="block truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
                             {take.name}
-                          </div>
-                          <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                          </span>
+                          <span className="mt-0.5 block font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                             {formatTimeMs(take.durationMs)} · {take.events.length} events
-                          </div>
-                        </>
+                          </span>
+                        </button>
                       )}
                     </div>
 

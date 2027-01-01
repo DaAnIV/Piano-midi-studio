@@ -1285,6 +1285,10 @@ export default function App() {
               isPlaying: recorder.isPlaying,
               transportMs: recorder.transportMs,
               playbackDurationMs: recorder.playbackDurationMs,
+              playbackRate: recorder.playbackRate,
+              loop: recorder.loop,
+              onChangePlaybackRate: recorder.changePlaybackRate,
+              onChangeLoop: recorder.changeLoop,
               recordedEventCount: recorder.recordedEventCount,
               onStopRecord: recorder.stopRecording,
               onPlayTake: (take, offset) => {
