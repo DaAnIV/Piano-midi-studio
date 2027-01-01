@@ -413,6 +413,12 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
   }
 
   const headerLen = view.getUint32(4, false);
+  if (headerLen < 6 || 8 + headerLen > bytes.length) {
+    throw new Error('The MIDI file header is truncated or invalid.');
+  }
+  if (view.getUint16(8, false) > 1) {
+    throw new Error('Only Standard MIDI Format 0 and 1 files are supported.');
+  }
   const trackCount = view.getUint16(10, false);
   const division = view.getUint16(12, false);
   if (division & 0x8000) {
@@ -454,17 +460,20 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
     return val;
   };
 
-  for (let t = 0; t < trackCount && offset + 8 <= bytes.length; t++) {
+  let trackIndex = 0;
+  while (trackIndex < trackCount && offset + 8 <= bytes.length) {
     const chunkId = asciiChunkDecoder.decode(bytes.subarray(offset, offset + 4));
     const chunkLen = view.getUint32(offset + 4, false);
     offset += 8;
-    const trackEnd = Math.min(bytes.length, offset + chunkLen);
+    const trackEnd = offset + chunkLen;
+    if (trackEnd > bytes.length) throw new Error('The MIDI file contains a truncated chunk.');
 
     if (chunkId !== 'MTrk') {
       offset = trackEnd;
       continue;
     }
 
+    const t = trackIndex++;
     const pos = { idx: offset };
     let absTick = 0;
     let runningStatus = 0;
@@ -568,6 +577,9 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
     offset = trackEnd;
   }
 
+  if (trackIndex < trackCount && offset < bytes.length) {
+    throw new Error('The MIDI file contains a truncated chunk header.');
+  }
   if (rawNotes.length === 0) {
     throw new Error('No piano note events were found inside this MIDI file.');
   }

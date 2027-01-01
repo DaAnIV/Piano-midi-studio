@@ -36,6 +36,8 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
     "fake-indexeddb": "^6.2.9",
+    "jzz": "1.9.6",
+    "jzz-midi-smf": "1.9.9",
     "oxlint": "1.100.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
