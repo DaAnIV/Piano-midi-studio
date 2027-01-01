@@ -60,6 +60,13 @@ const THIRD_PARTY_LICENSES: LicenseItem[] = [
     notice: 'The full license and copyright notices are in the downloadable notices.',
   },
   {
+    name: 'Tonal chord detection',
+    license: 'MIT License',
+    copyright: 'Copyright (c) 2015 danigb',
+    summary: 'Names live piano chords and inversions.',
+    notice: 'The full notice for the detector and its Tonal dependencies is in the downloadable notices.',
+  },
+  {
     name: 'fflate · Lucide Icons · React',
     license: 'MIT / ISC Licenses',
     copyright: 'fflate (Copyright (c) 2023 Arjun Barrett) · Lucide Contributors · Meta Platforms, Inc.',

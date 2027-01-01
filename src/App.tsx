@@ -1262,6 +1262,7 @@ export default function App() {
               audio.ensureAudioReady();
               recorder.startRecording();
             }}
+            liveNotes={{ device: audio.keyboardState, midi: visualKb.keyboardState }}
             keyboard={{
               keyboardState: combinedKeyboardState,
               showWaterfall: settings.showWaterfall,

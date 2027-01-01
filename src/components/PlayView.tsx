@@ -4,6 +4,7 @@ import { usePerformanceMode } from '../hooks/usePerformanceMode';
 import type { SampleEngineStatus, SoundPresetId, StudioSettings } from '../types/midi';
 import { DEVICE_SOUND_PRESETS, getMidiSoundName } from '../utils/midiProtocol';
 import { CompactPedalMeters } from './CompactPedalMeters';
+import { LiveChord } from './LiveChord';
 import { ModeSelectorBar } from './ModeSelectorBar';
 import { PianoRoll } from './PianoRoll';
 import { PlayMetronome } from './PlayMetronome';
@@ -19,6 +20,7 @@ interface PlayViewProps {
   pedalDeviceName: string | null;
   outputName: string | null;
   keyboard: ComponentProps<typeof PianoRoll>;
+  liveNotes: ComponentProps<typeof LiveChord>;
   pedals: ComponentProps<typeof CompactPedalMeters>;
   recorder: ComponentProps<typeof Recorder>;
   onStartRecord: () => void;
@@ -37,7 +39,7 @@ const action = 'inline-flex min-h-11 items-center justify-center gap-1.5 rounded
 
 export function PlayView({
   settings, audioState, sampleStatus, sampleProgress, connected, pianoName, pedalDeviceName, outputName,
-  keyboard, pedals, recorder, onStartRecord, onPanic, onOpenConnections, onOpenSound,
+  keyboard, liveNotes, pedals, recorder, onStartRecord, onPanic, onOpenConnections, onOpenSound,
   onEnableAudio, onUnlockAudio, onClickBeat, onSelectSound, onChangeMode, onUpdateSettings,
 }: PlayViewProps) {
   const performance = usePerformanceMode();
@@ -117,7 +119,10 @@ export function PlayView({
         </div>
       </header>
 
-      <PianoRoll {...keyboard} />
+      <div className="grid min-w-0 gap-1">
+        <LiveChord {...liveNotes} />
+        <PianoRoll {...keyboard} />
+      </div>
       <CompactPedalMeters {...pedals} />
       <PlayMetronome audioReady={audioState === 'running'} onEnableAudio={onUnlockAudio} onClickBeat={onClickBeat} />
       <Recorder {...recorder} />
