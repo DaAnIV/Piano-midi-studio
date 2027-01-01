@@ -256,13 +256,18 @@ export default function App() {
     const onHashChange = () => {
       const next = parseHashState();
       if (activeViewRef.current === 'train' && next.view !== 'train') stopTrainingOnNavRef.current();
+      activeViewRef.current = next.view;
       setActiveView(next.view);
       if (next.view === 'settings') {
         setSettingsTab(next.tab);
       }
     };
     window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('popstate', onHashChange);
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('popstate', onHashChange);
+    };
   }, []);
 
   const activeViewRef = useRef<StudioView>(activeView);
@@ -297,7 +302,7 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const targetHash = `#settings-${tab}`;
       if (window.location.hash !== targetHash) {
-        window.history.replaceState(null, '', targetHash);
+        window.history.pushState(null, '', targetHash);
       }
     }
   }, []);
@@ -347,7 +352,7 @@ export default function App() {
   const externalPedalDeviceName = usbPedalName;
   const activeProfileDeviceName = activePianoName ?? externalPedalDeviceName;
 
-  const handleLoadDeviceProfile = useStudioDeviceProfile({
+  const { loadProfile: handleLoadDeviceProfile, preserveProfilesOnReset } = useStudioDeviceProfile({
     pianoName: activePianoName,
     pedalDeviceName: externalPedalDeviceName,
     settings,
@@ -1168,6 +1173,7 @@ export default function App() {
   );
 
   const handleResetAllSettings = useCallback(() => {
+    preserveProfilesOnReset();
     setSettings((prev) => ({
       ...DEFAULT_SETTINGS,
       theme: prev.theme,
@@ -1175,8 +1181,8 @@ export default function App() {
     }));
     dualPedals.resetPedalsToDefault();
     midi.resetPreferredPorts();
-    showToast('Restored default settings (saved recordings preserved)');
-  }, [dualPedals, midi, showToast]);
+    showToast('Restored default studio settings');
+  }, [dualPedals, midi, preserveProfilesOnReset, showToast]);
 
   const handleSelectThemePreference = useCallback((pref: ThemePreference) => {
     setThemePreference(pref);
@@ -1458,6 +1464,7 @@ export default function App() {
               onChangeTab={handleChangeSettingsTab}
               onSelectThemePreference={handleSelectThemePreference}
               onBackToPlay={() => navigateTo('play')}
+              onOpenTraining={() => navigateTo('train')}
               onConnectBle={() => {
                 audio.ensureAudioReady();
                 void midi.connectBluetooth();

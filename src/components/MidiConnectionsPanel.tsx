@@ -1,8 +1,6 @@
-import { useState } from 'react';
-import { Bluetooth, Trash2, Usb } from 'lucide-react';
+import { Bluetooth, Usb, Volume2 } from 'lucide-react';
 import { isIosShell } from '../platform/capacitorEnvironment';
 import type {
-  DeviceProfile,
   MidiPortInfo,
   PedalSourceMode,
   PreferredMidiPorts,
@@ -24,8 +22,6 @@ interface MidiConnectionsPanelProps {
   activePianoName: string | null;
   externalPedalDeviceName: string | null;
   pedalSourceMode: PedalSourceMode;
-  activeProfileDeviceName: string | null;
-  deviceProfiles: DeviceProfile[];
   onConnectBle: () => void;
   onDisconnectBle: () => void;
   onConnectUsb: () => void;
@@ -34,8 +30,9 @@ interface MidiConnectionsPanelProps {
     options?: { syncSourceModeOnClear?: boolean }
   ) => void;
   onOpenPedalSettings: () => void;
-  onLoadDeviceProfile: (profileId: string) => void;
-  onDeleteDeviceProfile: (profileId: string) => void;
+  onOpenData: () => void;
+  hasMidiOutput: boolean;
+  onTestOutput: () => void;
 }
 
 export function MidiConnectionsPanel({
@@ -50,22 +47,16 @@ export function MidiConnectionsPanel({
   activePianoName,
   externalPedalDeviceName,
   pedalSourceMode,
-  activeProfileDeviceName,
-  deviceProfiles,
   onConnectBle,
   onDisconnectBle,
   onConnectUsb,
   onUpdatePortRouting,
   onOpenPedalSettings,
-  onLoadDeviceProfile,
-  onDeleteDeviceProfile,
+  onOpenData,
+  hasMidiOutput,
+  onTestOutput,
 }: MidiConnectionsPanelProps) {
-  const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const useSystemBluetoothPicker = isIosShell();
-  const effectiveSelectedId =
-    selectedProfileId && deviceProfiles.some((p) => p.id === selectedProfileId)
-      ? selectedProfileId
-      : deviceProfiles[0]?.id ?? '';
 
   const pedalStatusLabel =
     pedalSourceMode === 'piano'
@@ -153,22 +144,22 @@ export function MidiConnectionsPanel({
           <button
             type="button"
             onClick={useSystemBluetoothPicker || !bleConnected ? onConnectBle : onDisconnectBle}
-            className={`inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
+            className={`inline-flex min-h-[44px] min-w-0 items-center justify-center gap-2 [overflow-wrap:anywhere] rounded-xl border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
               bleConnected
                 ? 'border-emerald-500/50 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/20'
                 : 'border-sky-600 bg-sky-600 text-white hover:bg-sky-500 dark:border-sky-500/60'
             }`}
           >
             <Bluetooth className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {useSystemBluetoothPicker ? 'Bluetooth MIDI Devices' : bleConnected
+            <span className="min-w-0">{useSystemBluetoothPicker ? 'Bluetooth MIDI Devices' : bleConnected
               ? `Bluetooth Connected (${bleDeviceName ?? 'BLE'})`
-              : 'Connect Bluetooth MIDI'}
+              : 'Connect Bluetooth MIDI'}</span>
           </button>
 
           <button
             type="button"
             onClick={onConnectUsb}
-            className={`inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
+            className={`inline-flex min-h-[44px] min-w-0 items-center justify-center gap-2 [overflow-wrap:anywhere] rounded-xl border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
               usbConnected
                 ? 'border-sky-500/40 bg-sky-50 text-sky-800 hover:bg-sky-100 dark:border-sky-500/50 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/20'
                 : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-[#2c364d] dark:bg-[#181e2b] dark:text-slate-100 dark:hover:bg-[#20283a]'
@@ -182,7 +173,7 @@ export function MidiConnectionsPanel({
         </div>
 
         {/* Clear 2-item hardware summary synced with Pedal Source */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 [overflow-wrap:anywhere] dark:text-slate-400">
           <span>
             Keyboard:{' '}
             <strong
@@ -210,160 +201,112 @@ export function MidiConnectionsPanel({
         </div>
       </div>
 
-      {/* Per-Device Profile Bar */}
-      <div className="flex flex-col gap-3 border-b border-slate-200 bg-slate-50/70 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5 dark:border-[#1f2636] dark:bg-[#0d121b]/80">
-        <div className="text-xs text-slate-600 dark:text-slate-400">
-          <span className="font-medium text-slate-900 dark:text-slate-200">
-            Active Device Profile:{' '}
-          </span>
-          {activeProfileDeviceName ? (
-            <>
-              <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                {activeProfileDeviceName}
-              </span>
-              <span className="mx-1.5 text-slate-300 dark:text-slate-600">·</span>
-              <span>Auto-saved locally</span>
-            </>
-          ) : (
-            <span>Default Setup (connect a MIDI device to auto-save per device)</span>
-          )}
-        </div>
+      <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 px-4 pt-2 sm:px-5">
+        <button type="button" onClick={onTestOutput} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-sky-700 underline dark:text-sky-300">
+          <Volume2 className="size-4" aria-hidden="true" />
+          {hasMidiOutput ? 'Test MIDI output' : 'Test device audio'}
+        </button>
+        <button type="button" onClick={onOpenData} className="min-h-11 text-sm font-medium underline">Device profiles</button>
+      </div>
 
-        {deviceProfiles.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="saved-device-profile" className="sr-only">
-              Saved device profiles
+      <details className="border-t border-slate-200 p-4 sm:p-5 dark:border-[#1f2636]">
+        <summary className="cursor-pointer text-sm font-semibold">Advanced MIDI routing</summary>
+        <p className="my-2 text-sm text-slate-700 dark:text-slate-300">
+          Inputs receive notes or pedal messages. The output sends MIDI messages to an instrument. Device Audio plays through this device.
+        </p>
+        <div className="grid min-w-0 gap-4 sm:grid-cols-3">
+          <div>
+            <label
+              htmlFor="kb-port"
+              className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Keyboard Input (USB)
             </label>
             <select
-              id="saved-device-profile"
-              value={effectiveSelectedId}
-              onChange={(e) => setSelectedProfileId(e.target.value)}
-              className="min-h-[40px] max-w-[240px] flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
+              id="kb-port"
+              value={selectedPorts.keyboardInputId}
+              onChange={(e) => onUpdatePortRouting({ keyboardInputId: e.target.value })}
+              className="min-h-11 min-w-0 w-full max-w-full truncate rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
             >
-              {deviceProfiles.map((profile) => (
-                <option key={profile.id} value={profile.id}>
-                  {profile.deviceName} ({profile.pedals.length}{' '}
-                  {profile.pedals.length === 1 ? 'Pedal' : 'Pedals'})
+              <option value="">None (using Bluetooth BLE)</option>
+              {midiInputs.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
                 </option>
               ))}
             </select>
-
-            <button
-              type="button"
-              disabled={!effectiveSelectedId}
-              onClick={() => effectiveSelectedId && onLoadDeviceProfile(effectiveSelectedId)}
-              className="min-h-[40px] whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-sky-400 hover:text-sky-700 disabled:opacity-40 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-200 dark:hover:border-sky-500/50 dark:hover:text-sky-200"
-            >
-              Load
-            </button>
-
-            <button
-              type="button"
-              disabled={!effectiveSelectedId}
-              onClick={() => effectiveSelectedId && onDeleteDeviceProfile(effectiveSelectedId)}
-              aria-label="Delete selected device profile"
-              title="Delete selected saved device profile"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-slate-500 transition-colors hover:border-rose-400 hover:text-rose-600 disabled:opacity-40 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-400 dark:hover:border-rose-500/50 dark:hover:text-rose-300"
-            >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Manual Port Routing Selectors */}
-      <div className="grid grid-cols-1 gap-4 bg-slate-50/40 p-4 sm:grid-cols-3 sm:p-5 dark:bg-[#0d1017]/60">
-        <div>
-          <label
-            htmlFor="kb-port"
-            className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
-          >
-            Keyboard Input (USB)
-          </label>
-          <select
-            id="kb-port"
-            value={selectedPorts.keyboardInputId}
-            onChange={(e) => onUpdatePortRouting({ keyboardInputId: e.target.value })}
-            className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
-          >
-            <option value="">None (using Bluetooth BLE)</option>
-            {midiInputs.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          {preferredPorts.keyboardInputName && !selectedPorts.keyboardInputId && (
-            <p className="mt-1 text-[11px] text-slate-500">
-              Saved: {preferredPorts.keyboardInputName}
-            </p>
-          )}
-        </div>
-
-        <div>
-          <label
-            htmlFor="pedal-port"
-            className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
-          >
-            External Pedal Adapter (USB)
-          </label>
-          <select
-            id="pedal-port"
-            value={selectedPorts.pedalInputId}
-            onChange={(e) =>
-              onUpdatePortRouting(
-                { pedalInputId: e.target.value },
-                { syncSourceModeOnClear: true }
-              )
-            }
-            className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
-          >
-            <option value="">None (use piano&apos;s built-in pedal)</option>
-            {midiInputs.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          {pedalSourceMode === 'piano' && selectedPorts.pedalInputId ? (
-            <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
-              Paused while Pedal Source is set to Piano Built-in
-            </p>
-          ) : (
-            preferredPorts.pedalInputName &&
-            !selectedPorts.pedalInputId && (
-              <p className="mt-1 text-[11px] text-slate-500">
-                Saved: {preferredPorts.pedalInputName}
+            {preferredPorts.keyboardInputName && !selectedPorts.keyboardInputId && (
+              <p className="mt-1 break-words text-[11px] text-slate-600 dark:text-slate-400">
+                Saved: {preferredPorts.keyboardInputName}
               </p>
-            )
-          )}
-        </div>
+            )}
+          </div>
 
-        <div>
-          <label
-            htmlFor="midi-out-port"
-            className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
-          >
-            Hardware MIDI Output
-          </label>
-          <select
-            id="midi-out-port"
-            value={selectedPorts.outputId}
-            onChange={(e) => onUpdatePortRouting({ outputId: e.target.value })}
-            className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
-          >
-            <option value="">None (BLE output used if connected)</option>
-            {midiOutputs.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          {preferredPorts.outputName && !selectedPorts.outputId && (
-            <p className="mt-1 text-[11px] text-slate-500">Saved: {preferredPorts.outputName}</p>
-          )}
+          <div>
+            <label
+              htmlFor="pedal-port"
+              className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              External Pedal Adapter (USB)
+            </label>
+            <select
+              id="pedal-port"
+              value={selectedPorts.pedalInputId}
+              onChange={(e) =>
+                onUpdatePortRouting(
+                  { pedalInputId: e.target.value },
+                  { syncSourceModeOnClear: true }
+                )
+              }
+              className="min-h-11 min-w-0 w-full max-w-full truncate rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
+            >
+              <option value="">None (use piano&apos;s built-in pedal)</option>
+              {midiInputs.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            {pedalSourceMode === 'piano' && selectedPorts.pedalInputId ? (
+              <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                Paused while Pedal Source is set to Piano Built-in
+              </p>
+            ) : (
+              preferredPorts.pedalInputName &&
+              !selectedPorts.pedalInputId && (
+                <p className="mt-1 break-words text-[11px] text-slate-600 dark:text-slate-400">
+                  Saved: {preferredPorts.pedalInputName}
+                </p>
+              )
+            )}
+          </div>
+
+          <div>
+            <label
+              htmlFor="midi-out-port"
+              className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Hardware MIDI Output
+            </label>
+            <select
+              id="midi-out-port"
+              value={selectedPorts.outputId}
+              onChange={(e) => onUpdatePortRouting({ outputId: e.target.value })}
+              className="min-h-11 min-w-0 w-full max-w-full truncate rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
+            >
+              <option value="">None (BLE output used if connected)</option>
+              {midiOutputs.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            {preferredPorts.outputName && !selectedPorts.outputId && (
+              <p className="mt-1 break-words text-[11px] text-slate-600 dark:text-slate-400">Saved: {preferredPorts.outputName}</p>
+            )}
+          </div>
         </div>
-      </div>
+      </details>
     </section>
   );
 }

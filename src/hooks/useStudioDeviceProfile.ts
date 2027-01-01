@@ -22,6 +22,7 @@ export function useStudioDeviceProfile({
 }: StudioDeviceProfileOptions) {
   const lastLoadedId = useRef<string | null>(null);
   const skipNextSave = useRef(false);
+  const resetting = useRef(false);
   const hasExplicitPedalSource = useRef(false);
   const previousPedalDevice = useRef(pedalDeviceName);
   const profileName = pianoName ?? pedalDeviceName;
@@ -46,6 +47,11 @@ export function useStudioDeviceProfile({
   }, [hydrate, notify, pedalDeviceName, pianoName, replacePedals, setSettings, settingsRef]);
 
   useEffect(() => {
+    if (resetting.current) {
+      lastLoadedId.current = profileName ? normalizeDeviceProfileId(profileName) : null;
+      hasExplicitPedalSource.current = false;
+      return;
+    }
     if (!profileName) {
       lastLoadedId.current = null;
       hasExplicitPedalSource.current = false;
@@ -62,6 +68,7 @@ export function useStudioDeviceProfile({
   useEffect(() => {
     const previous = previousPedalDevice.current;
     previousPedalDevice.current = pedalDeviceName;
+    if (resetting.current) return;
     if (previous || !pedalDeviceName) return;
     if (hasExplicitPedalSource.current) {
       hasExplicitPedalSource.current = false;
@@ -77,6 +84,11 @@ export function useStudioDeviceProfile({
   }, [notify, pedalDeviceName, pianoName, settingsRef, syncPedalsForSourceMode, updateSettings]);
 
   useEffect(() => {
+    if (resetting.current) {
+      resetting.current = false;
+      skipNextSave.current = false;
+      return;
+    }
     if (!profileName) return;
     if (skipNextSave.current) {
       skipNextSave.current = false;
@@ -90,5 +102,7 @@ export function useStudioDeviceProfile({
     if (profile) applyProfile(profile, false);
   }, [applyProfile, getProfileById]);
 
-  return loadProfile;
+  const preserveProfilesOnReset = useCallback(() => { resetting.current = true; }, []);
+
+  return { loadProfile, preserveProfilesOnReset };
 }
