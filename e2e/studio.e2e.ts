@@ -49,6 +49,7 @@ const midiFixture = {
 };
 
 async function importScore(page: Page) {
+  await expect(page.getByRole('button', { name: 'Upload Sheet', exact: true })).toBeEnabled();
   await page.locator('input[type=file]').setInputFiles({
     name: 'Browser practice fixture.musicxml',
     mimeType: 'application/xml',
