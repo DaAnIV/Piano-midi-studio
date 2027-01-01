@@ -4,6 +4,7 @@ import type {
   LiveStepFeedback,
   NoteGradeStatus,
   PianoGuideState,
+  PracticeFinishReason,
   PracticeRunRecord,
   PracticeSettings,
   ScoreNote,
@@ -13,6 +14,7 @@ import type {
 } from '../types/training';
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
+import { gradePracticePass } from '../utils/practiceGrading';
 import { emitPracticeTicks, PracticeClock } from '../utils/practiceClock';
 import { useStoredCollection } from './useStoredCollection';
 
@@ -35,6 +37,15 @@ interface UseTrainingSessionOptions {
   onPlayMetronomeClick?: (isAccent: boolean) => void;
   onStopScheduledNotes: () => void;
   onNotify: (msg: string) => void;
+}
+
+interface PracticeAttempt {
+  sessionId: string;
+  passNumber: number;
+  piece: TrainingPiece;
+  settings: PracticeSettings;
+  range: { start: number; end: number };
+  targets: ScoreNote[];
 }
 
 interface ChordStep {
@@ -192,6 +203,7 @@ export function useTrainingSession({
   const recentlyHitMidiInStepRef = useRef<Map<number, number>>(new Map());
   const lastAcceptedPitchAtRef = useRef<Map<number, number>>(new Map());
   const rafRef = useRef<number | null>(null);
+  const attemptRef = useRef<PracticeAttempt | null>(null);
   const practiceClockRef = useRef<PracticeClock | null>(null);
   const tempoStartBeatRef = useRef(0);
   const playedAccompIdsRef = useRef<Set<string>>(new Set());
@@ -322,7 +334,95 @@ export function useTrainingSession({
     }
   }, [onStopScheduledNotes, stopRaf]);
 
-  const finalizeRun = useCallback((shouldSave: boolean) => {
+  const updateTempoTargets = useCallback((clock: PracticeClock, now: number, markActive: boolean) => {
+    const attempt = attemptRef.current;
+    if (!attempt) return;
+    let changed = false;
+    const updated = { ...noteStatusesRef.current };
+    const errors: TrainingError[] = [];
+    for (const note of attempt.targets) {
+      const status = updated[note.id];
+      if (status && status !== 'pending' && status !== 'active') continue;
+      const target = clock.deadline(note.startBeat);
+      if (now > target + TEMPO_TIMING_WINDOW_MS) {
+        updated[note.id] = 'missed';
+        changed = true;
+        errors.push({
+          id: `err-miss-${note.id}-${attempt.passNumber}`,
+          kind: 'missed-note',
+          measure: note.measure,
+          beat: note.beat,
+          expectedMidi: [clampMidi(note.midi + settingsRef.current.transposeSemitones)],
+          hand: note.hand,
+          timestampMs: Date.now(),
+        });
+      } else if (markActive && now >= target - TEMPO_HIT_WINDOW_MS && status !== 'active') {
+        updated[note.id] = 'active';
+        changed = true;
+      }
+    }
+    if (changed) {
+      noteStatusesRef.current = updated;
+      setNoteStatuses(updated);
+    }
+    if (errors.length) {
+      liveErrorsRef.current = [...liveErrorsRef.current, ...errors];
+      setLiveErrors(liveErrorsRef.current);
+    }
+  }, []);
+
+  const savePracticePass = useCallback((finishReason: PracticeFinishReason) => {
+    const attempt = attemptRef.current;
+    if (!attempt) return;
+    if (attempt.settings.mode === 'tempo' && practiceClockRef.current) {
+      updateTempoTargets(practiceClockRef.current, performance.now(), false);
+    }
+    const record = gradePracticePass({
+      id: `${attempt.sessionId}-${attempt.passNumber}`,
+      sessionId: attempt.sessionId,
+      passNumber: attempt.passNumber,
+      finishReason,
+      pieceId: attempt.piece.id,
+      pieceTitle: attempt.piece.title,
+      completedAt: Date.now(),
+      mode: attempt.settings.mode,
+      handFilter: attempt.settings.handFilter,
+      startTempoScale: attempt.settings.tempoScale,
+      tempoScale: settingsRef.current.tempoScale,
+      measureStart: attempt.range.start,
+      measureEnd: attempt.range.end,
+    }, attempt.targets, noteStatusesRef.current, liveErrorsRef.current);
+
+    if (record) {
+      setLastRunReport(record);
+      setHistory((prev) => [record, ...prev.filter((pass) => pass.id !== record.id)]);
+    }
+  }, [setHistory, updateTempoTargets]);
+
+  const prepareNextPass = useCallback(() => {
+    savePracticePass('loop');
+    const attempt = attemptRef.current;
+    if (attempt) {
+      const settings = settingsRef.current;
+      const range = measureRangeRef.current;
+      attemptRef.current = {
+        ...attempt,
+        passNumber: attempt.passNumber + 1,
+        settings,
+        range,
+        targets: practiceNotesRef.current,
+      };
+    }
+    noteStatusesRef.current = {};
+    setNoteStatuses({});
+    liveErrorsRef.current = [];
+    setLiveErrors([]);
+    setLastStepOutcome(null);
+  }, [savePracticePass]);
+
+  const finalizeRun = useCallback((reason?: PracticeFinishReason) => {
+    if (reason) savePracticePass(reason);
+    attemptRef.current = null;
     stopRaf();
     clearFlowSettleTimer();
     setIsPracticing(false);
@@ -333,53 +433,7 @@ export function useTrainingSession({
     wrongMidiOnStepRef.current = [];
     setWrongMidiOnStep([]);
     onStopScheduledNotes();
-
-    if (!shouldSave) return;
-
-    const p = pieceRef.current;
-    const s = settingsRef.current;
-    const range = measureRangeRef.current;
-    const expectedList = practiceNotesRef.current;
-    const statuses = noteStatusesRef.current;
-    const errs = liveErrorsRef.current;
-
-    const gradedCount = expectedList.filter((n) => statuses[n.id] && statuses[n.id] !== 'pending' && statuses[n.id] !== 'active').length;
-    if (gradedCount === 0 && errs.length === 0) return;
-
-    const correctNotes = expectedList.filter((n) => statuses[n.id] === 'hit').length;
-    const timingErrors = expectedList.filter(
-      (n) => statuses[n.id] === 'early' || statuses[n.id] === 'late'
-    ).length;
-    const missedNotes = expectedList.filter((n) => statuses[n.id] === 'missed').length;
-    const wrongNotes = errs.filter((e) => e.kind === 'wrong-note').length;
-
-    const totalExpected = Math.max(1, expectedList.length);
-    // Score weights exact hits at 100%, early/late timing hits at 70%, penalized gently by wrong-note presses
-    const rawScore = (correctNotes + timingErrors * 0.7) / (totalExpected + wrongNotes * 0.5);
-    const accuracyPct = Math.max(0, Math.min(100, Math.round(rawScore * 100)));
-
-    const record: PracticeRunRecord = {
-      id: `run-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      pieceId: p.id,
-      pieceTitle: p.title,
-      completedAt: Date.now(),
-      mode: s.mode,
-      handFilter: s.handFilter,
-      tempoScale: s.tempoScale,
-      measureStart: range.start,
-      measureEnd: range.end,
-      totalExpectedNotes: expectedList.length,
-      correctNotes,
-      wrongNotes,
-      missedNotes,
-      timingErrors,
-      accuracyPct,
-      errors: [...errs],
-    };
-
-    setLastRunReport(record);
-    setHistory((prev) => [record, ...prev]);
-  }, [clearFlowSettleTimer, onStopScheduledNotes, setHistory, stopRaf]);
+  }, [clearFlowSettleTimer, onStopScheduledNotes, savePracticePass, stopRaf]);
 
   const startTempoLoop = useCallback(
     (startBeat: number, withCountIn: boolean) => {
@@ -434,60 +488,19 @@ export function useTrainingSession({
           }
         }
 
-        // Flag missed notes whose late timing window has passed
-        let statusesChanged = false;
-        const nextStatuses = { ...noteStatusesRef.current };
-        const newErrors: TrainingError[] = [];
+        updateTempoTargets(clock, frameNow, true);
 
-        for (const n of practiceNotesRef.current) {
-          if (n.startBeat < tempoStartBeatRef.current - 0.05) continue;
-          const curr = nextStatuses[n.id];
-          if (curr && curr !== 'pending' && curr !== 'active') continue;
-
-          const noteTargetMs = clock.deadline(n.startBeat);
-
-          if (frameNow > noteTargetMs + TEMPO_TIMING_WINDOW_MS) {
-            nextStatuses[n.id] = 'missed';
-            statusesChanged = true;
-            newErrors.push({
-              id: `err-miss-${n.id}-${Date.now()}`,
-              kind: 'missed-note',
-              measure: n.measure,
-              beat: n.beat,
-              expectedMidi: [clampMidi(n.midi + (settingsRef.current.transposeSemitones || 0))],
-              hand: n.hand,
-              timestampMs: Date.now(),
-            });
-          } else if (
-            frameNow >= noteTargetMs - TEMPO_HIT_WINDOW_MS &&
-            curr !== 'active'
-          ) {
-            nextStatuses[n.id] = 'active';
-            statusesChanged = true;
-          }
-        }
-
-        if (statusesChanged) {
-          noteStatusesRef.current = nextStatuses;
-          setNoteStatuses(nextStatuses);
-        }
-        if (newErrors.length > 0) {
-          liveErrorsRef.current = [...liveErrorsRef.current, ...newErrors];
-          setLiveErrors(liveErrorsRef.current);
-        }
-
-        // Check end of measure range
-        if (currentBeat >= endBeat + 0.5) {
+        // Give the final target its full late window before grading or wrapping.
+        if (currentBeat >= endBeat + 0.5 && !attemptRef.current?.targets.some(
+          (note) => frameNow <= clock.deadline(note.startBeat) + TEMPO_TIMING_WINDOW_MS
+        )) {
           if (settingsRef.current.loopEnabled) {
-            // Reset statuses cleanly for next loop pass
-            const freshStatuses: Record<string, NoteGradeStatus> = {};
-            noteStatusesRef.current = freshStatuses;
-            setNoteStatuses(freshStatuses);
+            prepareNextPass();
             const loopBeat = (range.start - 1) * p.timeSignatureBeats;
             startTempoLoop(loopBeat, false);
             return;
           } else {
-            finalizeRun(true);
+            finalizeRun('completed');
             onNotify('Practice run complete — review your error breakdown below');
             return;
           }
@@ -498,7 +511,7 @@ export function useTrainingSession({
 
       rafRef.current = requestAnimationFrame(tick);
     },
-    [finalizeRun, onNotify, onPlayAccompanimentNote, onPlayMetronomeClick, stopRaf]
+    [finalizeRun, onNotify, onPlayAccompanimentNote, onPlayMetronomeClick, prepareNextPass, stopRaf, updateTempoTargets]
   );
 
   const runListenLoop = useCallback(
@@ -669,6 +682,19 @@ export function useTrainingSession({
         return;
       }
 
+      const startTargets = scope.practiceNotes.filter((note) => note.measure >= startM);
+      if (startTargets.length === 0) {
+        onNotify('No notes in the selected hand from this measure');
+        return;
+      }
+      attemptRef.current = {
+        sessionId: crypto.randomUUID(),
+        passNumber: 1,
+        piece: p,
+        settings: s,
+        range: { start: startM, end: range.end },
+        targets: startTargets,
+      };
       const foundIdx = scope.steps.findIndex(
         (st) => st.measure >= startM && st.startBeat >= startBeat - 0.05
       );
@@ -693,12 +719,13 @@ export function useTrainingSession({
 
   const stopPractice = useCallback(
     (saveReport = true) => {
-      finalizeRun(saveReport);
+      finalizeRun(saveReport ? 'stopped' : undefined);
     },
     [finalizeRun]
   );
 
   const resetPractice = useCallback(() => {
+    attemptRef.current = null;
     stopRaf();
     clearFlowSettleTimer();
     onStopScheduledNotes();
@@ -776,11 +803,10 @@ export function useTrainingSession({
         if (s.loopEnabled) {
           activeStepIndexRef.current = 0;
           setActiveStepIndex(0);
-          noteStatusesRef.current = {};
-          setNoteStatuses({});
+          prepareNextPass();
           setPlayheadBeat(stepList[0]?.startBeat ?? 0);
         } else {
-          finalizeRun(true);
+          finalizeRun('completed');
           onNotify('Practice run complete — review your error breakdown below');
         }
       } else {
@@ -789,7 +815,7 @@ export function useTrainingSession({
         setPlayheadBeat(stepList[nextIdx].startBeat);
       }
     },
-    [clearFlowSettleTimer, finalizeRun, onNotify, onPlayAccompanimentNote]
+    [clearFlowSettleTimer, finalizeRun, onNotify, onPlayAccompanimentNote, prepareNextPass]
   );
 
   // Settles a beat in Flow-Through mode: keeps matched notes green ('hit'), marks unhit notes red ('missed'), and advances cleanly
@@ -1008,7 +1034,7 @@ export function useTrainingSession({
       let bestNote: ScoreNote | null = null;
       let bestDeltaMs = Infinity;
 
-      for (const n of practiceNotesRef.current) {
+      for (const n of attemptRef.current?.targets ?? []) {
         if (n.startBeat < tempoStartBeatRef.current - 0.05 || clampMidi(n.midi + transpose) !== midi) continue;
         const currStatus = noteStatusesRef.current[n.id];
         if (currStatus && currStatus !== 'pending' && currStatus !== 'active') continue;

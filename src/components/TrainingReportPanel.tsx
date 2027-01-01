@@ -5,6 +5,7 @@ import type {
   TrainingError,
   TrainingErrorKind,
 } from '../types/training';
+import { summarizePracticeSession } from '../utils/practiceGrading';
 import { midiToNoteName } from '../utils/midiProtocol';
 
 interface TrainingReportPanelProps {
@@ -72,6 +73,24 @@ export function TrainingReportPanel({
     return lastRunReport ?? pieceHistory[0] ?? null;
   }, [lastRunReport, pieceHistory, selectedHistoryId]);
 
+  const sessions = useMemo(() => {
+    const groups = new Map<string, PracticeRunRecord[]>();
+    for (const run of pieceHistory) {
+      const id = run.sessionId ?? run.id;
+      const group = groups.get(id);
+      if (group) group.push(run);
+      else groups.set(id, [run]);
+    }
+    return [...groups.values()];
+  }, [pieceHistory]);
+  const attempted = inspectedRun
+    ? (inspectedRun.attemptedNotes ?? inspectedRun.correctNotes + inspectedRun.missedNotes + inspectedRun.timingErrors)
+    : 0;
+  const finished = inspectedRun?.finishReason === 'completed' || inspectedRun?.finishReason === 'loop';
+  const summary = inspectedRun?.sessionId
+    ? summarizePracticeSession(pieceHistory.filter((run) => run.sessionId === inspectedRun.sessionId))
+    : null;
+
   const activeErrors = isPracticing ? liveErrors : inspectedRun?.errors ?? [];
 
   const filteredErrors = useMemo(() => {
@@ -117,18 +136,34 @@ export function TrainingReportPanel({
           {inspectedRun && !isPracticing && (
             <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
               {inspectedRun.mode === 'wait' ? 'Wait Mode' : 'Tempo Mode'} ·{' '}
-              {Math.round(inspectedRun.tempoScale * 100)}% · M{inspectedRun.measureStart}–
-              {inspectedRun.measureEnd}
+              {inspectedRun.finishReason && <>{finished ? 'Completed passage' : 'Partial attempt'} · </>}
+              M{inspectedRun.measureStart}{inspectedRun.measureEnd !== inspectedRun.measureStart && `–${inspectedRun.measureEnd}`} ·{' '}
+              Speed {inspectedRun.startTempoScale !== undefined &&
+                inspectedRun.startTempoScale !== inspectedRun.tempoScale &&
+                `${Math.round(inspectedRun.startTempoScale * 100)}% → `}
+              {Math.round(inspectedRun.tempoScale * 100)}%
             </span>
           )}
         </div>
 
         {/* Summary KPI Strip */}
         {inspectedRun && !isPracticing && (
-          <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-[#232b3d] dark:bg-[#0d1017]">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Progress</div>
+              <div className="mt-0.5 font-mono text-lg font-bold tabular-nums">
+                {attempted}/{inspectedRun.totalExpectedNotes}
+              </div>
+              <progress
+                className="block w-full accent-sky-600"
+                aria-label="Attempted targets"
+                value={attempted}
+                max={Math.max(1, inspectedRun.totalExpectedNotes)}
+              />
+            </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-[#232b3d] dark:bg-[#0d1017]">
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Accuracy
+                {inspectedRun.attemptedNotes === undefined ? 'Saved Accuracy' : 'Attempted Accuracy'}
               </div>
               <div
                 className={`mt-0.5 font-mono text-lg font-bold tabular-nums ${
@@ -148,7 +183,7 @@ export function TrainingReportPanel({
                 Exact Hits
               </div>
               <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {inspectedRun.correctNotes}/{inspectedRun.totalExpectedNotes}
+                {inspectedRun.correctNotes}/{attempted}
               </div>
             </div>
 
@@ -170,6 +205,12 @@ export function TrainingReportPanel({
               </div>
             </div>
           </div>
+        )}
+
+        {summary && summary.count > 1 && !isPracticing && (
+          <p className="mb-4 text-xs tabular-nums">
+            {summary.count} completed passes · Last {summary.last}% · Best {summary.best}% · Average {summary.average}%
+          </p>
         )}
 
         {/* Problem Measures Action Strip */}
@@ -246,7 +287,7 @@ export function TrainingReportPanel({
               ? 'Clean run so far — no errors recorded.'
               : inspectedRun
                 ? activeErrors.length === 0
-                  ? 'Flawless run! Zero errors recorded.'
+                  ? (finished ? 'No errors in this completed passage.' : 'No errors on the notes attempted.')
                   : 'No errors match this filter.'
                 : 'Start practicing on your MIDI piano or touch keys to record pitch, missed-note, and timing errors here.'}
           </div>
@@ -326,58 +367,66 @@ export function TrainingReportPanel({
 
         {pieceHistory.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-xs leading-relaxed text-slate-500 dark:border-[#232b3d] dark:bg-[#0d1017]/60 dark:text-slate-400">
-            Completed runs for this piece are saved automatically so you can watch your accuracy and
-            tempo improve over time.
+            Graded attempts and completed loop passes appear here.
           </div>
         ) : (
           <div className="studio-scroll flex max-h-72 flex-col gap-2 overflow-y-auto pr-0.5">
-            {pieceHistory.map((run) => {
-              const isSelected = inspectedRun?.id === run.id && !isPracticing;
-              return (
-                <button
-                  key={run.id}
-                  type="button"
-                  onClick={() => setSelectedHistoryId(run.id)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${
-                    isSelected
-                      ? 'border-sky-400 bg-sky-50/80 dark:border-sky-500/60 dark:bg-sky-500/15'
-                      : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 dark:border-[#232b3d] dark:bg-[#0d1017] dark:hover:border-slate-600'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      {run.mode === 'wait' ? 'Wait Mode' : 'Tempo Mode'} ·{' '}
-                      {run.handFilter === 'both'
-                        ? 'Both Hands'
-                        : run.handFilter === 'rh'
-                          ? 'Right Hand'
-                          : 'Left Hand'}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                      {formatRunDate(run.completedAt)} · {Math.round(run.tempoScale * 100)}% · M
-                      {run.measureStart}–{run.measureEnd}
-                    </div>
-                  </div>
-
-                  <div className="shrink-0 text-right font-mono tabular-nums">
-                    <div
-                      className={`text-sm font-bold ${
-                        run.accuracyPct >= 90
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : run.accuracyPct >= 70
-                            ? 'text-amber-700 dark:text-amber-400'
-                            : 'text-rose-700 dark:text-rose-400'
+            {sessions.map((session) => (
+              <div key={session[0].sessionId ?? session[0].id} className="flex flex-col gap-1.5">
+                {session.length > 1 && (
+                  <p className="px-1 text-xs font-medium">Session · {formatRunDate(session.at(-1)!.completedAt)}</p>
+                )}
+                {session.map((run) => {
+                  const isSelected = inspectedRun?.id === run.id && !isPracticing;
+                  return (
+                    <button
+                      key={run.id}
+                      type="button"
+                      onClick={() => setSelectedHistoryId(run.id)}
+                      className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                        isSelected
+                          ? 'border-sky-400 bg-sky-50/80 dark:border-sky-500/60 dark:bg-sky-500/15'
+                          : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 dark:border-[#232b3d] dark:bg-[#0d1017] dark:hover:border-slate-600'
                       }`}
                     >
-                      {run.accuracyPct}%
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {run.errors.length} {run.errors.length === 1 ? 'err' : 'errs'}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {run.mode === 'wait' ? 'Wait Mode' : 'Tempo Mode'} ·{' '}
+                          {run.handFilter === 'both'
+                            ? 'Both Hands'
+                            : run.handFilter === 'rh'
+                              ? 'Right Hand'
+                              : 'Left Hand'}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                          {session.length > 1 ? `Pass ${run.passNumber}` : formatRunDate(run.completedAt)} ·{' '}
+                          Speed {Math.round(run.tempoScale * 100)}% · M{run.measureStart}
+                          {run.measureEnd !== run.measureStart && `–${run.measureEnd}`}
+                          {(run.finishReason === 'stopped' || run.finishReason === 'interrupted') && ' · Partial'}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 text-right font-mono tabular-nums">
+                        <div
+                          className={`text-sm font-bold ${
+                            run.accuracyPct >= 90
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : run.accuracyPct >= 70
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                          }`}
+                        >
+                          {run.accuracyPct}%
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {run.errors.length} {run.errors.length === 1 ? 'err' : 'errs'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         )}
       </div>

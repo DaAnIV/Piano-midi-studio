@@ -115,6 +115,8 @@ export interface PracticeSettings {
   metronomeEnabled: boolean;
 }
 
+export type PracticeFinishReason = 'completed' | 'loop' | 'stopped' | 'interrupted';
+
 export interface PracticeRunRecord {
   id: string;
   pieceId: string;
@@ -126,6 +128,12 @@ export interface PracticeRunRecord {
   measureStart: number;
   measureEnd: number;
   totalExpectedNotes: number;
+  attemptedNotes?: number;
+  attemptedTargetIds?: string[];
+  sessionId?: string;
+  passNumber?: number;
+  startTempoScale?: number;
+  finishReason?: PracticeFinishReason;
   correctNotes: number;
   wrongNotes: number;
   missedNotes: number;
