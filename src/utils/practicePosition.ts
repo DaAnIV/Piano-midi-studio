@@ -16,12 +16,21 @@ export function loadPracticePositions(): Map<string, number> {
   }
 }
 
-export function storePracticePositions(positions: ReadonlyMap<string, number>): void {
+export function storePracticePositions(positions: ReadonlyMap<string, number>): boolean {
   try {
     localStorage.setItem(KEY, JSON.stringify([...positions]));
+    return true;
   } catch {
-    // The selected position still works in this session.
+    return false;
   }
+}
+
+export function restorePracticePositions(current: Map<string, number>, added: ReadonlyMap<string, number>): boolean {
+  const merged = new Map(current);
+  for (const [id, beat] of added) if (!merged.has(id)) merged.set(id, beat);
+  if (!storePracticePositions(merged)) return false;
+  for (const [id, beat] of merged) current.set(id, beat);
+  return true;
 }
 
 export function clampPracticeBeat(piece: TrainingPiece, range: { start: number; end: number }, beat: number) {

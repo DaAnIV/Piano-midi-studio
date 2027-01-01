@@ -17,9 +17,9 @@ export async function savePersistedJson<T>(key: string, value: T): Promise<Stora
   }
 }
 
-export async function updatePersistedJson<T>(key: string, edit: (current: T) => T): Promise<T> {
+export async function updatePersistedJson<T>(key: string, edit: (current: T) => T, initial?: T): Promise<T> {
   let result: T | undefined;
-  await update<T>(key, current => {
+  await update<T>(key, (current = initial) => {
     if (current === undefined) throw new Error('The store is not initialized.');
     result = edit(current);
     return result;

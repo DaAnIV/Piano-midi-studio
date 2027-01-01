@@ -46,6 +46,13 @@ test('a USB output change releases the old port and never sends its stale releas
   try {
     expect(await manager.connectUsbMidi()).toBe(true);
     manager.setPortRouting({ outputId: first.id });
+    expect(manager.testOutput('wired')).toBe(true);
+    manager.setPortRouting({ outputId: second.id });
+    expect(first.sent).toEqual([[0x90, 60, 88], [0x80, 60, 0]]);
+    manager.releaseVoices('test');
+    expect(second.sent).toEqual([]);
+
+    manager.setPortRouting({ outputId: first.id });
     manager.sendMidiOut([0x90, 60, 100], 'recording');
     manager.sendMidiOut([0xb0, 64, 127], 'recording');
     manager.setPortRouting({ outputId: second.id });

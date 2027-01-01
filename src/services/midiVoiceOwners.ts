@@ -64,5 +64,6 @@ export class MidiVoiceOwners {
     this.release('live');
     this.release('recording');
     this.release('training');
+    this.release('test');
   }
 }

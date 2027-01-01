@@ -3,6 +3,8 @@ import 'fake-indexeddb/auto';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { createStore, get, set } from 'idb-keyval';
 import { getRawMusicXml, saveRawMusicXml } from '../utils/musicXmlCache';
+import { restorePracticePositions, loadPracticePositions } from '../utils/practicePosition';
+import { restoreStudioBackup } from '../utils/studioBackup';
 import { loadPersistedJson, savePersistedJson } from '../utils/studioStorage';
 
 const dataStore = createStore('concert_midi_studio_data_v1', 'kv');
@@ -111,4 +113,25 @@ test('an aborted replacement leaves both durable values intact', async () => {
   }
   expect(await get('replace-take', dataStore)).toEqual([{ id: 'old' }]);
   expect(await get('replace-xml', xmlStore)).toBe('<old/>');
+});
+
+test('failed resume positions remain pending until a durable retry', async () => {
+  const positions = new Map([['existing', 3]]);
+  const restore = () => restoreStudioBackup({
+    takes: [], scores: [], history: [], profiles: [], positions: [['new', 4]],
+  }, {}, {
+    takes: () => true, library: () => true, history: () => true, profiles: () => true,
+    positions: incoming => restorePracticePositions(positions, new Map(incoming)),
+  });
+  const deny = spyOn(localStorage, 'setItem').mockImplementation(() => {
+    throw new DOMException('Full', 'QuotaExceededError');
+  });
+  try {
+    expect(await restore()).toEqual({ count: 0, pending: 1 });
+    expect(positions.has('new')).toBe(false);
+  } finally {
+    deny.mockRestore();
+  }
+  expect(await restore()).toEqual({ count: 1, pending: 0 });
+  expect(loadPracticePositions()).toEqual(new Map([['existing', 3], ['new', 4]]));
 });

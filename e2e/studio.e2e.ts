@@ -1,3 +1,4 @@
+import type { RecordingTake } from '../src/types/midi';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { strToU8, zipSync } from 'fflate';
@@ -58,41 +59,86 @@ async function mockMidi(page: Page) {
   });
 }
 
-async function persistedTakeCount(page: Page) {
-  return page.evaluate(() => new Promise<number>((resolve, reject) => {
+async function persistedTakes(page: Page) {
+  return page.evaluate(() => new Promise<RecordingTake[]>((resolve, reject) => {
     const open = indexedDB.open('concert_midi_studio_data_v1');
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const database = open.result;
       if (!database.objectStoreNames.contains('kv')) {
         database.close();
-        resolve(0);
+        resolve([]);
         return;
       }
       const request = database.transaction('kv').objectStore('kv').get('takes_v1');
       request.onerror = () => { database.close(); reject(request.error); };
       request.onsuccess = () => {
         database.close();
-        resolve(Array.isArray(request.result) ? request.result.length : 0);
+        resolve(Array.isArray(request.result) ? request.result : []);
       };
     };
   }));
 }
 
-test('records mock MIDI, reloads the take, and exports it on a Pages subpath', async ({ page }) => {
+async function openRecorder(page: Page) {
   await mockMidi(page);
   await page.goto('./#settings-connections');
   await page.getByRole('button', { name: 'Connect USB MIDI', exact: true }).click();
   await expect(page.getByRole('button', { name: /Refresh USB MIDI/ })).toBeVisible();
   await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Play', exact: true }).click();
+}
+
+async function recordTake(page: Page) {
   await page.getByRole('button', { name: 'Record', exact: true }).click();
   await page.evaluate(() => {
     window.sendStudioTestMidi([0x90, 62, 90]);
     window.sendStudioTestMidi([0x80, 62, 0]);
   });
   await page.getByRole('button', { name: 'Stop Rec', exact: true }).click();
+}
+
+test('a second tab preserves the first recording and deletion keeps the other take', async ({ page, context }) => {
+  const second = await context.newPage();
+  await openRecorder(page);
+  await openRecorder(second);
+  await page.clock.install();
+  await recordTake(page);
+  await expect.poll(() => persistedTakes(page)).toHaveLength(1);
+  const [first] = await persistedTakes(page);
+  await recordTake(second);
+  await expect.poll(() => persistedTakes(second)).toHaveLength(2);
+  await page.getByText('Saved Takes (1)', { exact: false }).click();
+  await page.getByRole('button', { name: 'Delete Studio Take 1', exact: true }).click();
+  await page.clock.fastForward(16000);
+  await expect.poll(() => persistedTakes(page)).toHaveLength(1);
+  expect((await persistedTakes(page))[0].id).not.toBe(first.id);
+});
+
+test('overdub snapshots a held pedal without backdating the first new press', async ({ page }) => {
+  await openRecorder(page);
+  await recordTake(page);
+  await page.evaluate(() => window.sendStudioTestMidi([0xb0, 67, 127]));
+  await page.getByRole('button', { name: 'Record track 2' }).click();
+  await page.evaluate(async () => {
+    await new Promise(resolve => setTimeout(resolve, 150));
+    window.sendStudioTestMidi([0xb0, 64, 127]);
+  });
+  await page.getByRole('button', { name: 'Save track 2' }).click();
+  await expect.poll(async () => (await persistedTakes(page))[0]?.version).toBe(2);
+  const [take] = await persistedTakes(page);
+  if (take.version !== 2) throw new Error('Missing overdub');
+  const events = take.tracks[1].events;
+  expect(events).toHaveLength(2);
+  expect(events[0]).toMatchObject({ data1: 67, t: 0 });
+  expect(events[1].data1).toBe(64);
+  expect(events[1].t).toBeGreaterThan(0);
+});
+
+test('records mock MIDI, reloads the take, and exports it on a Pages subpath', async ({ page }) => {
+  await openRecorder(page);
+  await recordTake(page);
   await expect(page.getByText('Saved Takes (1)', { exact: false })).toBeVisible();
-  await expect.poll(() => persistedTakeCount(page)).toBe(1);
+  await expect.poll(() => persistedTakes(page)).toHaveLength(1);
   await page.reload();
   await page.getByText('Saved Takes (1)', { exact: false }).click();
   await expect(page.getByText(/2 events/)).toBeVisible();
@@ -188,7 +234,7 @@ test('queued recordings survive a startup database error and retry', async ({ pa
   await page.evaluate(() => sessionStorage.setItem('allow-storage', '1'));
   await page.getByRole('button', { name: 'Retry storage' }).click();
   await expect(page.getByRole('button', { name: 'Retry storage' })).toBeHidden();
-  await expect.poll(() => persistedTakeCount(page)).toBe(1);
+  await expect.poll(() => persistedTakes(page)).toHaveLength(1);
   await page.reload();
   await expect(page.getByText('Saved Takes (1)', { exact: false })).toBeVisible();
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { loadPersistedJson, savePersistedJson } from '../utils/studioStorage';
+import { loadPersistedJson, updatePersistedJson, type StorageWrite } from '../utils/studioStorage';
 
 type CollectionEdit<T> = (items: T[]) => T[];
 
@@ -17,30 +17,46 @@ export function useStoredCollection<T>(key: string, legacyKey: string, limit = I
   const [error, setError] = useState<'load' | 'save' | null>(null);
   const current = useRef(items);
   const ready = useRef(false);
-  const edits = useRef<CollectionEdit<T>[]>([]);
-  const commitEffects = useRef<((items: T[]) => void)[]>([]);
+  const edits = useRef<{ change: CollectionEdit<T>; afterCommit?: (items: T[]) => void }[]>([]);
   const readVersion = useRef(0);
-  const writeVersion = useRef(0);
+  const writing = useRef<Promise<StorageWrite> | null>(null);
 
-  const save = useCallback(async (snapshot: T[]) => {
-    const version = ++writeVersion.current;
+  const save = useCallback(() => {
+    if (!edits.current.length) return Promise.resolve<StorageWrite>('committed');
+    if (writing.current) return writing.current;
     setSaving(true);
-    const result = await savePersistedJson(key, snapshot);
-    if (version !== writeVersion.current) return result;
-    setSaving(false);
-    setError(result === 'committed' ? null : 'save');
-    if (result === 'committed') {
-      for (const effect of commitEffects.current.splice(0)) effect(snapshot);
-    }
-    return result;
-  }, [key]);
+    writing.current = (async (): Promise<StorageWrite> => {
+      try {
+        while (edits.current.length) {
+          // Replay only this batch against the latest committed data from all tabs.
+          const batch = edits.current.slice();
+          const saved = await updatePersistedJson<T[]>(key, previous => {
+            if (!Array.isArray(previous)) throw new Error('Invalid stored collection');
+            return batch.reduce((items, { change }) => change(items).slice(0, limit), previous);
+          }, []);
+          edits.current.splice(0, batch.length);
+          current.current = edits.current.reduce((items, { change }) => change(items).slice(0, limit), saved);
+          setItems(current.current);
+          for (const { afterCommit } of batch) afterCommit?.(saved);
+        }
+        setError(null);
+        return 'committed';
+      } catch {
+        setError('save');
+        return 'memory-only';
+      } finally {
+        writing.current = null;
+        setSaving(false);
+      }
+    })();
+    return writing.current;
+  }, [key, limit]);
 
   const edit = useCallback((change: CollectionEdit<T>, afterCommit?: (items: T[]) => void) => {
-    if (afterCommit) commitEffects.current.push(afterCommit);
-    if (!ready.current) edits.current.push(change);
+    edits.current.push({ change, afterCommit });
     current.current = change(current.current).slice(0, limit);
     setItems(current.current);
-    return ready.current ? save(current.current) : undefined;
+    return ready.current ? save() : undefined;
   }, [limit, save]);
 
   const load = useCallback(async () => {
@@ -54,26 +70,24 @@ export function useStoredCollection<T>(key: string, legacyKey: string, limit = I
 
     let merged = result.value;
     const queued = edits.current;
-    for (const change of queued) merged = change(merged).slice(0, limit);
-    edits.current = [];
+    for (const { change } of queued) merged = change(merged).slice(0, limit);
     current.current = merged;
     ready.current = true;
     setItems(merged);
     setHydrated(true);
     setError(null);
-    if (queued.length > 0) await save(merged);
+    if (queued.length > 0) await save();
   }, [key, legacyKey, limit, save]);
 
   useEffect(() => {
     void load();
     return () => {
       readVersion.current++;
-      writeVersion.current++;
     };
   }, [load]);
 
   const retry = useCallback(() => {
-    if (ready.current) return save(current.current);
+    if (ready.current) return save();
     return load();
   }, [load, save]);
 

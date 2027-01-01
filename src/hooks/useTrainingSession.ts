@@ -26,7 +26,7 @@ import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
 import { isIosShell } from '../platform/capacitorEnvironment';
 import { beatInMeasure, measureAtBeat, measureTiming, nextMeasurePulse } from '../utils/scoreTimeline';
-import { clampPracticeBeat, loadActiveScore, loadPracticePositions, storeActiveScore, storePracticePositions } from '../utils/practicePosition';
+import { clampPracticeBeat, loadActiveScore, loadPracticePositions, restorePracticePositions, storeActiveScore, storePracticePositions } from '../utils/practicePosition';
 import { appendScoreEdit, applyScoreEdits, undoScoreEdit, type NoteChanges } from '../utils/scoreEdits';
 import { matchPracticeOnset } from '../utils/practiceMatching';
 import { gradePracticePass } from '../utils/practiceGrading';
@@ -1738,10 +1738,7 @@ export function useTrainingSession({
     stageAttachmentRemoval,
     discardAttachment,
     getPracticePositions: () => new Map(positions.current),
-    restorePracticePositions: (added: ReadonlyMap<string, number>) => {
-      for (const [id, beat] of added) if (!positions.current.has(id)) positions.current.set(id, beat);
-      storePracticePositions(positions.current);
-    },
+    restorePracticePositions: (added: ReadonlyMap<string, number>) => restorePracticePositions(positions.current, added),
     history,
     libraryScores: libraryScores.map(applyScoreEdits),
     archiveScore,

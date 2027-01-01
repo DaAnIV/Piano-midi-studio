@@ -287,7 +287,7 @@ export function additionsForBackup(existing: BackupCollections, backup: StudioBa
 type BackupWriters = Pick<{ [K in keyof BackupCollections]: (items: NonNullable<BackupCollections[K]>) => Promise<boolean> | boolean },
   'takes' | 'history' | 'profiles' | 'annotations'> & {
   library: (entries: ScoreLibraryEntry[]) => Promise<boolean> | boolean;
-  positions?: (positions: Array<[string, number]>) => void;
+  positions?: (positions: Array<[string, number]>) => boolean;
 };
 
 export async function restoreStudioBackup(
@@ -313,7 +313,7 @@ export async function restoreStudioBackup(
   const runs = incoming.history.filter(run => !blocked.has(run.pieceId));
   const annotations = (incoming.annotations ?? []).filter(stroke => !blocked.has(stroke.documentId));
   const positions = (incoming.positions ?? []).filter(([id]) => !blocked.has(id));
-  if (positions.length) writers.positions?.(positions);
+  const positionsSaved = positions.length === 0 || writers.positions?.(positions);
   const writes = await Promise.all([
     incoming.takes.length === 0 || writers.takes(incoming.takes),
     runs.length === 0 || writers.history(runs),
@@ -325,7 +325,7 @@ export async function restoreStudioBackup(
     + (writes[1] ? runs.length : 0)
     + (writes[2] ? incoming.profiles.length : 0)
     + (writes[3] ? annotations.length : 0)
-    + positions.length;
+    + (positionsSaved ? positions.length : 0);
   return {
     count,
     pending: incoming.takes.length + requested.length + incoming.history.length + incoming.profiles.length + (incoming.annotations?.length ?? 0) + (incoming.positions?.length ?? 0) - count,

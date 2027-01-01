@@ -108,14 +108,14 @@ export function useRecorder({
   }, [clearPlaybackTimers, onStopAllSound]);
 
   const recordEventIfActive = useCallback((status: number, data1: number, data2: number, timestamp = performance.now()) => {
-    if ((status & 0xf0) === 0xb0 && isStudioPedal(data1)) livePedals.current.set(data1, data2);
     const state = recStateRef.current;
-    if (state === 'idle') return;
     const overdub = overdubTarget.current;
-    if (overdub && timestamp < overdub.startsAt) return;
-    if (overdub && !capturedInputRef.current) {
+    // Include lead-in changes, but keep the first recorded pedal event at its actual time.
+    if (overdub && timestamp >= overdub.startsAt && !capturedInputRef.current) {
       recEventsRef.current = pedalSnapshot(livePedals.current).map(event => ({ ...event, t: Math.round(overdub.position) }));
     }
+    if ((status & 0xf0) === 0xb0 && isStudioPedal(data1)) livePedals.current.set(data1, data2);
+    if (state === 'idle' || (overdub && timestamp < overdub.startsAt)) return;
 
     const isNoteOn = (status & 0xf0) === 0x90 && data2 > 0;
     if (state === 'armed') {
