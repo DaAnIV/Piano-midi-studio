@@ -9,6 +9,8 @@ import type {
 } from '../types/midi';
 import { encodeBleMidiPacket, parseBleMidiPacket } from '../utils/midiProtocol';
 
+import { MidiVoiceOwners, type MidiVoiceSource } from './midiVoiceOwners';
+
 const BLE_MIDI_SERVICE_UUID = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
 const BLE_MIDI_CHAR_UUID = '7772e5db-3868-4112-a1a9-f2669d106bf3';
 
@@ -32,6 +34,7 @@ interface BleCharacteristicLike extends EventTarget {
 }
 
 interface BleDeviceLike extends EventTarget {
+  id: string;
   name?: string;
   gatt?: {
     connected: boolean;
@@ -296,6 +299,14 @@ export class StudioMidiManager {
   private bleDevice: BleDeviceLike | null = null;
   private bleChar: BleCharacteristicLike | null = null;
   private bleWriteQueue: Promise<void> = Promise.resolve();
+  private bleDisconnectPending: Promise<void> = Promise.resolve();
+  private bleListeners: AbortController | null = null;
+
+  private usbVoices: MidiVoiceOwners | null = null;
+  private bleVoices: MidiVoiceOwners | null = null;
+  private usbOutput: MIDIOutput | null = null;
+  private pendingUsbReleases = new Map<string, number[][]>();
+  private pendingBleReleases = new Map<string, number[][]>();
 
   private callbacks: MidiManagerCallbacks;
 
@@ -347,13 +358,21 @@ export class StudioMidiManager {
         filters: [{ services: [BLE_MIDI_SERVICE_UUID] }],
       });
 
-      this.disconnectBluetooth();
+      await this.disconnectBluetooth();
 
+      const listeners = new AbortController();
+      this.bleListeners = listeners;
       device.addEventListener('gattserverdisconnected', () => {
+        if (this.bleDevice !== device) return;
+        listeners.abort();
+        this.bleVoices?.releaseAll();
+        this.bleVoices = null;
+        this.bleDevice = null;
         this.bleChar = null;
         this.callbacks.onBleStateChanged(false, null);
+        if (this.midiAccess) this.refreshUsbPorts();
         this.callbacks.onLog('sys', `BLE MIDI disconnected (${device.name ?? 'Bluetooth Device'}).`);
-      });
+      }, { signal: listeners.signal });
 
       const server = await device.gatt?.connect();
       if (!server) throw new Error('GATT server connection failed');
@@ -363,6 +382,7 @@ export class StudioMidiManager {
 
       await characteristic.startNotifications();
       characteristic.addEventListener('characteristicvaluechanged', (event: Event) => {
+        if (this.bleChar !== characteristic) return;
         const target = event.target as BleCharacteristicLike | null;
         if (!target?.value) return;
         const msgs = parseBleMidiPacket(target.value);
@@ -370,10 +390,22 @@ export class StudioMidiManager {
           const source = classifyIncomingMidiSource('keyboard', msg);
           this.callbacks.onMidiMessage(source, msg, false);
         }
-      });
+      }, { signal: listeners.signal });
 
       this.bleDevice = device;
       this.bleChar = characteristic;
+      this.bleVoices = new MidiVoiceOwners((message) => {
+        if (device.gatt?.connected) this.sendBluetooth(characteristic, device, message);
+        else {
+          const pending = this.pendingBleReleases.get(device.id) ?? [];
+          pending.push(message);
+          this.pendingBleReleases.set(device.id, pending);
+        }
+      });
+      for (const message of this.pendingBleReleases.get(device.id) ?? []) {
+        this.sendBluetooth(characteristic, device, message);
+      }
+      this.pendingBleReleases.delete(device.id);
       const name = device.name || 'Bluetooth MIDI';
       this.callbacks.onBleStateChanged(true, name);
       this.callbacks.onLog('sys', `Connected BLE MIDI: ${name}`);
@@ -383,23 +415,30 @@ export class StudioMidiManager {
       }
       return true;
     } catch (err) {
+      if (!this.bleDevice) this.bleListeners?.abort();
       const msg = err instanceof Error ? err.message : 'Bluetooth pairing cancelled';
       this.callbacks.onLog('sys', `BLE connect: ${msg}`);
       return false;
     }
   }
 
-  public disconnectBluetooth(): void {
-    const wasConnected = Boolean(this.bleDevice || this.bleChar);
-    if (this.bleDevice?.gatt?.connected) {
-      this.bleDevice.gatt.disconnect();
-    }
+  public async disconnectBluetooth(): Promise<void> {
+    const device = this.bleDevice;
+    const wasConnected = Boolean(device || this.bleChar);
+    this.bleListeners?.abort();
+    this.bleListeners = null;
+    this.bleVoices?.releaseAll();
+    this.bleVoices = null;
     this.bleDevice = null;
     this.bleChar = null;
     this.callbacks.onBleStateChanged(false, null);
     if (wasConnected && this.midiAccess) {
       this.refreshUsbPorts();
     }
+    if (device?.gatt?.connected) {
+      this.bleDisconnectPending = this.bleWriteQueue.then(() => device.gatt?.disconnect());
+    }
+    await this.bleDisconnectPending;
   }
 
   /**
@@ -433,49 +472,80 @@ export class StudioMidiManager {
   }): void {
     if (routing.keyboardInputId !== undefined) this.keyboardInputId = routing.keyboardInputId;
     if (routing.pedalInputId !== undefined) this.pedalInputId = routing.pedalInputId;
-    if (routing.outputId !== undefined) this.outputId = routing.outputId;
+    if (routing.outputId !== undefined) this.selectUsbOutput(routing.outputId);
     this.bindInputListeners();
   }
 
-  public sendMidiOut(message: number[]): void {
-    // 1. Send to selected USB MIDI output if configured
-    if (this.midiAccess && this.outputId) {
-      const out = this.midiAccess.outputs.get(this.outputId);
-      if (out) {
-        try {
-          out.send(message);
-        } catch {
-          // Ignore disconnected port errors
+  private sendBluetooth(char: BleCharacteristicLike, device: BleDeviceLike, message: number[]): void {
+    const packet = encodeBleMidiPacket(message);
+    this.bleWriteQueue = this.bleWriteQueue.then(async () => {
+      if (!device.gatt?.connected) return;
+      if (char.writeValueWithoutResponse) await char.writeValueWithoutResponse(packet);
+      else await char.writeValue(packet);
+    }).catch(() => {
+      // The link can close between the connection check and the write.
+    });
+  }
+
+  private sendUsb(out: MIDIOutput, message: number[]): boolean {
+    if (out.state === 'disconnected') return false;
+    try {
+      out.send(message);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private selectUsbOutput(id: string): void {
+    const output = this.midiAccess?.outputs.get(id);
+    const next = output?.state === 'connected' ? output : null;
+    if (next !== this.usbOutput) {
+      this.usbVoices?.releaseAll();
+      this.usbOutput = next;
+      this.usbVoices = next ? new MidiVoiceOwners((message) => {
+        if (this.sendUsb(next, message)) return;
+        const pending = this.pendingUsbReleases.get(next.id) ?? [];
+        // Only replay releases after reconnecting, never attacks.
+        if ((message[0] & 0xf0) === 0x80 || ((message[0] & 0xf0) === 0xb0 && message[2] === 0)) {
+          pending.push(message);
+          this.pendingUsbReleases.set(next.id, pending);
         }
+      }) : null;
+      if (next) {
+        const pending = this.pendingUsbReleases.get(next.id) ?? [];
+        const failed = pending.filter((message) => !this.sendUsb(next, message));
+        if (failed.length) this.pendingUsbReleases.set(next.id, failed);
+        else this.pendingUsbReleases.delete(next.id);
       }
     }
+    this.outputId = id;
+  }
 
-    // 2. Send back over BLE MIDI if connected
-    if (this.bleChar && this.bleDevice?.gatt?.connected) {
-      const packet = encodeBleMidiPacket(message);
-      const char = this.bleChar;
-      this.bleWriteQueue = this.bleWriteQueue
-        .then(async () => {
-          if (char.writeValueWithoutResponse) {
-            await char.writeValueWithoutResponse(packet);
-          } else {
-            await char.writeValue(packet);
-          }
-        })
-        .catch(() => {
-          // Avoid unhandled rejection if BLE drops mid-write
-        });
+  public sendMidiOut(message: number[], source?: MidiVoiceSource): void {
+    if (source) {
+      this.usbVoices?.apply(source, message);
+      this.bleVoices?.apply(source, message);
+      return;
+    }
+    if (this.usbOutput) this.sendUsb(this.usbOutput, message);
+    if (this.bleChar && this.bleDevice) this.sendBluetooth(this.bleChar, this.bleDevice, message);
+  }
+
+  public releaseVoices(source?: MidiVoiceSource): void {
+    for (const output of [this.usbVoices, this.bleVoices]) {
+      if (source) output?.release(source);
+      else output?.releaseAll();
     }
   }
 
   public hasHardwareOutput(): boolean {
-    const hasUsbOut = Boolean(this.midiAccess && this.outputId && this.midiAccess.outputs.get(this.outputId));
-    const hasBleOut = Boolean(this.bleChar && this.bleDevice?.gatt?.connected);
-    return hasUsbOut || hasBleOut;
+    return this.usbOutput?.state === 'connected' || Boolean(this.bleChar && this.bleDevice?.gatt?.connected);
   }
 
   public dispose(): void {
-    this.disconnectBluetooth();
+    this.selectUsbOutput('');
+    void this.disconnectBluetooth();
     if (this.midiAccess) {
       for (const input of this.midiAccess.inputs.values()) {
         input.onmidimessage = null;
@@ -500,6 +570,7 @@ export class StudioMidiManager {
     }
 
     for (const output of this.midiAccess.outputs.values()) {
+      if (output.state !== 'connected') continue;
       outputs.push({
         id: output.id,
         name: output.name || 'USB MIDI Output',
@@ -523,7 +594,7 @@ export class StudioMidiManager {
 
     this.keyboardInputId = resolved.keyboardInputId;
     this.pedalInputId = resolved.pedalInputId;
-    this.outputId = resolved.outputId;
+    this.selectUsbOutput(resolved.outputId);
 
     this.bindInputListeners();
     this.callbacks.onPortsChanged(inputs, outputs, {

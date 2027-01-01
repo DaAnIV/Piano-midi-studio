@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isKnownKeyboardPort, StudioMidiManager } from '../services/midiManager';
+import type { MidiVoiceSource } from '../services/midiVoiceOwners';
 import { MidiThruHandoffEngine } from '../services/midiThruHandoff';
 import type {
   MidiLogEntry,
@@ -47,11 +48,11 @@ export function useWebMidi({
     if (wasEmulated && !hwSostenutoEmulation && hwSostActiveRef.current) {
       for (const pendingNote of hwSostPendingOffRef.current) {
         if (!hwHeldNotesRef.current.has(pendingNote)) {
-          managerRef.current?.sendMidiOut([0x80, pendingNote, 0]);
+          managerRef.current?.sendMidiOut([0x80, pendingNote, 0], 'live');
         }
       }
       if (hwSostSentNativeRef.current) {
-        managerRef.current?.sendMidiOut([0xb0, 66, 0]);
+        managerRef.current?.sendMidiOut([0xb0, 66, 0], 'live');
         hwSostSentNativeRef.current = false;
       }
       hwSostActiveRef.current = false;
@@ -219,10 +220,10 @@ export function useWebMidi({
   }, [appendLog, pulseLed]);
 
   const sendRawOut = useCallback(
-    (msg: number[], logLabel?: string) => {
+    (msg: number[], logLabel?: string, source?: MidiVoiceSource) => {
       const mgr = managerRef.current;
       if (!mgr || !mgr.hasHardwareOutput()) return;
-      mgr.sendMidiOut(msg);
+      mgr.sendMidiOut(msg, source);
       pulseLed('out');
       if (logLabel) appendLog('out', logLabel);
     },
@@ -232,22 +233,27 @@ export function useWebMidi({
   const sendBatchOut = useCallback(
     (messages: number[][]) => {
       for (const msg of messages) {
-        sendRawOut(msg);
+        sendRawOut(msg, undefined, 'live');
       }
     },
     [sendRawOut]
   );
 
   const sendThruNote = useCallback(
-    (note: number, velocity: number) => {
+    (note: number, velocity: number, source: MidiVoiceSource = 'live') => {
+      if (!managerRef.current?.hasHardwareOutput()) return;
+      if (velocity > 0 && !ch0VolumeBoostedRef.current) {
+        ch0VolumeBoostedRef.current = true;
+        sendRawOut([0xb0, 7, 127]);
+      }
+      if (source !== 'live') {
+        sendRawOut([velocity > 0 ? 0x90 : 0x80, note, velocity], undefined, source);
+        return;
+      }
       if (velocity > 0) {
         hwHeldNotesRef.current.add(note);
         hwSostPendingOffRef.current.delete(note);
-        if (!ch0VolumeBoostedRef.current && managerRef.current?.hasHardwareOutput()) {
-          ch0VolumeBoostedRef.current = true;
-          sendRawOut([0xb0, 7, 127]);
-        }
-        sendRawOut([0x90, note, velocity]);
+        sendRawOut([0x90, note, velocity], undefined, 'live');
       } else {
         hwHeldNotesRef.current.delete(note);
         if (
@@ -257,7 +263,7 @@ export function useWebMidi({
         ) {
           hwSostPendingOffRef.current.add(note);
         } else {
-          sendRawOut([0x80, note, 0]);
+          sendRawOut([0x80, note, 0], undefined, 'live');
         }
       }
     },
@@ -277,7 +283,7 @@ export function useWebMidi({
 
   const sendThruDamper = useCallback(
     (effVal: number) => {
-      sendRawOut([0xb0, 64, effVal]);
+      sendRawOut([0xb0, 64, effVal], undefined, 'live');
       sendBatchOut(handoffEngineRef.current.setDamper(effVal));
     },
     [sendBatchOut, sendRawOut]
@@ -285,7 +291,7 @@ export function useWebMidi({
 
   const sendThruSoft = useCallback(
     (value: number) => {
-      sendRawOut([0xb0, 67, value]);
+      sendRawOut([0xb0, 67, value], undefined, 'live');
       sendBatchOut(handoffEngineRef.current.setSoft(value));
     },
     [sendBatchOut, sendRawOut]
@@ -314,7 +320,7 @@ export function useWebMidi({
           hwSostCapturedRef.current = new Set(hwHeldNotesRef.current);
           if (hwSostCapturedRef.current.size === 0) {
             hwSostSentNativeRef.current = true;
-            sendRawOut([0xb0, 66, 127]);
+            sendRawOut([0xb0, 66, 127], undefined, 'live');
           } else {
             hwSostSentNativeRef.current = false;
             if (managerRef.current?.hasHardwareOutput()) {
@@ -324,12 +330,12 @@ export function useWebMidi({
         } else if (wasOn && !isOn) {
           for (const pendingNote of hwSostPendingOffRef.current) {
             if (!hwHeldNotesRef.current.has(pendingNote)) {
-              sendRawOut([0x80, pendingNote, 0]);
+              sendRawOut([0x80, pendingNote, 0], undefined, 'live');
             }
           }
           if (hwSostSentNativeRef.current) {
             hwSostSentNativeRef.current = false;
-            sendRawOut([0xb0, 66, 0]);
+            sendRawOut([0xb0, 66, 0], undefined, 'live');
           } else if (hwSostPendingOffRef.current.size === 0 && managerRef.current?.hasHardwareOutput()) {
             pulseLed('out');
           }
@@ -337,7 +343,7 @@ export function useWebMidi({
           hwSostCapturedRef.current.clear();
         }
       } else {
-        sendRawOut([0xb0, 66, isOn ? 127 : 0]);
+        sendRawOut([0xb0, 66, isOn ? 127 : 0], undefined, 'live');
       }
     },
     [pulseLed, sendBatchOut, sendRawOut]
@@ -351,11 +357,23 @@ export function useWebMidi({
     hwSostSentNativeRef.current = false;
     ch0VolumeBoostedRef.current = false;
     sendBatchOut(handoffEngineRef.current.reset());
+    managerRef.current?.releaseVoices();
     sendRawOut([0xb0, 64, 0]);
     sendRawOut([0xb0, 66, 0]);
     sendRawOut([0xb0, 67, 0]);
     sendRawOut([0xb0, 123, 0], 'Panic: All Notes Off + Pedals Reset');
   }, [sendBatchOut, sendRawOut]);
+
+  const releaseVoices = useCallback((source: MidiVoiceSource) => {
+    managerRef.current?.releaseVoices(source);
+    if (source === 'live') {
+      hwHeldNotesRef.current.clear();
+      hwSostCapturedRef.current.clear();
+      hwSostPendingOffRef.current.clear();
+      hwSostActiveRef.current = false;
+      hwSostSentNativeRef.current = false;
+    }
+  }, []);
 
   const setLocalControl = useCallback(
     (enabled: boolean) => {
@@ -393,7 +411,7 @@ export function useWebMidi({
       localControlMutedRef.current = false;
       managerRef.current.sendMidiOut([0xb0, 122, 127]);
     }
-    managerRef.current?.disconnectBluetooth();
+    void managerRef.current?.disconnectBluetooth();
     notifyRef.current?.('Bluetooth MIDI disconnected');
   }, []);
 
@@ -486,6 +504,7 @@ export function useWebMidi({
     sendThruSostenuto,
     flushHandoff,
     sendHardwarePanic,
+    releaseVoices,
     setLocalControl,
   };
 }

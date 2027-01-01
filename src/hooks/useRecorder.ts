@@ -85,8 +85,9 @@ export function useRecorder({
   useEffect(() => {
     return () => {
       clearPlaybackTimers();
+      onStopAllSound();
     };
-  }, [clearPlaybackTimers]);
+  }, [clearPlaybackTimers, onStopAllSound]);
 
   const recordEventIfActive = useCallback((status: number, data1: number, data2: number) => {
     const state = recStateRef.current;
@@ -235,6 +236,7 @@ export function useRecorder({
 
       // Dispatch any events sitting right at clampedOffset immediately
       dispatchDueEvents();
+      if (!activeTakeRef.current) return;
 
       schedulerIntervalRef.current = window.setInterval(dispatchDueEvents, 16);
 
