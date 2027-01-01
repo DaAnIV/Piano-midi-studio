@@ -13,6 +13,7 @@ import type {
 } from '../types/training';
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
+import { emitPracticeTicks, PracticeClock } from '../utils/practiceClock';
 import { useStoredCollection } from './useStoredCollection';
 
 const STORAGE_PIECES_KEY = 'concert_midi_studio_training_pieces_v1';
@@ -29,7 +30,8 @@ const TEMPO_HIT_WINDOW_MS = 150;
 const TEMPO_TIMING_WINDOW_MS = 340;
 
 interface UseTrainingSessionOptions {
-  onPlayAccompanimentNote: (midi: number, velocity: number, durationMs: number) => void;
+  onPlayAccompanimentNote: (midi: number, velocity: number, durationMs: number, releaseAt?: () => number) => void;
+  onRetimingAccompaniment: () => void;
   onPlayMetronomeClick?: (isAccent: boolean) => void;
   onStopScheduledNotes: () => void;
   onNotify: (msg: string) => void;
@@ -113,6 +115,7 @@ function computePracticeScope(piece: TrainingPiece, settings: PracticeSettings) 
 
 export function useTrainingSession({
   onPlayAccompanimentNote,
+  onRetimingAccompaniment,
   onPlayMetronomeClick,
   onStopScheduledNotes,
   onNotify,
@@ -189,11 +192,8 @@ export function useTrainingSession({
   const recentlyHitMidiInStepRef = useRef<Map<number, number>>(new Map());
   const lastAcceptedPitchAtRef = useRef<Map<number, number>>(new Map());
   const rafRef = useRef<number | null>(null);
-  const tempoStartTimeRef = useRef<number>(0);
-  const tempoStartBeatRef = useRef<number>(0);
-  const countInEndTimeRef = useRef<number>(0);
-  const lastClickedCountInRef = useRef<number>(-1);
-  const lastClickedBeatRef = useRef<number>(-1);
+  const practiceClockRef = useRef<PracticeClock | null>(null);
+  const tempoStartBeatRef = useRef(0);
   const playedAccompIdsRef = useRef<Set<string>>(new Set());
   const playedListenIdsRef = useRef<Set<string>>(new Set());
   const flashTimersRef = useRef<number[]>([]);
@@ -211,8 +211,14 @@ export function useTrainingSession({
   }, [practiceSettings]);
 
   useEffect(() => {
+    const previous = pieceRef.current;
     pieceRef.current = activePiece;
-  }, [activePiece]);
+    if (previous.id === activePiece.id && previous.bpm !== activePiece.bpm &&
+      (isPlayingPieceRef.current || (isPracticingRef.current && settingsRef.current.mode === 'tempo'))) {
+      practiceClockRef.current?.setTempo(getMsPerScoreBeat(activePiece, settingsRef.current.tempoScale), performance.now());
+      onRetimingAccompaniment();
+    }
+  }, [activePiece, onRetimingAccompaniment]);
 
   // Cleanup timers and rAF on unmount
   useEffect(() => {
@@ -381,49 +387,31 @@ export function useTrainingSession({
       const p = pieceRef.current;
       const s = settingsRef.current;
       const range = measureRangeRef.current;
-      const msPerBeat = getMsPerScoreBeat(p, s.tempoScale);
       const countInBeats = withCountIn ? p.timeSignatureBeats : 0;
-      const now = performance.now();
-
+      const firstBeat = startBeat - countInBeats;
+      const clock = new PracticeClock(firstBeat, performance.now(), getMsPerScoreBeat(p, s.tempoScale));
+      practiceClockRef.current = clock;
       tempoStartBeatRef.current = startBeat;
-      countInEndTimeRef.current = now + countInBeats * msPerBeat;
-      tempoStartTimeRef.current = countInEndTimeRef.current;
-      lastClickedCountInRef.current = -1;
-      lastClickedBeatRef.current = -1;
       playedAccompIdsRef.current = new Set();
-
+      let nextTick = firstBeat;
       const endBeat = range.end * p.timeSignatureBeats;
 
       const tick = (frameNow: number) => {
         if (!isPracticingRef.current || settingsRef.current.mode !== 'tempo') return;
 
-        if (frameNow < countInEndTimeRef.current) {
-          const remainingMs = countInEndTimeRef.current - frameNow;
-          const remainingBeats = Math.ceil(remainingMs / msPerBeat);
-          setCountInBeat(remainingBeats);
-          if (remainingBeats !== lastClickedCountInRef.current) {
-            lastClickedCountInRef.current = remainingBeats;
-            if (settingsRef.current.metronomeEnabled) {
-              onPlayMetronomeClick?.(remainingBeats === p.timeSignatureBeats);
-            }
+        const currentBeat = clock.beatAt(frameNow);
+        nextTick = emitPracticeTicks(nextTick, currentBeat, endBeat, (beat) => {
+          if (settingsRef.current.metronomeEnabled) {
+            const accent = beat < startBeat ? beat === firstBeat : beat % p.timeSignatureBeats === 0;
+            onPlayMetronomeClick?.(accent);
           }
-          setPlayheadBeat(startBeat);
+        });
+        setCountInBeat(Math.max(0, Math.ceil(startBeat - currentBeat)));
+        setPlayheadBeat(Math.max(startBeat, currentBeat));
+
+        if (currentBeat < startBeat) {
           rafRef.current = requestAnimationFrame(tick);
           return;
-        }
-
-        setCountInBeat(0);
-        const elapsedMs = frameNow - tempoStartTimeRef.current;
-        const currentBeat = tempoStartBeatRef.current + elapsedMs / msPerBeat;
-        setPlayheadBeat(currentBeat);
-
-        const wholeBeat = Math.floor(currentBeat);
-        if (wholeBeat !== lastClickedBeatRef.current && wholeBeat < endBeat) {
-          lastClickedBeatRef.current = wholeBeat;
-          if (settingsRef.current.metronomeEnabled) {
-            const beatInMeasure = wholeBeat % Math.max(1, p.timeSignatureBeats);
-            onPlayMetronomeClick?.(beatInMeasure === 0);
-          }
         }
 
         // Trigger soft accompaniment for inactive hand if enabled
@@ -439,7 +427,8 @@ export function useTrainingSession({
               onPlayAccompanimentNote(
                 clampMidi(accomp.midi + transpose),
                 56,
-                Math.max(140, accomp.durationBeats * msPerBeat * 0.9)
+                140,
+                () => clock.deadline(accomp.startBeat + accomp.durationBeats * 0.9)
               );
             }
           }
@@ -455,8 +444,7 @@ export function useTrainingSession({
           const curr = nextStatuses[n.id];
           if (curr && curr !== 'pending' && curr !== 'active') continue;
 
-          const noteTargetMs =
-            tempoStartTimeRef.current + (n.startBeat - tempoStartBeatRef.current) * msPerBeat;
+          const noteTargetMs = clock.deadline(n.startBeat);
 
           if (frameNow > noteTargetMs + TEMPO_TIMING_WINDOW_MS) {
             nextStatuses[n.id] = 'missed';
@@ -519,8 +507,12 @@ export function useTrainingSession({
       tempoStartBeatRef.current = startBeat;
       playedListenIdsRef.current = new Set();
 
-      let currentBeat = startBeat;
-      let lastFrameNow = performance.now();
+      let clock = new PracticeClock(
+        startBeat,
+        performance.now(),
+        getMsPerScoreBeat(pieceRef.current, settingsRef.current.tempoScale)
+      );
+      practiceClockRef.current = clock;
 
       const tick = (frameNow: number) => {
         if (!isPlayingPieceRef.current) return;
@@ -528,11 +520,7 @@ export function useTrainingSession({
         const p = pieceRef.current;
         const s = settingsRef.current;
         const range = measureRangeRef.current;
-        const msPerBeat = getMsPerScoreBeat(p, s.tempoScale);
-
-        const deltaMs = Math.max(0, Math.min(120, frameNow - lastFrameNow));
-        lastFrameNow = frameNow;
-        currentBeat += deltaMs / msPerBeat;
+        let currentBeat = clock.beatAt(frameNow);
 
         const sectionStartBeat = (range.start - 1) * p.timeSignatureBeats;
         const endBeat = range.end * p.timeSignatureBeats;
@@ -540,6 +528,8 @@ export function useTrainingSession({
         // If user narrowed the section while playing and playhead is before the new start, jump in cleanly
         if (currentBeat < sectionStartBeat - 0.05) {
           currentBeat = sectionStartBeat;
+          clock = new PracticeClock(sectionStartBeat, frameNow, getMsPerScoreBeat(p, s.tempoScale));
+          practiceClockRef.current = clock;
           tempoStartBeatRef.current = sectionStartBeat;
           playedListenIdsRef.current = new Set();
         }
@@ -556,8 +546,11 @@ export function useTrainingSession({
           if (!playedListenIdsRef.current.has(n.id) && n.startBeat <= currentBeat) {
             playedListenIdsRef.current.add(n.id);
             const velocity = n.hand === 'rh' ? 80 : 64;
-            const durMs = Math.max(120, n.durationBeats * msPerBeat * 0.92);
-            onPlayAccompanimentNote(clampMidi(n.midi + transpose), velocity, durMs);
+            const startedClock = clock;
+            onPlayAccompanimentNote(
+              clampMidi(n.midi + transpose), velocity, 120,
+              () => startedClock.deadline(n.startBeat + n.durationBeats * 0.92)
+            );
           }
 
           if (currentBeat >= n.startBeat && currentBeat <= n.startBeat + Math.max(0.35, n.durationBeats)) {
@@ -1005,24 +998,22 @@ export function useTrainingSession({
 
       // === TEMPO MODE ===
       const now = timestamp;
-      if (now < countInEndTimeRef.current - TEMPO_TIMING_WINDOW_MS) {
+      const clock = practiceClockRef.current;
+      if (!clock || now < clock.deadline(tempoStartBeatRef.current) - TEMPO_TIMING_WINDOW_MS) {
         // Still in count-in before beat 1
         return;
       }
-
-      const msPerBeat = getMsPerScoreBeat(p, s.tempoScale);
 
       const transpose = s.transposeSemitones || 0;
       let bestNote: ScoreNote | null = null;
       let bestDeltaMs = Infinity;
 
       for (const n of practiceNotesRef.current) {
-        if (clampMidi(n.midi + transpose) !== midi) continue;
+        if (n.startBeat < tempoStartBeatRef.current - 0.05 || clampMidi(n.midi + transpose) !== midi) continue;
         const currStatus = noteStatusesRef.current[n.id];
         if (currStatus && currStatus !== 'pending' && currStatus !== 'active') continue;
 
-        const targetMs =
-          tempoStartTimeRef.current + (n.startBeat - tempoStartBeatRef.current) * msPerBeat;
+        const targetMs = clock.deadline(n.startBeat);
         const deltaMs = now - targetMs;
 
         if (
@@ -1064,10 +1055,7 @@ export function useTrainingSession({
       } else {
         // Unmatched pitch in Tempo Mode -> wrong-note error
         flashKey('error', midi);
-        const currentBeat = Math.max(
-          0,
-          tempoStartBeatRef.current + (now - tempoStartTimeRef.current) / msPerBeat
-        );
+        const currentBeat = Math.max(0, clock.beatAt(now));
         const approxMeasure = Math.max(
           1,
           Math.min(p.totalMeasures, Math.floor(currentBeat / p.timeSignatureBeats) + 1)
@@ -1291,6 +1279,13 @@ export function useTrainingSession({
         next.focusSectionOnly = false;
       }
 
+      if (
+        partial.tempoScale !== undefined && next.tempoScale !== prevSettings.tempoScale &&
+        (isPlayingPieceRef.current || (isPracticingRef.current && prevSettings.mode === 'tempo'))
+      ) {
+        practiceClockRef.current?.setTempo(getMsPerScoreBeat(pieceRef.current, next.tempoScale), performance.now());
+        onRetimingAccompaniment();
+      }
       settingsRef.current = next;
       const scope = computePracticeScope(pieceRef.current, next);
       measureRangeRef.current = scope.range;
@@ -1344,7 +1339,7 @@ export function useTrainingSession({
         setActiveStepIndex(0);
       }
     },
-    [clearFlowSettleTimer, onStopScheduledNotes, stopRaf]
+    [clearFlowSettleTimer, onRetimingAccompaniment, onStopScheduledNotes, stopRaf]
   );
 
   const loopProblemMeasures = useCallback(

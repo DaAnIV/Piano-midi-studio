@@ -539,7 +539,11 @@ export default function App() {
   const activeTrainingDeviceNotesRef = useRef<Set<number>>(new Set());
   const activeTrainingMidiOutNotesRef = useRef<Set<number>>(new Set());
   const activeTrainingVisualNotesRef = useRef<Set<number>>(new Set());
-  const trainingNoteTimersRef = useRef<Map<number, number>>(new Map());
+  const trainingNoteTimersRef = useRef(new Map<number, {
+    id: number;
+    deadline: () => number;
+    off: () => void;
+  }>());
   const recentlySentMidiOutAtRef = useRef<Map<number, number>>(new Map());
   const sentThruNotesRef = useRef<Set<number>>(new Set());
   const externalPedalDeviceNameRef = useRef<string | null>(externalPedalDeviceName);
@@ -613,7 +617,7 @@ export default function App() {
 
   const stopTrainingScheduledNotes = useCallback(() => {
     for (const timer of trainingNoteTimersRef.current.values()) {
-      window.clearTimeout(timer);
+      window.clearTimeout(timer.id);
     }
     trainingNoteTimersRef.current.clear();
     for (const note of activeTrainingDeviceNotesRef.current) {
@@ -635,14 +639,14 @@ export default function App() {
   useEffect(() => {
     return () => {
       for (const timer of trainingNoteTimersRef.current.values()) {
-        window.clearTimeout(timer);
+        window.clearTimeout(timer.id);
       }
       trainingNoteTimersRef.current.clear();
     };
   }, []);
 
   const handlePlayAccompanimentNote = useCallback(
-    (note: number, velocity: number, durationMs: number) => {
+    (note: number, velocity: number, durationMs: number, releaseAt?: () => number) => {
       const clamped = Math.max(21, Math.min(108, note));
       const hasMidiOut = Boolean(activeMidiOutNameRef.current);
       const target = hasMidiOut ? trainingPlaybackTargetRef.current : 'device';
@@ -651,7 +655,7 @@ export default function App() {
 
       const prevTimer = trainingNoteTimersRef.current.get(clamped);
       if (prevTimer !== undefined) {
-        window.clearTimeout(prevTimer);
+        window.clearTimeout(prevTimer.id);
         if (activeTrainingDeviceNotesRef.current.delete(clamped)) audio.noteOff(clamped);
         if (activeTrainingVisualNotesRef.current.delete(clamped)) visualKb.noteOff(clamped);
         if (activeTrainingMidiOutNotesRef.current.delete(clamped)) midi.sendThruNote(clamped, 0, 'training');
@@ -672,20 +676,34 @@ export default function App() {
         }
       }
 
-      const offTimer = window.setTimeout(() => {
+      const earliest = performance.now() + Math.max(120, durationMs);
+      const deadline = () => Math.max(earliest, releaseAt?.() ?? earliest);
+      const off = () => {
         trainingNoteTimersRef.current.delete(clamped);
         if (activeTrainingDeviceNotesRef.current.delete(clamped)) audio.noteOff(clamped);
         if (activeTrainingVisualNotesRef.current.delete(clamped)) visualKb.noteOff(clamped);
         if (activeTrainingMidiOutNotesRef.current.delete(clamped)) midi.sendThruNote(clamped, 0, 'training');
-      }, Math.max(120, durationMs));
-      trainingNoteTimersRef.current.set(clamped, offTimer);
+      };
+      const id = window.setTimeout(off, Math.max(0, deadline() - performance.now()));
+      trainingNoteTimersRef.current.set(clamped, { id, deadline, off });
     },
     [audio, midi, visualKb]
   );
 
+  const retimeAccompaniment = useCallback(() => {
+    const now = performance.now();
+    for (const timer of trainingNoteTimersRef.current.values()) {
+      window.clearTimeout(timer.id);
+      const delay = timer.deadline() - now;
+      if (delay <= 0) timer.off();
+      else timer.id = window.setTimeout(timer.off, delay);
+    }
+  }, []);
+
   // 5b. Dedicated Piano Training & Error Tracking Hook
   const training = useTrainingSession({
     onPlayAccompanimentNote: handlePlayAccompanimentNote,
+    onRetimingAccompaniment: retimeAccompaniment,
     onPlayMetronomeClick: audio.playMetronomeClick,
     onStopScheduledNotes: stopTrainingScheduledNotes,
     onNotify: showToast,
