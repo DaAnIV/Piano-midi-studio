@@ -115,6 +115,7 @@ export const nativeMidi: MidiProvider = {
       return {
         inputs,
         outputs,
+        refresh: Capacitor.getPlatform() === 'android' ? async () => { await native.connect(); } : undefined,
         subscribe(handler) { onChange = handler; },
         dispose,
       };

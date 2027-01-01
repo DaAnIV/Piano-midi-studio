@@ -21,6 +21,7 @@ export interface MidiOutputPort extends MidiPortInfo {
 export interface MidiConnection {
   readonly inputs: ReadonlyMap<string, MidiInputPort>;
   readonly outputs: ReadonlyMap<string, MidiOutputPort>;
+  refresh?(): Promise<void>;
   subscribe(handler: () => void): void;
   dispose(): void | Promise<void>;
 }

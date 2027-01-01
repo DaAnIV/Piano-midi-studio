@@ -478,14 +478,24 @@ export class StudioMidiManager {
    */
   public connectUsbMidi(): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
-    if (this.midiAccess) {
-      this.refreshUsbPorts();
-      return Promise.resolve(true);
-    }
     if (!this.connecting) {
-      this.connecting = this.connectMidiProvider().finally(() => { this.connecting = null; });
+      const access = this.midiAccess;
+      this.connecting = (access ? this.refreshMidiProvider(access) : this.connectMidiProvider())
+        .finally(() => { this.connecting = null; });
     }
     return this.connecting;
+  }
+
+  private async refreshMidiProvider(access: MidiConnection): Promise<boolean> {
+    try {
+      await access.refresh?.();
+    } catch {
+      this.callbacks.onLog('sys', 'Could not refresh the MIDI hardware list.');
+      return false;
+    }
+    if (this.disposed) return false;
+    this.refreshUsbPorts();
+    return true;
   }
 
   private async connectMidiProvider(): Promise<boolean> {

@@ -76,8 +76,8 @@ class StudioMidiPlugin : Plugin() {
                 @Suppress("DEPRECATION")
                 manager.registerDeviceCallback(callback, main)
             }
-            scanMidiDevices()
         }
+        scanMidiDevices()
         call.resolve(JSObject().put("ports", ports()).put("uptimeMs", System.nanoTime() / 1e6))
     }
 
@@ -220,6 +220,12 @@ class StudioMidiPlugin : Plugin() {
             @Suppress("DEPRECATION")
             manager.devices.toList()
         }
+        val attachedIds = attached.mapTo(mutableSetOf()) { it.id }
+        opening.retainAll(attachedIds)
+        val removed = devices.values.map { it.device.info }
+            .filter { it.type != MidiDeviceInfo.TYPE_BLUETOOTH && it.id !in attachedIds }
+        removed.forEach { closeDevice(it.id) }
+        if (removed.isNotEmpty()) publishPorts()
         attached.forEach(::openDevice)
     }
 

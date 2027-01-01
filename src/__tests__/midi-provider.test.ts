@@ -75,3 +75,52 @@ test('native uptime is mapped to the shared clock in arrival order', () => {
   expect(map(1009)).toBeCloseTo(now - 15);
   expect(map(2000)).toBeLessThanOrEqual(performance.now());
 });
+
+test('USB refresh adds a late pedal adapter without reopening the Bluetooth piano', async () => {
+  const piano: MidiInputPort = {
+    id: 'piano', name: 'Roland FP-10', manufacturer: 'Roland', type: 'input',
+    transport: 'bluetooth', state: 'connected', receive() {},
+  };
+  let sendPedal = () => {};
+  const pedal: MidiInputPort = {
+    id: 'pedal', name: 'MPC-10', manufacturer: 'DOREMiDi', type: 'input',
+    transport: 'usb', state: 'connected',
+    receive(handler) {
+      sendPedal = () => handler?.({ portId: this.id, data: Uint8Array.of(0xb0, 64, 127), timestamp: 100 });
+    },
+  };
+  const inputs = new Map([[piano.id, piano]]);
+  let scans = 0;
+  let connections = 0;
+  let routing = { keyboardInputId: '', pedalInputId: '' };
+  const events: boolean[] = [];
+  const manager = new StudioMidiManager({
+    onMidiMessage: (_source, _data, external) => events.push(external),
+    onPortsChanged(_inputs, _outputs, selected) { routing = selected; },
+    onBleStateChanged() {},
+    onLog() {},
+  }, undefined, {
+    available: () => true,
+    async connect() {
+      connections++;
+      return {
+        inputs,
+        outputs: new Map(),
+        async refresh() { scans++; inputs.set(pedal.id, pedal); },
+        subscribe() {},
+        dispose() {},
+      };
+    },
+  });
+  try {
+    expect(await manager.connectUsbMidi()).toBe(true);
+    expect(routing).toMatchObject({ keyboardInputId: 'piano', pedalInputId: '' });
+    expect(await Promise.all([manager.connectUsbMidi(), manager.connectUsbMidi()])).toEqual([true, true]);
+    expect(routing).toMatchObject({ keyboardInputId: 'piano', pedalInputId: 'pedal' });
+    sendPedal();
+    expect(events).toEqual([true]);
+    expect({ connections, scans }).toEqual({ connections: 1, scans: 1 });
+  } finally {
+    manager.dispose();
+  }
+});
