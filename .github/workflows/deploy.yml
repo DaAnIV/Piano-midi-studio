@@ -45,6 +45,9 @@ jobs:
 
       - name: Build static bundle
         run: bun run build
+        env:
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_SYNC_WEB_CLIENT_ID }}
+          VITE_GOOGLE_IOS_CLIENT_ID: ${{ vars.GOOGLE_SYNC_IOS_CLIENT_ID }}
 
       - name: Setup Pages
         uses: actions/configure-pages@v6

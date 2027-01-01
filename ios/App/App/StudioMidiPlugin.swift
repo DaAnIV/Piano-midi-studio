@@ -157,6 +157,7 @@ final class StudioMidiPlugin: CAPPlugin, CAPBridgedPlugin, UIAdaptivePresentatio
 final class StudioBridgeViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(StudioMidiPlugin())
+        bridge?.registerPluginInstance(StudioGoogleSyncPlugin())
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.environment["STUDIO_IOS_SMOKE"] == "1", let webView {
             StudioSimulatorSmoke.configure(webView)

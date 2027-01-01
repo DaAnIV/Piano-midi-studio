@@ -1,9 +1,12 @@
 import { useRef, useState } from 'react';
+import { GoogleSyncPanel } from './GoogleSyncPanel';
+import type { Preferences } from '../services/googleSync/model';
 import type { DeviceProfile } from '../types/midi';
 import { StorageBackupPanel, type StorageBackupProps } from './StorageBackupPanel';
 
 interface SettingsDataProps {
   backup: StorageBackupProps;
+  syncPreferences: Preferences;
   deviceProfiles: DeviceProfile[];
   activeProfileDeviceName: string | null;
   onLoadDeviceProfile: (id: string) => void;
@@ -14,7 +17,7 @@ interface SettingsDataProps {
 const control = 'min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-[#2a3347] dark:bg-[#11151e]';
 
 export function SettingsData({
-  backup, deviceProfiles, activeProfileDeviceName, onLoadDeviceProfile, onDeleteDeviceProfile, onResetAllSettings,
+  backup, syncPreferences, deviceProfiles, activeProfileDeviceName, onLoadDeviceProfile, onDeleteDeviceProfile, onResetAllSettings,
 }: SettingsDataProps) {
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [confirm, setConfirm] = useState(false);
@@ -65,6 +68,7 @@ export function SettingsData({
           <p className="mb-2 text-sm text-slate-700 dark:text-slate-300">Connect a MIDI device to save a profile for it.</p>
         )}
       </details>
+      <GoogleSyncPanel preferences={syncPreferences} scores={backup.data.library ?? []} profiles={backup.data.profiles} />
       <StorageBackupPanel {...backup} />
       <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-[#232b3d] dark:bg-[#11151e]">
         <button

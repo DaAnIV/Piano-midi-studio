@@ -11,7 +11,7 @@ export type DeletionTarget =
   | { kind: 'history'; id: string; runIds: string[] };
 
 type DeletionRequest = DeletionTarget & { label: string; runCount?: number };
-export type PendingDeletion = DeletionRequest & { key: string; expiresAt: number };
+export type PendingDeletion = DeletionRequest & { key: string; expiresAt: number; workspace?: string };
 export type DeletionQueue = Pick<ReturnType<typeof useDeletionQueue>, 'entries' | 'stage'>;
 
 function readQueue(): PendingDeletion[] {
@@ -19,14 +19,20 @@ function readQueue(): PendingDeletion[] {
   return Array.isArray(parsed) ? parsed : [];
 }
 
-export function useDeletionQueue(onError: (message: string) => void) {
-  const [entries, setEntries] = useState(() => {
+function accountScoped(entry: DeletionTarget) {
+  return entry.kind === 'score' || entry.kind === 'attachment' || entry.kind === 'profile';
+}
+
+export function useDeletionQueue(onError: (message: string) => void, workspace?: string) {
+  const [allEntries, setEntries] = useState(() => {
     try {
       return readQueue();
     } catch {
       return [];
     }
   });
+  const entries = useMemo(() => allEntries.filter(entry => !accountScoped(entry) || entry.workspace === workspace),
+    [allEntries, workspace]);
   const [now, setNow] = useState(Date.now);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const running = useRef(new Set<string>());
@@ -59,8 +65,9 @@ export function useDeletionQueue(onError: (message: string) => void) {
 
   const stage = useCallback((request: DeletionRequest) => update((previous) => [
     ...previous,
-    { ...request, key: crypto.randomUUID(), expiresAt: Date.now() + UNDO_MS },
-  ]), [update]);
+    { ...request, key: crypto.randomUUID(), expiresAt: Date.now() + UNDO_MS,
+      workspace: accountScoped(request) ? workspace : undefined },
+  ]), [update, workspace]);
 
   const remove = useCallback((key: string) =>
     update((previous) => previous.filter((entry) => entry.key !== key)), [update]);

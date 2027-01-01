@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import type { DeviceProfile, StudioSettings } from '../types/midi';
-import { normalizeDeviceProfileId, type useDeviceProfiles } from './useDeviceProfiles';
+import { googleSync } from '../services/googleSync/controller';
+import { sharedPreferences } from '../services/googleSync/model';
+import { googleProfilePrefix, normalizeDeviceProfileId, type useDeviceProfiles } from './useDeviceProfiles';
 import type { useDualPedals } from './useDualPedals';
 
 interface StudioDeviceProfileOptions {
@@ -35,16 +37,29 @@ export function useStudioDeviceProfile({
     const storedPedalMode = profile.settings.pedalSourceMode;
     const hasAdapter = profile.pedalDeviceName || pedalDeviceName;
     hasExplicitPedalSource.current = storedPedalMode !== undefined;
-    setSettings({
+    const synced = profile.id.startsWith(googleProfilePrefix);
+    const { themePreference: _theme, ...personal } = sharedPreferences(current, 'system');
+    const next = {
       ...hydrate(profile.settings),
+      ...(googleSync.getSnapshot().account ? personal : {}),
+      ...(synced ? {
+        liveMode: current.liveMode,
+        mutePianoLocalControl: current.mutePianoLocalControl,
+        samePianoThruMode: current.samePianoThruMode,
+        midiOutProgram: current.midiOutProgram,
+      } : {}),
       ...(automatic ? { liveMode: current.liveMode } : {}),
       pedalSourceMode: storedPedalMode ?? (hasAdapter ? (pianoName ? 'both' : 'external') : 'piano'),
       theme: current.theme,
       keyboardZoom: current.keyboardZoom,
-    });
+    };
+    setSettings(next);
     replacePedals(profile.pedals);
+    if (synced && profileName) {
+      saveProfile(profileName, { settings: next, pedals: profile.pedals, pedalDeviceName }, false);
+    }
     notify(`Loaded profile: ${profile.deviceName}`);
-  }, [hydrate, notify, pedalDeviceName, pianoName, replacePedals, setSettings, settingsRef]);
+  }, [hydrate, notify, pedalDeviceName, pianoName, profileName, replacePedals, saveProfile, setSettings, settingsRef]);
 
   useEffect(() => {
     if (resetting.current) {

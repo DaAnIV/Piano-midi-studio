@@ -34,6 +34,9 @@ jobs:
       - run: bun run typecheck
       - run: bun test --coverage
       - run: bun run build
+        env:
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_SYNC_WEB_CLIENT_ID }}
+          VITE_GOOGLE_IOS_CLIENT_ID: ${{ vars.GOOGLE_SYNC_IOS_CLIENT_ID }}
       - run: test -f dist/index.html
       - uses: actions/upload-artifact@v7
         with:
@@ -172,6 +175,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
       IOS_APP_ID: io.github.daaniv.concertmidistudio
+      GOOGLE_SYNC_IOS_CLIENT_ID: ${{ vars.GOOGLE_SYNC_IOS_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -194,18 +198,30 @@ jobs:
         run: |
           swiftc ios/App/App/CoreMidiConnection.swift ios/tests/CoreMidiSmoke.swift -o "$RUNNER_TEMP/studio-midi-check"
           "$RUNNER_TEMP/studio-midi-check"
+      - name: Configure the iOS Google OAuth callback
+        shell: bash
+        run: |
+          client="$GOOGLE_SYNC_IOS_CLIENT_ID"
+          if [[ -z "$client" ]]; then exit 0; fi
+          if [[ ! "$client" =~ ^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$ ]]; then
+            echo '::error::GOOGLE_SYNC_IOS_CLIENT_ID must be a Google OAuth client ID.'
+            exit 1
+          fi
+          echo "STUDIO_GOOGLE_IOS_URL_SCHEME=com.googleusercontent.apps.${client%.apps.googleusercontent.com}" >> "$GITHUB_ENV"
       - name: Build Debug and Release for iOS Simulator
         run: |
           for configuration in Debug Release; do
             xcodebuild build -project ios/App/App.xcodeproj -scheme App -configuration "$configuration" \
               -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/studio-ios" \
+              GOOGLE_IOS_URL_SCHEME="${STUDIO_GOOGLE_IOS_URL_SCHEME:-com.googleusercontent.apps.studio-unconfigured}" \
               CODE_SIGNING_ALLOWED=NO
           done
       - name: Archive the unsigned iOS device Release build
         run: |
           xcodebuild archive -project ios/App/App.xcodeproj -scheme App -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/studio-ios" \
-            -archivePath "$RUNNER_TEMP/ConcertMIDIStudio.xcarchive" CODE_SIGNING_ALLOWED=NO
+            -archivePath "$RUNNER_TEMP/ConcertMIDIStudio.xcarchive" \
+            GOOGLE_IOS_URL_SCHEME="${STUDIO_GOOGLE_IOS_URL_SCHEME:-com.googleusercontent.apps.studio-unconfigured}" CODE_SIGNING_ALLOWED=NO
       - name: Package and verify the iOS apps
         run: |
           verify_app() {

@@ -70,6 +70,20 @@ For local builds, install the pinned Node and Bun versions from the workflow, th
 
 On real devices, test USB and Bluetooth separately. Check that each key registers once, continuous pedals release, and disconnecting or backgrounding during playback clears held notes. Cold-launch offline, import a score, rotate the tablet, and reopen the saved score after terminating the app. Verify touch, stylus input, keyboard focus, and screen-reader output.
 
+## Google Sync
+
+Open **Settings → Data → Google Sync** to connect. The first connection lets you include data already saved on the device. Google Sync shares general preferences, saved MIDI and pedal profiles, and the score library with its original MXL, MusicXML, and MIDI files. Apply a saved profile explicitly on each device. Recordings, history, practice positions, and standalone reference sheets stay on the device.
+
+Offline edits remain on the device and sync when Google authorization and the network are available. Use **Reconnect** after your web access token or Google's seven-day testing authorization expires. **Disconnect** returns to the device-only workspace. It keeps your saved Drive data and pending account edits available when you reconnect. You can remove the project's app data from Google Drive's **Settings → Manage apps**.
+
+### Set up the testing project
+
+1. Create a Google Cloud project and enable the **Google Drive API**. In Google Auth Platform, select **External** and keep the publishing status **In Testing**. Add your Google account to **Test users** and enable the `https://www.googleapis.com/auth/drive.appdata` scope. [Google OAuth audience settings](https://support.google.com/cloud/answer/15549945)
+2. Create a **Web application** OAuth client with authorized JavaScript origin `https://daaniv.github.io`. Add the exact localhost origin you use for local development if needed.
+3. Create an **Android** OAuth client for package `io.github.daaniv.concertmidistudio` and the release certificate SHA-1 `C2:22:9B:39:E6:D3:1B:1C:58:DA:1B:1B:9C:07:98:B5:15:C5:AC:C6`. To try sign-in in a debug APK, add another Android client for its debug certificate.
+4. Create an **iOS** OAuth client for bundle ID `io.github.daaniv.concertmidistudio`.
+5. In the GitHub repository's **Settings → Secrets and variables → Actions → Variables**, set `GOOGLE_SYNC_WEB_CLIENT_ID` and `GOOGLE_SYNC_IOS_CLIENT_ID` to the corresponding public client IDs. Run the Pages and native build workflows to include them. For local builds, copy `.env.example` to `.env.local` and set the same client IDs. For a local iOS build, also set the Xcode `GOOGLE_IOS_URL_SCHEME` build setting to the reversed iOS client ID, such as `com.googleusercontent.apps.123-abc`. Client secrets are unnecessary for these flows.
+
 ## Deployment
 
 Pushes to `main` run the [Pages workflow](.github/workflows/deploy.yml). It runs the frozen install, typecheck, unit tests, and static build before publishing `dist/`. Pull requests run the separate read-only validation workflow.

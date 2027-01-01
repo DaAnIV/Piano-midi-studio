@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useGoogleSync } from './useGoogleSync';
+import { googleSync } from '../services/googleSync/controller';
 import { getRawMusicXml } from '../utils/musicXmlCache';
 import { initializePersistedJson, loadPersistedJson, updatePersistedJson, type StorageRead, type StorageWrite } from '../utils/studioStorage';
 import { metadataForScore } from '../utils/scoreLibraryMetadata';
@@ -17,7 +19,7 @@ async function migrateScoreLibrary(): Promise<StorageRead<ScoreLibraryEntry[]>> 
     const entries = await Promise.all(previous.value.map(async (score): Promise<ScoreLibraryEntry> => {
       if (!score.id || ids.has(score.id)) throw new Error('Invalid or duplicate score identity.');
       ids.add(score.id);
-      const rawXml = score.hasRawMusicXml ? await getRawMusicXml(score.id) : null;
+      const rawXml = score.hasRawMusicXml ? await getRawMusicXml(score.id, null) : null;
       const fileId = `source:${score.id}`;
       const format = score.sourceType === 'midi' ? 'midi' : 'musicxml';
       return {
@@ -43,6 +45,8 @@ async function migrateScoreLibrary(): Promise<StorageRead<ScoreLibraryEntry[]>> 
 }
 
 export function useScoreLibraryStorage() {
+  const cloud = useGoogleSync();
+  const accountId = cloud.account?.id;
   const [items, setItems] = useState<ScoreLibraryEntry[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -65,19 +69,21 @@ export function useScoreLibraryStorage() {
   }, []);
 
   useEffect(() => {
+    if (accountId) return;
     void load();
     return () => { attempt.current++; };
-  }, [load]);
+  }, [accountId, load]);
 
   const edit = useCallback((
     change: (items: ScoreLibraryEntry[]) => ScoreLibraryEntry[],
     afterCommit?: (items: ScoreLibraryEntry[]) => void,
   ): Promise<StorageWrite> | undefined => {
-    if (!hydrated) return undefined;
+    if (!accountId && !hydrated) return undefined;
     pending.current++;
     setSaving(true);
-    return updatePersistedJson(key, change).then((saved) => {
-      setItems(saved);
+    const write = accountId ? googleSync.editScores(accountId, change) : updatePersistedJson(key, change);
+    return write.then((saved) => {
+      if (!accountId) setItems(saved);
       setError(null);
       afterCommit?.(saved);
       return 'committed' as const;
@@ -87,7 +93,12 @@ export function useScoreLibraryStorage() {
     }).finally(() => {
       if (--pending.current === 0) setSaving(false);
     });
-  }, [hydrated]);
+  }, [accountId, hydrated]);
 
-  return { items, hydrated, saving, error, edit, retry: load };
+  return {
+    workspace: accountId ?? null,
+    items: accountId ? cloud.scores : items,
+    hydrated: accountId ? cloud.libraryReady : hydrated,
+    saving, error, edit, retry: accountId ? googleSync.sync : load,
+  };
 }

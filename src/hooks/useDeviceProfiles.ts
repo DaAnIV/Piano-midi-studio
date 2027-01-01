@@ -2,16 +2,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeviceProfile, PedalConfig, StudioSettings } from '../types/midi';
 import { DEFAULT_PEDALS, isLegacyDefaultTwoPedals } from './useDualPedals';
 import { clampLatencyOffset } from '../utils/latencyCalibration';
+import { googleSync } from '../services/googleSync/controller';
+import { useGoogleSync } from './useGoogleSync';
 import type { PendingDeletion } from './useDeletionQueue';
 
 const STORAGE_PROFILES_KEY = 'concert_midi_studio_profiles_v1';
+export const googleProfilePrefix = 'google-profile:';
 const STORAGE_PROFILES_MIGRATED_KEY = 'concert_midi_studio_profiles_migrated_v2';
 
 export function normalizeDeviceProfileId(deviceName: string): string {
   return deviceName.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-export function useDeviceProfiles(pending: PendingDeletion[]) {
+export function useDeviceProfiles(pending: PendingDeletion[], onError: (message: string) => void) {
+  const cloud = useGoogleSync();
+  const cloudAccountId = cloud.account?.id;
+  const cloudProfiles = useMemo(() => Object.fromEntries(cloud.profiles.map(profile => {
+    const id = googleProfilePrefix + profile.id;
+    return [id, { ...profile, id }];
+  })), [cloud.profiles]);
   const [profileMap, setProfileMap] = useState<Record<string, DeviceProfile>>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_PROFILES_KEY);
@@ -46,8 +55,8 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
 
   const profileMapRef = useRef(profileMap);
   const hidden = useMemo(() => new Set(pending.flatMap((entry) =>
-    entry.kind === 'profile' && profileMap[entry.id]?.updatedAt === entry.updatedAt ? [entry.id] : []
-  )), [pending, profileMap]);
+    entry.kind === 'profile' && (cloudProfiles[entry.id] ?? profileMap[entry.id])?.updatedAt === entry.updatedAt ? [entry.id] : []
+  )), [pending, profileMap, cloudProfiles]);
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
 
@@ -61,8 +70,12 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
   }, [profileMap]);
 
   const profiles = useMemo(
-    () => Object.values(profileMap).filter((profile) => !hidden.has(profile.id)).sort((a, b) => b.updatedAt - a.updatedAt),
-    [hidden, profileMap]
+    () => {
+      const present = new Set(cloud.managedProfileIds);
+      const local = Object.values(profileMap).filter(profile => !present.has(profile.id));
+      return [...Object.values(cloudProfiles), ...local].filter(profile => !hidden.has(profile.id)).sort((a, b) => b.updatedAt - a.updatedAt);
+    },
+    [hidden, profileMap, cloud.managedProfileIds, cloudProfiles]
   );
 
   const getProfileByName = useCallback((deviceName: string): DeviceProfile | null => {
@@ -72,8 +85,8 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
   }, []);
 
   const getProfileById = useCallback((id: string): DeviceProfile | null => {
-    return hiddenRef.current.has(id) ? null : profileMapRef.current[id] ?? null;
-  }, []);
+    return hiddenRef.current.has(id) ? null : cloudProfiles[id] ?? profileMapRef.current[id] ?? null;
+  }, [cloudProfiles]);
 
   const saveProfile = useCallback(
     (
@@ -82,7 +95,8 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
         settings: StudioSettings;
         pedals: PedalConfig[];
         pedalDeviceName?: string | null;
-      }
+      },
+      publish = true,
     ) => {
       const id = normalizeDeviceProfileId(deviceName);
       if (!id) return;
@@ -99,12 +113,20 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
         pedals: data.pedals.map((p) => ({ ...p })),
       };
 
-      setProfileMap((prev) => ({
-        ...prev,
-        [id]: { ...entry, timingOffsets: prev[id]?.timingOffsets },
-      }));
+      const previous = profileMapRef.current[id];
+      const meaningfullyChanged = !previous || JSON.stringify(previous.pedals) !== JSON.stringify(entry.pedals)
+        || previous.pedalDeviceName !== entry.pedalDeviceName
+        || previous.settings.pedalSourceMode !== entry.settings.pedalSourceMode
+        || previous.settings.hwSostenutoEmulation !== entry.settings.hwSostenutoEmulation;
+      const updated = { ...entry, timingOffsets: previous?.timingOffsets };
+      const next = { ...profileMapRef.current, [id]: updated };
+      profileMapRef.current = next;
+      setProfileMap(next);
+      if (publish && (meaningfullyChanged || googleSync.getSnapshot().profiles.some(profile => profile.id === id)) && !hiddenRef.current.has(id)) {
+        void googleSync.saveProfile(updated).catch(() => onError('Could not queue this profile for Google Sync.'));
+      }
     },
-    []
+    [onError]
   );
 
   const setTimingOffset = useCallback((deviceName: string, transport: 'usb' | 'bluetooth' | 'virtual', offset?: number) => {
@@ -123,7 +145,16 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
     return true;
   }, []);
 
-  const discardProfile = useCallback((id: string, updatedAt: number) => {
+  const discardProfile = useCallback(async (id: string, updatedAt: number) => {
+    if (id.startsWith(googleProfilePrefix)) {
+      if (!cloudAccountId) return false;
+      try {
+        await googleSync.deleteProfile(cloudAccountId, id.slice(googleProfilePrefix.length), updatedAt);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     const current = profileMapRef.current;
     if (current[id]?.updatedAt !== updatedAt) return true;
     const next = { ...current };
@@ -136,9 +167,17 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
     profileMapRef.current = next;
     setProfileMap(next);
     return true;
-  }, []);
+  }, [cloudAccountId]);
 
-  const importProfiles = useCallback((incoming: DeviceProfile[]) => {
+  const importProfiles = useCallback(async (incoming: DeviceProfile[]) => {
+    if (googleSync.getSnapshot().account) {
+      try {
+        for (const profile of incoming) await googleSync.saveProfile(profile);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     const current = profileMapRef.current;
     const added = incoming.filter((profile) => !Object.hasOwn(current, profile.id));
     const next = Object.fromEntries([...Object.entries(current), ...added.map((profile) => [profile.id, profile] as const)]);
@@ -154,7 +193,13 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
 
   return {
     profiles,
-    storedProfiles: Object.values(profileMap),
+    localProfiles: Object.values(profileMap).filter(profile => !hidden.has(profile.id)),
+    backupProfiles: profiles.map(profile => profile.id.startsWith(googleProfilePrefix)
+      ? { ...profile, id: profile.id.slice(googleProfilePrefix.length) } : profile),
+    storedProfiles: [
+      ...Object.values(profileMap).filter(profile => !cloud.managedProfileIds.includes(profile.id)),
+      ...cloud.profiles,
+    ],
     getProfileByName,
     getProfileById,
     saveProfile,

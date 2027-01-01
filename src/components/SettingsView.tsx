@@ -27,6 +27,7 @@ import { MidiMonitor } from './MidiMonitor';
 import { OpenSourceLicenses } from './OpenSourceLicenses';
 import { SoundControls } from './SoundControls';
 import type { StorageBackupProps } from './StorageBackupPanel';
+import { sharedPreferences } from '../services/googleSync/model';
 import { SettingsData } from './SettingsData';
 import { SegmentedRadioGroup } from './SegmentedRadioGroup';
 import { isAndroidShell } from '../platform/capacitorEnvironment';
@@ -497,6 +498,7 @@ export function SettingsView({
       </div>
       <SettingsData
         backup={backup}
+        syncPreferences={sharedPreferences(settings, themePreference)}
         deviceProfiles={deviceProfiles}
         activeProfileDeviceName={activeProfileDeviceName}
         onLoadDeviceProfile={onLoadDeviceProfile}

@@ -123,7 +123,7 @@ export function useTrainingSession({
   onNotify,
 }: UseTrainingSessionOptions) {
   const pieceStorage = useScoreLibraryStorage();
-  const { items: storedEntries, edit: editLibrary, hydrated: piecesHydrated } = pieceStorage;
+  const { items: storedEntries, edit: editLibrary, hydrated: piecesHydrated, workspace } = pieceStorage;
   const { storage: historyStorage, addPass } = usePracticeHistory();
   const [activeDuration] = useState(createPracticeDuration);
   const hiddenLibraryIds = useMemo(() => new Set(entries.flatMap(entry => entry.kind === 'score'
@@ -1286,7 +1286,7 @@ export function useTrainingSession({
     if (!piecesHydrated || !version) return false;
     if (originalXml !== undefined) {
       const { saveRawMusicXml } = await import('../utils/musicXmlCache');
-      if (await saveRawMusicXml(version.score.id, originalXml) !== 'committed') return false;
+      if (await saveRawMusicXml(version.score.id, originalXml, workspace) !== 'committed') return false;
     }
     const saved = await editLibrary(previous => {
       if (!replace) return [{ ...entry, revision: 1 }, ...previous];
@@ -1301,7 +1301,7 @@ export function useTrainingSession({
       return previous.map(candidate => candidate.id === entry.id ? updated : candidate);
     });
     if (saved !== 'committed') {
-      if (originalXml !== undefined) void deleteRawMusicXml(version.score.id);
+      if (originalXml !== undefined) void deleteRawMusicXml(version.score.id, workspace);
       return false;
     }
     if (select) {
@@ -1309,7 +1309,7 @@ export function useTrainingSession({
       if (score) selectPiece(score.id, applyScoreEdits(score));
     }
     return true;
-  }, [editLibrary, piecesHydrated, selectPiece]);
+  }, [editLibrary, piecesHydrated, selectPiece, workspace]);
 
   const updateLibraryMetadata = useCallback(async (id: string, metadata: ScoreLibraryMetadata) =>
     (await editLibrary(previous => previous.map(entry => entry.id === id ? { ...entry, ...metadata, revision: (entry.revision ?? 0) + 1 } : entry))) === 'committed',
@@ -1330,7 +1330,7 @@ export function useTrainingSession({
     const afterCommit = () => {
       if (--remaining > 0) return;
       void Promise.all(versionIds.map(async (version) => {
-        if (await deleteRawMusicXml(version) !== 'committed') throw new Error('Original MusicXML cleanup failed');
+        if (await deleteRawMusicXml(version, workspace) !== 'committed') throw new Error('Original MusicXML cleanup failed');
         if (isIosShell()) {
           const { removeOfflineFilesForScore } = await import('../platform/offlineStudioFiles');
           await removeOfflineFilesForScore(version);
@@ -1343,7 +1343,7 @@ export function useTrainingSession({
     };
     void editLibrary(previous => previous.filter(entry => entry.id !== id && !remove.has(entry.activeVersionId)), afterCommit);
     setHistory(previous => previous.filter(run => !remove.has(run.pieceId)), afterCommit);
-  }, [editLibrary, onNotify, setHistory]);
+  }, [editLibrary, onNotify, setHistory, workspace]);
 
   const stageAttachmentRemoval = useCallback((id: string, fileId: string) => {
     const entry = libraryEntries.find(candidate => candidate.id === id);
@@ -1363,12 +1363,12 @@ export function useTrainingSession({
         ? { ...version, score: { ...version.score, hasRawMusicXml: undefined } } : version);
       return { ...entry, files, versions, revision: (entry.revision ?? 0) + 1 };
     }), () => {
-      void Promise.all(linkedVersions.map(deleteRawMusicXml)).then(results => {
+      void Promise.all(linkedVersions.map(id => deleteRawMusicXml(id, workspace))).then(results => {
         if (results.every(result => result === 'committed')) finished();
         else onNotify('The original file cleanup will retry when the studio reopens.');
       });
     });
-  }, [editLibrary, onNotify]);
+  }, [editLibrary, onNotify, workspace]);
 
   const archiveScore = useCallback((pieceId: string, archived: boolean) => {
     const entry = libraryEntries.find(candidate => candidate.id === pieceId || candidate.activeVersionId === pieceId);

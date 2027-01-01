@@ -407,3 +407,123 @@ test('keyboard navigation and an accessibility scan cover the primary controls',
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: /^Pedals(?: \(\d+\))?$/ })).toBeFocused();
 });
+
+test('Google Sync retries a committed upload and restores a score in another browser', async ({ browser, page, baseURL }, testInfo) => {
+  test.skip(testInfo.project.name !== 'phone');
+  const files = new Map<string, { name: string; bytes: Buffer }>();
+  let allocated = 0;
+  let interruptBatch = true;
+  let retriedBatch = false;
+
+  async function mockGoogle(context: ReturnType<Page['context']>) {
+    await context.route('https://accounts.google.com/gsi/client', route => route.fulfill({
+      contentType: 'application/javascript',
+      body: `window.google = { accounts: { oauth2: { initTokenClient: options => ({
+        requestAccessToken: () => options.callback({
+          access_token: 'sync-fixture-token', expires_in: 3600, scope: options.scope
+        })
+      }) } } };`,
+    }));
+    await context.route('https://www.googleapis.com/**', async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const headers = {
+        'access-control-allow-origin': '*',
+        'access-control-allow-headers': 'authorization,content-type',
+        'access-control-allow-methods': 'GET, POST, OPTIONS',
+      };
+      const json = (data: unknown, status = 200) => route.fulfill({ status, headers, json: data });
+      if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+      if (url.pathname.endsWith('/about')) return json({ user: { permissionId: 'fixture-account', emailAddress: 'piano@example.test' } });
+      if (url.pathname.endsWith('/generateIds')) return json({ ids: ['file' + ++allocated] });
+      if (request.method() === 'POST') {
+        const boundary = request.headers()['content-type'].split('boundary=')[1];
+        const bytes = request.postDataBuffer()!;
+        const metadataStart = bytes.indexOf('\r\n\r\n') + 4;
+        const metadataEnd = bytes.indexOf('\r\n--' + boundary, metadataStart);
+        const metadata = JSON.parse(bytes.subarray(metadataStart, metadataEnd).toString()) as { name: string; id: string };
+        if (files.has(metadata.id)) {
+          if (metadata.name.includes('-batch-')) retriedBatch = true;
+          return json({}, 409);
+        }
+        const bodyStart = bytes.indexOf('\r\n\r\n', metadataEnd) + 4;
+        const bodyEnd = bytes.indexOf('\r\n--' + boundary, bodyStart);
+        files.set(metadata.id, { name: metadata.name, bytes: bytes.subarray(bodyStart, bodyEnd) });
+        if (metadata.name.includes('-batch-') && interruptBatch) {
+          interruptBatch = false;
+          return json({}, 503);
+        }
+        return json(metadata);
+      }
+      if (url.pathname.endsWith('/files')) {
+        return json({ files: [...files].map(([id, file]) => ({ id, name: file.name })) });
+      }
+      const id = url.pathname.split('/').pop()!;
+      const file = files.get(id);
+      if (!file) return json({}, 404);
+      if (url.searchParams.get('alt') === 'media') return route.fulfill({ headers, body: file.bytes });
+      return json({ id, name: file.name });
+    });
+  }
+
+  await mockGoogle(page.context());
+  await page.goto('./#settings-connections');
+  await page.getByText('Google Sync', { exact: true }).click();
+  test.skip(await page.getByText('Google Sync hasn’t been configured for this build.').isVisible(), 'Needs a build with a web OAuth client ID.');
+  await page.goto('./#train');
+  await page.getByText('Score library', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add piece', exact: true }).click();
+  const form = page.getByRole('form', { name: 'Add a piece' });
+  await form.locator('input[type=file]').setInputFiles([mxlFixture, midiFixture]);
+  await expect(form.getByRole('radio', { name: 'Practice source practice.mxl' })).toBeChecked();
+  await form.getByRole('button', { name: 'Save piece' }).click();
+  await expect(form).toBeHidden();
+  await page.goto('./#settings-connections');
+  const syncPanel = page.locator('details').filter({ has: page.getByText('Google Sync', { exact: true }) });
+  if (!(await page.getByRole('button', { name: 'Connect Google account' }).isVisible())) {
+    await page.getByText('Google Sync', { exact: true }).click();
+  }
+  await page.getByText('Light', { exact: true }).click();
+  await syncPanel.getByRole('button', { name: 'Connect Google account' }).click();
+  await expect(syncPanel.getByRole('status')).toContainText('Sync needs attention');
+  await syncPanel.getByRole('button', { name: 'Sync now' }).click();
+  await expect(syncPanel.getByRole('status')).toContainText('Up to date');
+  expect(retriedBatch).toBe(true);
+  expect([...files.values()].filter(file => file.name.includes('-blob-')).map(file => file.bytes))
+    .toEqual([mxlFixture.buffer, midiFixture.buffer]);
+
+  const other = await browser.newContext({ baseURL });
+  try {
+    await mockGoogle(other);
+    const receiving = await other.newPage();
+    await receiving.goto('./#settings-connections');
+    await receiving.getByText('Google Sync', { exact: true }).click();
+    await receiving.getByRole('checkbox', { name: /include existing/i }).uncheck();
+    await receiving.getByRole('button', { name: 'Connect Google account' }).click();
+    await expect(receiving.getByText('piano@example.test', { exact: true })).toBeVisible();
+    await expect(receiving.getByRole('radio', { name: 'Light', exact: true })).toBeChecked();
+    await other.setOffline(true);
+    await receiving.getByText('Dark', { exact: true }).click();
+    await expect(receiving.getByRole('status').filter({ hasText: 'piano@example.test' })).toContainText('1 pending change');
+    await other.setOffline(false);
+    await expect(receiving.getByRole('status').filter({ hasText: 'piano@example.test' })).toContainText('Up to date');
+    await syncPanel.getByRole('button', { name: 'Sync now' }).click();
+    await expect(page.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
+    await receiving.goto('./#train');
+    const pieceSelect = receiving.getByLabel('Select practice piece');
+    const transferred = pieceSelect.locator('option').filter({ hasText: 'Browser practice fixture' });
+    await expect(transferred).toHaveCount(1);
+    await pieceSelect.selectOption(await transferred.getAttribute('value') ?? '');
+    await receiving.getByRole('button', { name: 'Jump to measure 1', exact: true }).waitFor();
+    await receiving.reload();
+    await expect(receiving.getByLabel('Select practice piece').locator('option:checked')).toHaveText(/Browser practice fixture/);
+    await receiving.goto('./#settings-connections');
+    await receiving.getByText('Google Sync', { exact: true }).click();
+    await expect(receiving.getByRole('button', { name: 'Reconnect' })).toBeEnabled();
+    await receiving.getByRole('button', { name: 'Disconnect' }).click();
+    await receiving.goto('./#train');
+    await expect(receiving.getByLabel('Select practice piece').locator('option').filter({ hasText: 'Browser practice fixture' })).toHaveCount(0);
+  } finally {
+    await other.close();
+  }
+});

@@ -1,7 +1,7 @@
 import { LATENCY_TAP_EVENT, type LatencyDevice, type LatencyTap } from './utils/latencyCalibration';
 import { STAND_MIDI_NOTE, type StandMidiNote } from './utils/standFollow';
 import { STAND_MIDI_CONTROL, type StandMidiControl } from './utils/standPageTurns';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { DeletionRecovery } from './components/DeletionRecovery';
 import { MIDIStatusHeader } from './components/MIDIStatusHeader';
 import { PlayView } from './components/PlayView';
@@ -33,6 +33,9 @@ import { StorageWarning } from './components/StorageWarning';
 import type { StandStroke } from './types/standInk';
 import { useStoredCollection } from './hooks/useStoredCollection';
 import { useRecorder } from './hooks/useRecorder';
+import { useGoogleSync } from './hooks/useGoogleSync';
+import { googleSync } from './services/googleSync/controller';
+import { preferenceKeys, sharedPreferences } from './services/googleSync/model';
 import { useTrainingSession } from './hooks/useTrainingSession';
 import { useVisualKeyboard } from './hooks/useVisualKeyboard';
 import { useWebMidi } from './hooks/useWebMidi';
@@ -165,7 +168,9 @@ export default function App() {
   const [activeView, setActiveView] = useState<StudioView>(initialHash.view);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(initialHash.tab);
 
-  const [settings, setSettings] = useState<StudioSettings>(() => {
+  const cloud = useGoogleSync();
+  const cloudAccountId = cloud.account?.id;
+  const [deviceSettings, setDeviceSettings] = useState<StudioSettings>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
       if (raw) {
@@ -179,13 +184,36 @@ export default function App() {
     return DEFAULT_SETTINGS;
   });
 
-  const [themePreference, setThemePreference] = useState<ThemePreference>(readStoredThemePreference);
+  const [deviceThemePreference, setDeviceThemePreference] = useState<ThemePreference>(readStoredThemePreference);
+  const cloudThemePreference = cloud.preferences.themePreference;
+  const themePreference = cloudThemePreference ?? deviceThemePreference;
+  const settings = useMemo(() => {
+    const { themePreference: _theme, ...shared } = cloud.preferences;
+    return { ...deviceSettings, ...shared };
+  }, [cloud.preferences, deviceSettings]);
   const [systemTheme, setSystemTheme] = useState<ThemeMode>(readSystemTheme);
   const resolvedTheme: ThemeMode = themePreference === 'system' ? systemTheme : themePreference;
 
   const notifications = useStudioNotifications();
   const showToast = notifications.notify;
   const settingsRef = useRef(settings);
+  const setSettings = useCallback((action: SetStateAction<StudioSettings>) => {
+    const previous = settingsRef.current;
+    const next = typeof action === 'function' ? action(previous) : action;
+    settingsRef.current = next;
+    if (!cloudAccountId) {
+      setDeviceSettings(next);
+      return;
+    }
+    const changed = Object.fromEntries(preferenceKeys.filter(key => next[key] !== previous[key])
+      .map(key => [key, next[key]]));
+    googleSync.patchPreferences(cloudAccountId, changed);
+    setDeviceSettings(device => {
+      const deviceOnly = { ...next, ...sharedPreferences(device, 'system') };
+      const { themePreference: _theme, ...updated } = deviceOnly;
+      return updated;
+    });
+  }, [cloudAccountId]);
   const auditionTimersRef = useRef<number[]>([]);
 
   const clearAuditionTimers = useCallback(() => {
@@ -213,7 +241,7 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const handleStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_COLOR_SCHEME_KEY || e.key === null) {
-        setThemePreference(readStoredThemePreference());
+        setDeviceThemePreference(readStoredThemePreference());
       }
     };
     window.addEventListener('storage', handleStorage);
@@ -224,19 +252,19 @@ export default function App() {
   useEffect(() => {
     settingsRef.current = settings;
     try {
-      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
+      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(deviceSettings));
     } catch {
       // Ignore storage errors
     }
-  }, [settings]);
+  }, [settings, deviceSettings]);
 
   // Sync color-scheme meta, localStorage override, <html> .dark class, and browser theme-color bar
   useEffect(() => {
     try {
-      if (themePreference === 'system') {
+      if (deviceThemePreference === 'system') {
         localStorage.removeItem(STORAGE_COLOR_SCHEME_KEY);
       } else {
-        localStorage.setItem(STORAGE_COLOR_SCHEME_KEY, themePreference);
+        localStorage.setItem(STORAGE_COLOR_SCHEME_KEY, deviceThemePreference);
       }
     } catch {
       // Ignore storage errors
@@ -254,7 +282,7 @@ export default function App() {
     if (metaTheme) {
       metaTheme.setAttribute('content', isDark ? '#0a0c10' : '#f5f7fb');
     }
-  }, [themePreference, resolvedTheme]);
+  }, [deviceThemePreference, themePreference, resolvedTheme]);
 
   // Keep view & Settings sub-tab synced with URL hash for GitHub Pages & browser back/forward
   useEffect(() => {
@@ -314,7 +342,7 @@ export default function App() {
 
   const updateSettings = useCallback((partial: Partial<StudioSettings>) => {
     setSettings((prev) => ({ ...prev, ...partial }));
-  }, []);
+  }, [setSettings]);
 
   // 1. Dedicated Web Audio Engine Hook (always mounted so view switching never cuts sound)
   const audio = useAudioEngine(settings);
@@ -329,8 +357,8 @@ export default function App() {
   // 3. Per-Device Saved Profiles Hook
   const annotationStorage = useStoredCollection<StandStroke>('stand_annotations_v1', 'concert_midi_studio_stand_annotations_v1');
   const editAnnotations = annotationStorage.edit;
-  const deletionQueue = useDeletionQueue(showToast);
-  const deviceProfiles = useDeviceProfiles(deletionQueue.entries);
+  const deletionQueue = useDeletionQueue(showToast, cloudAccountId);
+  const deviceProfiles = useDeviceProfiles(deletionQueue.entries, showToast);
 
   // Forward-declared ref so Web MIDI hook can dispatch into the unified note/pedal handlers
   const handleIncomingMidiRef = useRef<
@@ -368,10 +396,10 @@ export default function App() {
       : null;
   const timingDevice: LatencyDevice | null = calibrationPort ? {
     ...calibrationPort,
-    offset: deviceProfiles.profiles.find(profile => profile.id === normalizeDeviceProfileId(calibrationPort.name))
+    offset: deviceProfiles.localProfiles.find(profile => profile.id === normalizeDeviceProfileId(calibrationPort.name))
       ?.timingOffsets?.[calibrationPort.transport],
   } : null;
-  const usbTimingOffset = usbKeyboardPort ? deviceProfiles.profiles.find(profile =>
+  const usbTimingOffset = usbKeyboardPort ? deviceProfiles.localProfiles.find(profile =>
     profile.id === normalizeDeviceProfileId(usbKeyboardPort.name))?.timingOffsets?.[usbKeyboardPort.transport ?? 'usb'] : undefined;
 
 
@@ -813,8 +841,10 @@ export default function App() {
           discardRuns(entry.runIds, finish);
           break;
         case 'profile':
-          if (discardProfile(entry.id, entry.updatedAt)) finish();
-          else showToast('Unable to remove the device profile. Reopening the studio will retry.');
+          void discardProfile(entry.id, entry.updatedAt).then(removed => {
+            if (removed) finish();
+            else showToast('Unable to remove the device profile. Reopening the studio will retry.');
+          });
           break;
       }
     }, (entry) => (entry.kind !== 'score' && entry.kind !== 'attachment') || training.pieceStorage.hydrated);
@@ -1261,18 +1291,19 @@ export default function App() {
     dualPedals.resetPedalsToDefault();
     midi.resetPreferredPorts();
     showToast('Restored default studio settings');
-  }, [dualPedals, midi, preserveProfilesOnReset, showToast]);
+  }, [dualPedals, midi, preserveProfilesOnReset, setSettings, showToast]);
 
   const handleSelectThemePreference = useCallback((pref: ThemePreference) => {
-    setThemePreference(pref);
-  }, []);
+    if (cloudAccountId) googleSync.patchPreferences(cloudAccountId, { themePreference: pref });
+    else setDeviceThemePreference(pref);
+  }, [cloudAccountId]);
 
   const handleToggleKeyboardZoom = useCallback(() => {
     setSettings((prev) => ({
       ...prev,
       keyboardZoom: prev.keyboardZoom === 'touch' ? 'full' : 'touch',
     }));
-  }, []);
+  }, [setSettings]);
 
   // 6. Desktop QWERTY & Space/Shift/Alt Shortcuts Hook
   useKeyboardShortcuts({
@@ -1548,7 +1579,7 @@ export default function App() {
                 data: {
                   takes: recorder.takes, scores: training.backupScores,
                   library: training.libraryEntries, positions: [...training.getPracticePositions()],
-                  history: training.history, profiles: deviceProfiles.profiles, annotations: annotationStorage.items,
+                  history: training.history, profiles: deviceProfiles.backupProfiles, annotations: annotationStorage.items,
                 },
                 existing: {
                   takes: recorder.storage.items,

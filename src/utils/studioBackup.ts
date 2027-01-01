@@ -186,13 +186,21 @@ function encodeBytes(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-function decodeLibraryEntry(value: unknown): ScoreLibraryEntry {
+export function isBackupDeviceProfile(value: unknown): value is DeviceProfile {
+  return profile(value);
+}
+
+export function validateLibraryEntry(value: unknown): asserts value is ScoreLibraryEntry {
+  checkLibraryEntry(value, bytes => bytes === null || bytes instanceof ArrayBuffer);
+}
+
+function checkLibraryEntry(value: unknown, bytes: Validator) {
   if (!object(value) || !matches(value, {
     id, title: id, composer: text, arranger: text, edition: text, description: text,
     tags: list(text), sourceUrl: text, activeVersionId: id, createdAt: nonnegative,
     files: list(file => matches(file, {
       id, name: id, format: fileFormat, role: fileRole,
-      bytes: data => data === null || (typeof data === 'string' && data.length > 0),
+      bytes,
     }, { digest: text, cached: flag, removed: flag, superseded: flag })),
     versions: list(version => matches(version, { fileId: id, score })),
   }, { archivedAt: nonnegative, lastOpenedAt: nonnegative, revision: count })) {
@@ -207,6 +215,11 @@ function decodeLibraryEntry(value: unknown): ScoreLibraryEntry {
   if (fileIds.size !== entry.files.length || !active || !entry.versions.every(version => fileIds.has(version.fileId))) {
     throw new Error('The backup contains invalid attachment or version references.');
   }
+  return entry;
+}
+
+function decodeLibraryEntry(value: unknown): ScoreLibraryEntry {
+  const entry = checkLibraryEntry(value, bytes => bytes === null || (typeof bytes === 'string' && bytes.length > 0));
   const files = (entry.files as unknown as Array<Omit<ScoreFileAttachment, 'bytes'> & { bytes: string | null }>).map(file => ({
     ...file,
     bytes: file.bytes === null ? null : Uint8Array.from(atob(file.bytes), character => character.charCodeAt(0)).buffer,
