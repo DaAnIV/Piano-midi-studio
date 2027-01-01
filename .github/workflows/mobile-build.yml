@@ -93,19 +93,26 @@ jobs:
           name: studio-web-${{ github.sha }}
           path: dist/
       - run: npx --no-install cap sync android
-      - run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
         working-directory: android
       - name: Verify packaged web assets
         run: |
-          unpacked="$(mktemp -d)"
-          unzip -q android/app/build/outputs/apk/debug/app-debug.apk 'assets/public/*' -d "$unpacked"
-          while IFS= read -r -d '' asset; do
-            cmp "$asset" "$unpacked/assets/public/${asset#dist/}"
-          done < <(find dist -type f ! -name .DS_Store -print0)
+          for apk in debug/app-debug.apk release/app-release-unsigned.apk; do
+            unpacked="$(mktemp -d)"
+            unzip -q "android/app/build/outputs/apk/$apk" 'assets/public/*' -d "$unpacked"
+            while IFS= read -r -d '' asset; do
+              cmp "$asset" "$unpacked/assets/public/${asset#dist/}"
+            done < <(find dist -type f ! -name .DS_Store -print0)
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: concert-midi-studio-android-debug-${{ github.sha }}
           path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: concert-midi-studio-android-release-unsigned-${{ github.sha }}
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: always()
@@ -142,28 +149,61 @@ jobs:
         run: |
           swiftc ios/App/App/CoreMidiConnection.swift ios/tests/CoreMidiSmoke.swift -o "$RUNNER_TEMP/studio-midi-check"
           "$RUNNER_TEMP/studio-midi-check"
-      - name: Build for iOS Simulator
+      - name: Build Debug and Release for iOS Simulator
         run: |
-          xcodebuild build -project ios/App/App.xcodeproj -scheme App -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/studio-ios" \
-            CODE_SIGNING_ALLOWED=NO
-      - name: Package and verify the Simulator app
+          for configuration in Debug Release; do
+            xcodebuild build -project ios/App/App.xcodeproj -scheme App -configuration "$configuration" \
+              -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/studio-ios" \
+              CODE_SIGNING_ALLOWED=NO
+          done
+      - name: Archive the unsigned iOS device Release build
         run: |
-          app="$RUNNER_TEMP/studio-ios/Build/Products/Debug-iphonesimulator/App.app"
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/concert-midi-studio-ios-simulator.zip"
-          ditto -x -k "$RUNNER_TEMP/concert-midi-studio-ios-simulator.zip" "$RUNNER_TEMP/studio-ios-unpacked"
-          unpacked="$RUNNER_TEMP/studio-ios-unpacked/App.app"
-          test -x "$unpacked/App"
-          test -f "$unpacked/public/index.html"
-          while IFS= read -r -d '' asset; do
-            cmp "$asset" "$unpacked/public/${asset#dist/}"
-          done < <(find dist -type f ! -name .DS_Store -print0)
+          xcodebuild archive -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/studio-ios" \
+            -archivePath "$RUNNER_TEMP/ConcertMIDIStudio.xcarchive" CODE_SIGNING_ALLOWED=NO
+      - name: Package and verify the iOS apps
+        run: |
+          verify_app() {
+            local app="$1"
+            test -x "$app/App"
+            test -f "$app/public/index.html"
+            while IFS= read -r -d '' asset; do
+              cmp "$asset" "$app/public/${asset#dist/}"
+            done < <(find dist -type f ! -name .DS_Store -print0)
+          }
+          for configuration in Debug Release; do
+            app="$RUNNER_TEMP/studio-ios/Build/Products/$configuration-iphonesimulator/App.app"
+            zip="$RUNNER_TEMP/concert-midi-studio-ios-simulator.zip"
+            if [ "$configuration" = Release ]; then
+              zip="$RUNNER_TEMP/concert-midi-studio-ios-simulator-release.zip"
+            fi
+            ditto -c -k --keepParent "$app" "$zip"
+            ditto -x -k "$zip" "$RUNNER_TEMP/studio-ios-unpacked/$configuration"
+            verify_app "$RUNNER_TEMP/studio-ios-unpacked/$configuration/App.app"
+          done
+          archive="$RUNNER_TEMP/ConcertMIDIStudio.xcarchive"
+          zip="$RUNNER_TEMP/concert-midi-studio-ios-device-release-unsigned.zip"
+          ditto -c -k --keepParent "$archive" "$zip"
+          ditto -x -k "$zip" "$RUNNER_TEMP/studio-ios-unpacked/Device"
+          archive="$RUNNER_TEMP/studio-ios-unpacked/Device/ConcertMIDIStudio.xcarchive"
+          test -f "$archive/Info.plist"
+          verify_app "$archive/Products/Applications/App.app"
       - uses: actions/upload-artifact@v7
         with:
           name: concert-midi-studio-ios-simulator-${{ github.sha }}
           path: ${{ runner.temp }}/concert-midi-studio-ios-simulator.zip
           if-no-files-found: error
-      - name: Launch the extracted app and engrave a score
+      - uses: actions/upload-artifact@v7
+        with:
+          name: concert-midi-studio-ios-simulator-release-${{ github.sha }}
+          path: ${{ runner.temp }}/concert-midi-studio-ios-simulator-release.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: concert-midi-studio-ios-device-release-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/concert-midi-studio-ios-device-release-unsigned.zip
+          if-no-files-found: error
+      - name: Launch the extracted Simulator apps
         run: |
           device="$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -175,15 +215,22 @@ jobs:
           test -n "$device"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "$RUNNER_TEMP/studio-ios-unpacked/App.app"
+          xcrun simctl install "$device" "$RUNNER_TEMP/studio-ios-unpacked/Debug/App.app"
           SIMCTL_CHILD_STUDIO_IOS_SMOKE=1 xcrun simctl launch "$device" "$IOS_APP_ID"
           container="$(xcrun simctl get_app_container "$device" "$IOS_APP_ID" data)"
           for attempt in {1..45}; do
-            if test -f "$container/tmp/studio-simulator-ready"; then exit 0; fi
+            if test -f "$container/tmp/studio-simulator-ready"; then break; fi
             sleep 1
           done
-          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/studio-ios-smoke.png"
-          exit 1
+          if ! test -f "$container/tmp/studio-simulator-ready"; then
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/studio-ios-smoke.png"
+            exit 1
+          fi
+          xcrun simctl uninstall "$device" "$IOS_APP_ID"
+          xcrun simctl install "$device" "$RUNNER_TEMP/studio-ios-unpacked/Release/App.app"
+          xcrun simctl launch "$device" "$IOS_APP_ID"
+          sleep 3
+          xcrun simctl terminate "$device" "$IOS_APP_ID"
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

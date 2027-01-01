@@ -49,11 +49,21 @@ Browser tests serve the existing production build under `/Piano-midi-studio/`. E
 
 ### Native builds
 
-The [validation workflow](.github/workflows/mobile-build.yml) builds the web bundle once and uses it for the browser tests, Android debug APK, and iOS Simulator ZIP. Artifacts include the tested commit SHA. Both native targets build without distribution credentials.
+The [validation workflow](.github/workflows/mobile-build.yml) builds the web bundle once for the browser tests and all native builds. Download these files from the workflow run’s **Artifacts** section. Each artifact name includes the commit SHA.
+
+| Artifact name prefix | Package |
+| --- | --- |
+| `concert-midi-studio-android-debug` | Debug APK for an Android tablet or emulator |
+| `concert-midi-studio-android-release-unsigned` | Release APK for Android devices, ready for signing |
+| `concert-midi-studio-ios-simulator` | Debug `App.app` ZIP for iOS Simulator |
+| `concert-midi-studio-ios-simulator-release` | Release `App.app` ZIP for iOS Simulator |
+| `concert-midi-studio-ios-device-release-unsigned` | Release `.xcarchive` ZIP for iPhone and iPad, ready for signing and export in Xcode |
+
+The device Release builds require signing before installation on physical hardware. The debug APK and both Simulator ZIPs can be installed directly on their respective test targets.
 
 For local builds, install the pinned Node and Bun versions from the workflow, then run `bun install --frozen-lockfile` and `bun run build` from the repository root.
 
-- **Android.** Install Temurin JDK 21, Android SDK platform 36, and Build Tools 35.0.0. Run `npx --no-install cap sync android`, then run `./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug` from `android/`. The APK is in `android/app/build/outputs/apk/debug/`. Install it on an emulator or tablet with `adb install -r app-debug.apk`.
+- **Android.** Install Temurin JDK 21, Android SDK platform 36, and Build Tools 35.0.0. Run `npx --no-install cap sync android`, then run `./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease` from `android/`. The APKs are in `android/app/build/outputs/apk/debug/` and `android/app/build/outputs/apk/release/`. Install the debug build on an emulator or tablet with `adb install -r app-debug.apk`.
 - **iOS Simulator.** Use Xcode 26.4.1, run `npx --no-install cap sync ios`, and build the App scheme for an iOS Simulator with code signing disabled. To try a CI artifact, unzip it, boot an iPad Simulator, then run `xcrun simctl install booted App.app` and `xcrun simctl launch booted io.github.daaniv.concertmidistudio`.
 
 On real devices, test USB and Bluetooth separately. Check that each key registers once, continuous pedals release, and disconnecting or backgrounding during playback clears held notes. Cold-launch offline, import a score, rotate the tablet, and reopen the saved score after terminating the app. Verify touch, stylus input, keyboard focus, and screen-reader output.
