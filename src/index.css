@@ -229,6 +229,15 @@
   scrollbar-color: var(--scroll-thumb) var(--scroll-track);
 }
 
+.performance-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: auto;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+
 /* Legacy fallback for browsers without scrollbar-color support */
 @supports not (scrollbar-color: auto) {
   .studio-scroll::-webkit-scrollbar {

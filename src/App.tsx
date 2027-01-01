@@ -1,11 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
-import { CompactPedalMeters } from './components/CompactPedalMeters';
 import { DeletionRecovery } from './components/DeletionRecovery';
 import { MIDIStatusHeader } from './components/MIDIStatusHeader';
-import { ModeSelectorBar } from './components/ModeSelectorBar';
-import { PianoRoll } from './components/PianoRoll';
-import { Recorder } from './components/Recorder';
+import { PlayView } from './components/PlayView';
+import { StudioNotifications, useStudioNotifications } from './components/StudioNotifications';
 import { useAudioEngine } from './hooks/useAudioEngine';
 
 const TrainingView = lazy(() =>
@@ -14,7 +11,8 @@ const TrainingView = lazy(() =>
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
-import { normalizeDeviceProfileId, useDeviceProfiles } from './hooks/useDeviceProfiles';
+import { useDeviceProfiles } from './hooks/useDeviceProfiles';
+import { useStudioDeviceProfile } from './hooks/useStudioDeviceProfile';
 import {
   doesPedalMatchIncoming,
   isIncomingSourceAllowed,
@@ -180,12 +178,9 @@ export default function App() {
   const [systemTheme, setSystemTheme] = useState<ThemeMode>(readSystemTheme);
   const resolvedTheme: ThemeMode = themePreference === 'system' ? systemTheme : themePreference;
 
-  const [toast, setToast] = useState<string | null>(null);
+  const notifications = useStudioNotifications();
+  const showToast = notifications.notify;
   const settingsRef = useRef(settings);
-  const toastTimerRef = useRef<number | null>(null);
-  const toastPopoverRef = useRef<HTMLDivElement | null>(null);
-  const toastTriggerFocusRef = useRef<HTMLElement | null>(null);
-  const toastHoveredOrFocusedRef = useRef(false);
   const auditionTimersRef = useRef<number[]>([]);
 
   const clearAuditionTimers = useCallback(() => {
@@ -195,14 +190,7 @@ export default function App() {
     auditionTimersRef.current = [];
   }, []);
 
-  useEffect(() => {
-    return () => {
-      clearAuditionTimers();
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-    };
-  }, [clearAuditionTimers]);
+  useEffect(() => clearAuditionTimers, [clearAuditionTimers]);
 
   // Listen to OS color-scheme changes (never delete a stored manual override)
   useEffect(() => {
@@ -267,6 +255,7 @@ export default function App() {
   useEffect(() => {
     const onHashChange = () => {
       const next = parseHashState();
+      if (activeViewRef.current === 'train' && next.view !== 'train') stopTrainingOnNavRef.current();
       setActiveView(next.view);
       if (next.view === 'settings') {
         setSettingsTab(next.tab);
@@ -298,7 +287,8 @@ export default function App() {
       if (window.location.hash !== targetHash) {
         window.history.pushState(null, '', targetHash);
       }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'instant' });
     }
   }, [settingsTab]);
 
@@ -311,93 +301,6 @@ export default function App() {
       }
     }
   }, []);
-
-  const startToastTimer = useCallback(() => {
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
-    }
-    if (toastHoveredOrFocusedRef.current) return;
-    toastTimerRef.current = window.setTimeout(() => {
-      toastTimerRef.current = null;
-      setToast(null);
-    }, 3200);
-  }, []);
-
-  const showToast = useCallback(
-    (message: string) => {
-      const activeEl = document.activeElement;
-      if (
-        activeEl instanceof HTMLElement &&
-        !toastPopoverRef.current?.contains(activeEl)
-      ) {
-        toastTriggerFocusRef.current = activeEl;
-      }
-      setToast(message);
-      startToastTimer();
-    },
-    [startToastTimer]
-  );
-
-  const handleDismissToast = useCallback(() => {
-    const popoverEl = toastPopoverRef.current;
-    const focusWasInside = Boolean(
-      popoverEl && document.activeElement && popoverEl.contains(document.activeElement)
-    );
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
-    }
-    toastHoveredOrFocusedRef.current = false;
-    setToast(null);
-    if (focusWasInside && toastTriggerFocusRef.current?.isConnected) {
-      toastTriggerFocusRef.current.focus();
-    }
-  }, []);
-
-  // Promote active toast to the Top Layer via manual popover and re-promote across fullscreen changes
-  useEffect(() => {
-    const el = toastPopoverRef.current as
-      | (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void })
-      | null;
-    if (!el || !Object.hasOwn(HTMLElement.prototype, 'popover')) return;
-
-    if (toast) {
-      try {
-        el.showPopover?.();
-      } catch {
-        // Ignore if already open
-      }
-    } else {
-      try {
-        if (el.matches(':popover-open')) {
-          el.hidePopover?.();
-        }
-      } catch {
-        // Ignore if already closed
-      }
-    }
-  }, [toast]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const handleFullscreenChange = () => {
-      const el = toastPopoverRef.current as
-        | (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void })
-        | null;
-      if (!el || !Object.hasOwn(HTMLElement.prototype, 'popover')) return;
-      try {
-        if (el.matches(':popover-open')) {
-          el.hidePopover?.();
-        }
-        el.showPopover?.();
-      } catch {
-        // Ignore popover promotion errors
-      }
-    };
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
-  }, [toast]);
 
   const updateSettings = useCallback((partial: Partial<StudioSettings>) => {
     setSettings((prev) => ({ ...prev, ...partial }));
@@ -444,107 +347,18 @@ export default function App() {
   const externalPedalDeviceName = usbPedalName;
   const activeProfileDeviceName = activePianoName ?? externalPedalDeviceName;
 
-  // Automatic per-device profile recall on connect
-  const lastLoadedProfileIdRef = useRef<string | null>(null);
-  const skipNextAutoSaveRef = useRef(false);
-  const profileExplicitlySetSourceRef = useRef(false);
-  const prevExternalPedalNameRef = useRef<string | null>(externalPedalDeviceName);
-  const { getProfileByName, saveProfile } = deviceProfiles;
-  const { replacePedals, syncPedalsForSourceMode } = dualPedals;
-
-  useEffect(() => {
-    if (!activeProfileDeviceName) {
-      lastLoadedProfileIdRef.current = null;
-      return;
-    }
-
-    const profileId = normalizeDeviceProfileId(activeProfileDeviceName);
-    if (profileId === lastLoadedProfileIdRef.current) return;
-    lastLoadedProfileIdRef.current = profileId;
-
-    const existing = getProfileByName(activeProfileDeviceName);
-    if (existing) {
-      skipNextAutoSaveRef.current = true;
-      const inferredPedalSourceMode: PedalSourceMode =
-        existing.settings.pedalSourceMode ??
-        (existing.pedalDeviceName || externalPedalDeviceName
-          ? activePianoName
-            ? 'both'
-            : 'external'
-          : 'piano');
-      if (existing.settings.pedalSourceMode !== undefined) {
-        profileExplicitlySetSourceRef.current = true;
-      }
-      setSettings({
-        ...hydrateStudioSettings(existing.settings),
-        pedalSourceMode: inferredPedalSourceMode,
-        liveMode: settingsRef.current.liveMode,
-        theme: settingsRef.current.theme,
-        keyboardZoom: settingsRef.current.keyboardZoom,
-      });
-      replacePedals(existing.pedals);
-      showToast(`Loaded profile: ${existing.deviceName}`);
-    } else {
-      saveProfile(activeProfileDeviceName, {
-        settings: settingsRef.current,
-        pedals: dualPedals.pedalsRef.current,
-        pedalDeviceName: externalPedalDeviceName,
-      });
-    }
-  }, [
-    activePianoName,
-    externalPedalDeviceName,
-    activeProfileDeviceName,
-    dualPedals.pedalsRef,
-    getProfileByName,
-    replacePedals,
-    saveProfile,
-    showToast,
-  ]);
-
-  // Auto-promote Pedal Source when a dedicated USB adapter (e.g. MPC-10) is newly connected
-  useEffect(() => {
-    const prev = prevExternalPedalNameRef.current;
-    prevExternalPedalNameRef.current = externalPedalDeviceName;
-    if (!prev && externalPedalDeviceName) {
-      if (profileExplicitlySetSourceRef.current) {
-        profileExplicitlySetSourceRef.current = false;
-        return;
-      }
-      if (settingsRef.current.pedalSourceMode === 'piano') {
-        const nextMode: PedalSourceMode = activePianoName ? 'both' : 'external';
-        updateSettings({ pedalSourceMode: nextMode });
-        if (nextMode === 'both') {
-          syncPedalsForSourceMode('both');
-        }
-        showToast(
-          nextMode === 'both'
-            ? `Detected pedal adapter (${externalPedalDeviceName}) — using Piano + Adapter`
-            : `Connected pedal adapter: ${externalPedalDeviceName}`
-        );
-      }
-    }
-  }, [activePianoName, externalPedalDeviceName, showToast, syncPedalsForSourceMode, updateSettings]);
-
-  // Automatic per-device profile save whenever settings or pedals change while connected
-  useEffect(() => {
-    if (!activeProfileDeviceName) return;
-    if (skipNextAutoSaveRef.current) {
-      skipNextAutoSaveRef.current = false;
-      return;
-    }
-    saveProfile(activeProfileDeviceName, {
-      settings,
-      pedals: dualPedals.pedals,
-      pedalDeviceName: externalPedalDeviceName,
-    });
-  }, [
-    externalPedalDeviceName,
-    activeProfileDeviceName,
-    dualPedals.pedals,
-    saveProfile,
+  const handleLoadDeviceProfile = useStudioDeviceProfile({
+    pianoName: activePianoName,
+    pedalDeviceName: externalPedalDeviceName,
     settings,
-  ]);
+    settingsRef,
+    hydrate: hydrateStudioSettings,
+    setSettings,
+    updateSettings,
+    profileStore: deviceProfiles,
+    pedalStore: dualPedals,
+    notify: showToast,
+  });
 
   // Forward-declared ref for recorder event capture & training grader
   const recordEventRef = useRef<(status: number, d1: number, d2: number, timestamp?: number) => void>(() => {});
@@ -1296,33 +1110,6 @@ export default function App() {
     showToast(`Auditioning MIDI Out: ${soundName}`);
   }, [activeMidiOutName, clearAuditionTimers, midi, showToast]);
 
-  const handleLoadDeviceProfile = useCallback(
-    (profileId: string) => {
-      const profile = deviceProfiles.getProfileById(profileId);
-      if (!profile) return;
-      skipNextAutoSaveRef.current = true;
-      const inferredPedalSourceMode: PedalSourceMode =
-        profile.settings.pedalSourceMode ??
-        (profile.pedalDeviceName || externalPedalDeviceName
-          ? activePianoName
-            ? 'both'
-            : 'external'
-          : 'piano');
-      if (profile.settings.pedalSourceMode !== undefined) {
-        profileExplicitlySetSourceRef.current = true;
-      }
-      setSettings({
-        ...hydrateStudioSettings(profile.settings),
-        pedalSourceMode: inferredPedalSourceMode,
-        theme: settingsRef.current.theme,
-        keyboardZoom: settingsRef.current.keyboardZoom,
-      });
-      dualPedals.replacePedals(profile.pedals);
-      showToast(`Loaded profile: ${profile.deviceName}`);
-    },
-    [activePianoName, deviceProfiles, dualPedals, externalPedalDeviceName, showToast]
-  );
-
   const handleChangePedalSourceMode = useCallback(
     (mode: PedalSourceMode) => {
       if (dualPedals.isDetectingPedals) {
@@ -1391,11 +1178,6 @@ export default function App() {
     showToast('Restored default settings (saved recordings preserved)');
   }, [dualPedals, midi, showToast]);
 
-  const handleToggleTheme = useCallback(() => {
-    const target: ThemeMode = resolvedTheme === 'dark' ? 'light' : 'dark';
-    setThemePreference(target === systemTheme ? 'system' : target);
-  }, [resolvedTheme, systemTheme]);
-
   const handleSelectThemePreference = useCallback((pref: ThemePreference) => {
     setThemePreference(pref);
   }, []);
@@ -1425,7 +1207,6 @@ export default function App() {
     };
   }, [audio.keyboardState, visualKb.keyboardState, recordingVisual.keyboardState]);
 
-  const isThreePedalLayout = dualPedals.pedals.length === 3;
 
   return (
     <div
@@ -1456,107 +1237,75 @@ export default function App() {
           history={training.historyStorage.items}
         />
         {activeView === 'play' ? (
-          <>
-            {/* 1. Compact Mode Selector, Connected Piano Name, Sound Output & Theme Toggle */}
-            <ModeSelectorBar
-              liveMode={settings.liveMode}
-              soundPreset={settings.soundPreset}
-              theme={resolvedTheme}
-              sampleStatus={audio.sampleStatus}
-              sampleProgress={audio.sampleProgress}
-              audioState={audio.audioState}
-              midiOutProgram={settings.midiOutProgram}
-              activePianoName={activePianoName}
-              externalPedalDeviceName={externalPedalDeviceName}
-              activeMidiOutName={activeMidiOutName}
-              bleConnected={midi.bleConnected}
-              usbConnected={midi.usbConnected}
-              onChangeLiveMode={(liveMode) => {
-                if (liveMode !== 'hw-thru') {
-                  audio.ensureAudioReady();
-                }
-                updateSettings({ liveMode });
-              }}
-              onEnableAudio={handleEnableDeviceAudio}
-              onToggleTheme={handleToggleTheme}
-              onOpenConnections={() => navigateTo('settings', 'connections')}
-              onOpenSoundSettings={() => navigateTo('settings', 'sound')}
-            />
-
-            {/* 2. Focal Anchor: 88-Key Piano Roll Stage (Middle-C Centered + Touch Zoom) */}
-            <PianoRoll
-              keyboardState={combinedKeyboardState}
-              showWaterfall={settings.showWaterfall}
-              keyboardZoom={settings.keyboardZoom}
-              theme={resolvedTheme}
-              onToggleWaterfall={() =>
-                updateSettings({ showWaterfall: !settings.showWaterfall })
-              }
-              onToggleKeyboardZoom={handleToggleKeyboardZoom}
-              onNoteOn={handleVirtualNoteOn}
-              onNoteOff={handleVirtualNoteOff}
-            />
-
-            {/* 3. Performance Deck: Live Pedal Meters (1–3) + Seekable Quick Record */}
-            <div className="grid grid-cols-1 items-stretch gap-4 sm:gap-5 lg:grid-cols-12">
-              <div
-                className={`flex flex-col [&>section]:flex-1 ${
-                  isThreePedalLayout ? 'lg:col-span-12' : 'lg:col-span-7'
-                }`}
-              >
-                <CompactPedalMeters
-                  pedals={dualPedals.pedals}
-                  pedalValues={dualPedals.pedalValues}
-                  halfDamperEnabled={settings.halfDamperEnabled}
-                  onVirtualPedalChange={handleVirtualPedalChange}
-                  onOpenPedalSettings={() => navigateTo('settings', 'pedals')}
-                />
-              </div>
-
-              <div
-                className={`flex flex-col [&>section]:flex-1 ${
-                  isThreePedalLayout ? 'lg:col-span-12' : 'lg:col-span-5'
-                }`}
-              >
-                <Recorder
-                  takes={recorder.takes}
-                  selectedTakeId={recorder.selectedTakeId}
-                  activePlaybackTake={recorder.activePlaybackTake}
-                  recState={recorder.recState}
-                  isPlaying={recorder.isPlaying}
-                  waitForNote={settings.waitForNote}
-                  transportMs={recorder.transportMs}
-                  playbackDurationMs={recorder.playbackDurationMs}
-                  recordedEventCount={recorder.recordedEventCount}
-                  onStartRecord={() => {
-                    audio.ensureAudioReady();
-                    recorder.startRecording();
-                  }}
-                  onStopRecord={recorder.stopRecording}
-                  onPlayTake={(take, offset) => {
-                    audio.ensureAudioReady();
-                    recorder.playTake(take, offset);
-                  }}
-                  onSeekTake={(targetMs, fallbackTake) => {
-                    audio.ensureAudioReady();
-                    recorder.seekTo(targetMs, fallbackTake);
-                  }}
-                  onStopPlayback={recorder.stopPlayback}
-                  onPlayDemo={() => {
-                    audio.ensureAudioReady();
-                    recorder.playDemoEtude();
-                  }}
-                  onSelectTake={recorder.setSelectedTakeId}
-                  onDeleteTake={recorder.deleteTake}
-                  onRenameTake={recorder.renameTake}
-                  onDownloadMidi={recorder.downloadTakeMidi}
-                  onToggleWaitForNote={() =>
-                    updateSettings({ waitForNote: !settings.waitForNote })
-                  }
-                />
-              </div>
-            </div>
-          </>
+          <PlayView
+            settings={settings}
+            audioState={audio.audioState}
+            sampleStatus={audio.sampleStatus}
+            sampleProgress={audio.sampleProgress}
+            connected={midi.usbConnected || midi.bleConnected}
+            pianoName={activePianoName}
+            pedalDeviceName={externalPedalDeviceName}
+            outputName={activeMidiOutName}
+            onPanic={handlePanic}
+            onOpenConnections={() => navigateTo('settings', 'connections')}
+            onOpenSound={() => navigateTo('settings', 'sound')}
+            onEnableAudio={handleEnableDeviceAudio}
+            onSelectSound={handleSelectSoundPreset}
+            onChangeMode={(liveMode) => {
+              if (liveMode !== 'hw-thru') audio.ensureAudioReady();
+              updateSettings({ liveMode });
+            }}
+            onUpdateSettings={updateSettings}
+            onStartRecord={() => {
+              audio.ensureAudioReady();
+              recorder.startRecording();
+            }}
+            keyboard={{
+              keyboardState: combinedKeyboardState,
+              showWaterfall: settings.showWaterfall,
+              keyboardZoom: settings.keyboardZoom,
+              theme: resolvedTheme,
+              onToggleWaterfall: () => updateSettings({ showWaterfall: !settings.showWaterfall }),
+              onToggleKeyboardZoom: handleToggleKeyboardZoom,
+              onNoteOn: handleVirtualNoteOn,
+              onNoteOff: handleVirtualNoteOff,
+            }}
+            pedals={{
+              pedals: dualPedals.pedals,
+              pedalValues: dualPedals.pedalValues,
+              halfDamperEnabled: settings.halfDamperEnabled,
+              onVirtualPedalChange: handleVirtualPedalChange,
+              onOpenPedalSettings: () => navigateTo('settings', 'pedals'),
+            }}
+            recorder={{
+              takes: recorder.takes,
+              selectedTakeId: recorder.selectedTakeId,
+              activePlaybackTake: recorder.activePlaybackTake,
+              recState: recorder.recState,
+              isPlaying: recorder.isPlaying,
+              transportMs: recorder.transportMs,
+              playbackDurationMs: recorder.playbackDurationMs,
+              recordedEventCount: recorder.recordedEventCount,
+              onStopRecord: recorder.stopRecording,
+              onPlayTake: (take, offset) => {
+                audio.ensureAudioReady();
+                recorder.playTake(take, offset);
+              },
+              onSeekTake: (targetMs, fallbackTake) => {
+                audio.ensureAudioReady();
+                recorder.seekTo(targetMs, fallbackTake);
+              },
+              onStopPlayback: recorder.stopPlayback,
+              onPlayDemo: () => {
+                audio.ensureAudioReady();
+                recorder.playDemoEtude();
+              },
+              onSelectTake: recorder.setSelectedTakeId,
+              onDeleteTake: recorder.deleteTake,
+              onRenameTake: recorder.renameTake,
+              onDownloadMidi: recorder.downloadTakeMidi,
+            }}
+          />
         ) : activeView === 'train' ? (
           <Suspense
             fallback={
@@ -1745,52 +1494,7 @@ export default function App() {
         </footer>
       </main>
 
-      <div role="region" aria-label="Notifications">
-        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-          {toast ?? ''}
-        </div>
-        <div
-          ref={toastPopoverRef}
-          {...({ popover: 'manual' } as Record<string, unknown>)}
-          onMouseEnter={() => {
-            toastHoveredOrFocusedRef.current = true;
-            if (toastTimerRef.current !== null) {
-              window.clearTimeout(toastTimerRef.current);
-              toastTimerRef.current = null;
-            }
-          }}
-          onMouseLeave={() => {
-            toastHoveredOrFocusedRef.current = false;
-            if (toast) startToastTimer();
-          }}
-          onFocusCapture={() => {
-            toastHoveredOrFocusedRef.current = true;
-            if (toastTimerRef.current !== null) {
-              window.clearTimeout(toastTimerRef.current);
-              toastTimerRef.current = null;
-            }
-          }}
-          onBlurCapture={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-              toastHoveredOrFocusedRef.current = false;
-              if (toast) startToastTimer();
-            }
-          }}
-          className={`fixed top-auto right-auto bottom-5 left-1/2 z-50 m-0 flex max-w-[min(92vw,32rem)] -translate-x-1/2 items-center gap-2.5 rounded-xl border border-slate-300 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg transition-opacity duration-200 motion-reduce:transition-none dark:border-[#2c364d] dark:bg-[#151b28] dark:text-slate-100 ${
-            toast ? 'pointer-events-auto opacity-100' : 'hidden pointer-events-none opacity-0'
-          }`}
-        >
-          <span className="min-w-0 whitespace-normal break-words">{toast}</span>
-          <button
-            type="button"
-            onClick={handleDismissToast}
-            aria-label="Dismiss notification"
-            className="inline-flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded-lg text-slate-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
+      <StudioNotifications {...notifications} />
     </div>
   );
 }

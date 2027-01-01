@@ -19,11 +19,9 @@ interface RecorderProps {
   activePlaybackTake: RecordingTake | null;
   recState: 'idle' | 'armed' | 'recording';
   isPlaying: boolean;
-  waitForNote: boolean;
   transportMs: number;
   playbackDurationMs: number;
   recordedEventCount: number;
-  onStartRecord: () => void;
   onStopRecord: () => void;
   onPlayTake: (take: RecordingTake, offsetMs?: number) => void;
   onSeekTake: (targetMs: number, fallbackTake?: RecordingTake | null) => void;
@@ -33,7 +31,31 @@ interface RecorderProps {
   onDeleteTake: (id: string) => void;
   onRenameTake: (id: string, name: string) => void;
   onDownloadMidi: (take: RecordingTake) => void;
-  onToggleWaitForNote: () => void;
+}
+
+export function RecordToggle({
+  state, onStart, onStop,
+}: {
+  state: RecorderProps['recState'];
+  onStart: () => void;
+  onStop: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={state === 'idle' ? onStart : onStop}
+      className={`inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-sm font-semibold transition-colors ${
+        state === 'recording'
+          ? 'border-rose-600 bg-rose-600 text-white'
+          : state === 'armed'
+            ? 'border-amber-400 bg-amber-50 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200'
+            : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200'
+      }`}
+    >
+      <Circle className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+      {state === 'recording' ? 'Stop Rec' : state === 'armed' ? 'Armed' : 'Record'}
+    </button>
+  );
 }
 
 export function Recorder({
@@ -42,11 +64,9 @@ export function Recorder({
   activePlaybackTake,
   recState,
   isPlaying,
-  waitForNote,
   transportMs,
   playbackDurationMs,
   recordedEventCount,
-  onStartRecord,
   onStopRecord,
   onPlayTake,
   onSeekTake,
@@ -56,7 +76,6 @@ export function Recorder({
   onDeleteTake,
   onRenameTake,
   onDownloadMidi,
-  onToggleWaitForNote,
 }: RecorderProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -104,100 +123,47 @@ export function Recorder({
       aria-label="Quick MIDI recorder and saved takes"
       className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
     >
-      <div>
-        <div className="mb-3.5 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Quick Record</h2>
-          <button
-            type="button"
-            onClick={onPlayDemo}
-            className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-sky-700 transition-colors hover:text-sky-800 dark:text-sky-400 dark:hover:text-sky-300"
-          >
-            <Music className="h-3.5 w-3.5" aria-hidden="true" />
-            Demo Etude
-          </button>
-        </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={handlePlayButton}
+          className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors ${
+            isPlaying
+              ? 'border-emerald-600 bg-emerald-600 text-white dark:border-emerald-400 dark:bg-emerald-500 dark:text-slate-950'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/35 dark:bg-emerald-500/10 dark:text-emerald-200 dark:hover:bg-emerald-500/20'
+          }`}
+        >
+          <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+          {isPlaying ? 'Playing' : selectedTake ? 'Play' : 'Demo'}
+        </button>
 
-        <div className="grid grid-cols-3 gap-2.5">
-          <button
-            type="button"
-            onClick={recState === 'idle' ? onStartRecord : onStopRecord}
-            className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors ${
-              recState === 'recording'
-                ? 'border-rose-600 bg-rose-600 text-white dark:border-rose-400'
-                : recState === 'armed'
-                  ? 'border-amber-400 bg-amber-50 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200'
-                  : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200 dark:hover:bg-rose-500/20'
-            }`}
-          >
-            <Circle
-              className={`h-3.5 w-3.5 ${recState === 'recording' ? 'fill-white' : 'fill-current'}`}
-              aria-hidden="true"
-            />
-            {recState === 'recording'
-              ? 'Stop Rec'
-              : recState === 'armed'
-                ? 'Armed'
-                : 'Record'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handlePlayButton}
-            className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors ${
-              isPlaying
-                ? 'border-emerald-600 bg-emerald-600 text-white dark:border-emerald-400 dark:bg-emerald-500 dark:text-slate-950'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/35 dark:bg-emerald-500/10 dark:text-emerald-200 dark:hover:bg-emerald-500/20'
-            }`}
-          >
-            <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            {isPlaying ? 'Playing' : selectedTake ? 'Play' : 'Demo'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleStopButton}
-            disabled={recState === 'idle' && !isPlaying}
-            className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-2.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#2a3347] dark:bg-[#181e2b] dark:text-slate-200 dark:hover:bg-[#222a3c]"
-          >
-            <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            Stop
-          </button>
-        </div>
-
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-baseline gap-2 font-mono tabular-nums">
-            <span className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              {formatTimeMs(clampedTransportMs)}
+        <button
+          type="button"
+          onClick={handleStopButton}
+          disabled={recState === 'idle' && !isPlaying}
+          className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-2.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#2a3347] dark:bg-[#181e2b] dark:text-slate-200 dark:hover:bg-[#222a3c]"
+        >
+          <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+          Stop
+        </button>
+        <div className="flex flex-wrap items-baseline gap-2 font-mono tabular-nums">
+          <span className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+            {formatTimeMs(clampedTransportMs)}
+          </span>
+          {scrubDurationMs > 0 && recState === 'idle' && (
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              / {formatTimeMs(scrubDurationMs)}
             </span>
-            {scrubDurationMs > 0 && recState === 'idle' && (
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                / {formatTimeMs(scrubDurationMs)}
-              </span>
-            )}
-            {recState === 'recording' && (
-              <span className="text-xs text-rose-600 dark:text-rose-300">
-                {recordedEventCount} ev
-              </span>
-            )}
-          </div>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={waitForNote}
-            onClick={onToggleWaitForNote}
-            className={`min-h-[36px] whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
-              waitForNote
-                ? 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-500/50 dark:bg-sky-500/15 dark:text-sky-200'
-                : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#0d1017] dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            Wait for Note: {waitForNote ? 'On' : 'Off'}
-          </button>
+          )}
+          {recState === 'recording' && (
+            <span className="text-xs text-rose-600 dark:text-rose-300">
+              {recordedEventCount} ev
+            </span>
+          )}
         </div>
 
         {/* Interactive Seekable Scrubber */}
-        <div className="mt-2.5">
+        <div className="min-w-0 basis-full sm:flex-1 sm:basis-48">
           <label htmlFor="recorder-scrubber" className="sr-only">
             Seek playback position
           </label>
@@ -243,6 +209,14 @@ export function Recorder({
             Local · .mid export
           </span>
         </summary>
+        <button
+          type="button"
+          onClick={onPlayDemo}
+          className="inline-flex min-h-11 items-center gap-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300"
+        >
+          <Music className="h-3.5 w-3.5" aria-hidden="true" />
+          Demo Etude
+        </button>
 
         <div className="mt-2.5">
           {takes.length === 0 ? (
