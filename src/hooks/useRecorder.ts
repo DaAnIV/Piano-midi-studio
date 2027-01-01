@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PedalFunction, RecordedMidiEvent, RecordingTake } from '../types/midi';
 import { createDemoEtude, exportTakeToSmf } from '../utils/midiProtocol';
-import { loadPersistedJson, savePersistedJson } from '../utils/studioStorage';
+import { useStoredCollection } from './useStoredCollection';
 
 const STORAGE_TAKES_KEY = 'concert_midi_studio_takes_v1';
 const IDB_TAKES_KEY = 'takes_v1';
@@ -23,54 +23,12 @@ export function useRecorder({
   onNotify,
   onLog,
 }: UseRecorderOptions) {
-  const [takes, setTakes] = useState<RecordingTake[]>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_TAKES_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as RecordingTake[];
-        return Array.isArray(parsed) ? parsed : [];
-      }
-    } catch {
-      // Ignore storage errors
-    }
-    return [];
-  });
-  const hydratedRef = useRef(false);
+  const storage = useStoredCollection<RecordingTake>(IDB_TAKES_KEY, STORAGE_TAKES_KEY);
+  const { items: takes, edit: setTakes } = storage;
   const takesRef = useRef(takes);
-  const onNotifyRef = useRef(onNotify);
-
-  useEffect(() => {
-    onNotifyRef.current = onNotify;
-  }, [onNotify]);
 
   useEffect(() => {
     takesRef.current = takes;
-  }, [takes]);
-
-  // Hydrate persisted takes from IndexedDB (and migrate legacy localStorage entry once)
-  useEffect(() => {
-    let cancelled = false;
-    void loadPersistedJson<RecordingTake[]>(IDB_TAKES_KEY, STORAGE_TAKES_KEY, []).then(
-      ({ status, value: stored }) => {
-        if (cancelled) return;
-        hydratedRef.current = status === 'committed' || status === 'missing';
-        if (!hydratedRef.current) onNotifyRef.current?.('Unable to load saved recordings');
-        if (Array.isArray(stored) && stored.length > 0) {
-          setTakes(stored);
-        }
-      }
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Persist takes to IndexedDB whenever they change after hydration
-  useEffect(() => {
-    if (!hydratedRef.current) return;
-    void savePersistedJson(IDB_TAKES_KEY, takes).then((status) => {
-      if (status !== 'committed') onNotifyRef.current?.('Unable to save recording — browser storage is full or blocked');
-    });
   }, [takes]);
 
   const [selectedTakeId, setSelectedTakeId] = useState<string | null>(null);
@@ -198,14 +156,13 @@ export function useRecorder({
       events: [...recEventsRef.current],
     };
 
-    hydratedRef.current = true;
     setTakes((prev) => [newTake, ...prev]);
     setSelectedTakeId(newTake.id);
     setPlaybackDurationMs(durationMs);
     setTransportMs(0);
-    onNotify?.(`Saved "${newTake.name}" (${newTake.events.length} events)`);
-    onLog?.('sys', `Saved recording: ${newTake.name} (${newTake.events.length} MIDI events)`);
-  }, [onLog, onNotify]);
+    onNotify?.(`Captured "${newTake.name}" (${newTake.events.length} events)`);
+    onLog?.('sys', `Captured recording: ${newTake.name} (${newTake.events.length} MIDI events)`);
+  }, [onLog, onNotify, setTakes]);
 
   const playTake = useCallback(
     (take: RecordingTake, startOffsetMs = 0) => {
@@ -321,7 +278,6 @@ export function useRecorder({
       if (activeTakeRef.current?.id === id) {
         stopPlayback();
       }
-      hydratedRef.current = true;
       setTakes((prev) => prev.filter((t) => t.id !== id));
       if (selectedTakeId === id) {
         setSelectedTakeId(null);
@@ -329,15 +285,14 @@ export function useRecorder({
       }
       onNotify?.('Take deleted');
     },
-    [onNotify, selectedTakeId, stopPlayback]
+    [onNotify, selectedTakeId, setTakes, stopPlayback]
   );
 
   const renameTake = useCallback((id: string, name: string) => {
     const trimmed = name.trim();
     if (!trimmed) return;
-    hydratedRef.current = true;
     setTakes((prev) => prev.map((t) => (t.id === id ? { ...t, name: trimmed } : t)));
-  }, []);
+  }, [setTakes]);
 
   const downloadTakeMidi = useCallback(
     (take: RecordingTake) => {
@@ -356,6 +311,7 @@ export function useRecorder({
   );
 
   return {
+    storage,
     takes,
     selectedTakeId,
     activePlaybackTake,

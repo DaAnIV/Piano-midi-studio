@@ -13,7 +13,7 @@ import type {
 } from '../types/training';
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
-import { loadPersistedJson, savePersistedJson } from '../utils/studioStorage';
+import { useStoredCollection } from './useStoredCollection';
 
 const STORAGE_PIECES_KEY = 'concert_midi_studio_training_pieces_v1';
 const STORAGE_HISTORY_KEY = 'concert_midi_studio_training_history_v1';
@@ -40,28 +40,6 @@ interface ChordStep {
   measure: number;
   beat: number;
   notes: ScoreNote[];
-}
-
-function loadUserPieces(): TrainingPiece[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_PIECES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as TrainingPiece[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function loadPracticeHistory(): PracticeRunRecord[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_HISTORY_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as PracticeRunRecord[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
 }
 
 function matchesHand(note: ScoreNote, filter: HandFilter): boolean {
@@ -139,44 +117,10 @@ export function useTrainingSession({
   onStopScheduledNotes,
   onNotify,
 }: UseTrainingSessionOptions) {
-  const [userPieces, setUserPieces] = useState<TrainingPiece[]>(loadUserPieces);
-  const [history, setHistory] = useState<PracticeRunRecord[]>(loadPracticeHistory);
-  const piecesHydratedRef = useRef(false);
-  const historyHydratedRef = useRef(false);
-  const onNotifyRef = useRef(onNotify);
-  useEffect(() => {
-    onNotifyRef.current = onNotify;
-  }, [onNotify]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void loadPersistedJson<TrainingPiece[]>(IDB_PIECES_KEY, STORAGE_PIECES_KEY, []).then(
-      ({ status, value: stored }) => {
-        if (cancelled) return;
-        piecesHydratedRef.current = status === 'committed' || status === 'missing';
-        if (!piecesHydratedRef.current) onNotifyRef.current('Unable to load saved sheet library');
-        if (Array.isArray(stored) && stored.length > 0) {
-          setUserPieces(stored);
-          setSelectedPieceId((curr) =>
-            curr === STARTER_TRAINING_PIECES[0].id ? stored[0].id : curr
-          );
-        }
-      }
-    );
-    void loadPersistedJson<PracticeRunRecord[]>(IDB_HISTORY_KEY, STORAGE_HISTORY_KEY, []).then(
-      ({ status, value: stored }) => {
-        if (cancelled) return;
-        historyHydratedRef.current = status === 'committed' || status === 'missing';
-        if (!historyHydratedRef.current) onNotifyRef.current('Unable to load saved practice history');
-        if (Array.isArray(stored) && stored.length > 0) {
-          setHistory(stored);
-        }
-      }
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const pieceStorage = useStoredCollection<TrainingPiece>(IDB_PIECES_KEY, STORAGE_PIECES_KEY, 24);
+  const historyStorage = useStoredCollection<PracticeRunRecord>(IDB_HISTORY_KEY, STORAGE_HISTORY_KEY, 50);
+  const { items: userPieces, edit: setUserPieces, hydrated: piecesHydrated } = pieceStorage;
+  const { items: history, edit: setHistory } = historyStorage;
 
   const pieces = useMemo<TrainingPiece[]>(
     () => [...userPieces, ...STARTER_TRAINING_PIECES],
@@ -186,6 +130,16 @@ export function useTrainingSession({
   const [selectedPieceId, setSelectedPieceId] = useState<string>(
     () => userPieces[0]?.id ?? STARTER_TRAINING_PIECES[0].id
   );
+
+  const selectedHydratedDefault = useRef(false);
+  const firstUserPieceId = userPieces[0]?.id;
+  useEffect(() => {
+    if (!piecesHydrated || selectedHydratedDefault.current) return;
+    selectedHydratedDefault.current = true;
+    if (firstUserPieceId) {
+      setSelectedPieceId((current) => current === STARTER_TRAINING_PIECES[0].id ? firstUserPieceId : current);
+    }
+  }, [firstUserPieceId, piecesHydrated]);
 
   const activePiece = useMemo<TrainingPiece>(
     () => pieces.find((p) => p.id === selectedPieceId) ?? pieces[0],
@@ -259,22 +213,6 @@ export function useTrainingSession({
   useEffect(() => {
     pieceRef.current = activePiece;
   }, [activePiece]);
-
-  // Persist user pieces to IndexedDB
-  useEffect(() => {
-    if (!piecesHydratedRef.current) return;
-    void savePersistedJson(IDB_PIECES_KEY, userPieces.slice(0, 24)).then((status) => {
-      if (status !== 'committed') onNotifyRef.current('Unable to save sheet library — browser storage is full or blocked');
-    });
-  }, [userPieces]);
-
-  // Persist practice history to IndexedDB
-  useEffect(() => {
-    if (!historyHydratedRef.current) return;
-    void savePersistedJson(IDB_HISTORY_KEY, history.slice(0, 50)).then((status) => {
-      if (status !== 'committed') onNotifyRef.current('Unable to save practice history — browser storage is full or blocked');
-    });
-  }, [history]);
 
   // Cleanup timers and rAF on unmount
   useEffect(() => {
@@ -434,8 +372,8 @@ export function useTrainingSession({
     };
 
     setLastRunReport(record);
-    setHistory((prev) => [record, ...prev].slice(0, 50));
-  }, [clearFlowSettleTimer, onStopScheduledNotes, stopRaf]);
+    setHistory((prev) => [record, ...prev]);
+  }, [clearFlowSettleTimer, onStopScheduledNotes, setHistory, stopRaf]);
 
   const startTempoLoop = useCallback(
     (startBeat: number, withCountIn: boolean) => {
@@ -1208,7 +1146,7 @@ export function useTrainingSession({
 
   const addPiece = useCallback(
     (piece: TrainingPiece) => {
-      setUserPieces((prev) => [piece, ...prev.filter((p) => p.id !== piece.id)].slice(0, 24));
+      setUserPieces((prev) => [piece, ...prev.filter((p) => p.id !== piece.id)]);
       setSelectedPieceId(piece.id);
       stopRaf();
       clearFlowSettleTimer();
@@ -1250,20 +1188,25 @@ export function useTrainingSession({
       setActiveStepIndex(0);
       setPlayheadBeat(0);
     },
-    [clearFlowSettleTimer, onStopScheduledNotes, stopRaf]
+    [clearFlowSettleTimer, onStopScheduledNotes, setUserPieces, stopRaf]
   );
 
   const deletePiece = useCallback(
     (pieceId: string) => {
-      void deleteRawMusicXml(pieceId);
-      setUserPieces((prev) => prev.filter((p) => p.id !== pieceId));
+      setUserPieces((prev) => prev.filter((p) => p.id !== pieceId), (saved) => {
+        if (!saved.some((piece) => piece.id === pieceId)) {
+          void deleteRawMusicXml(pieceId).then((status) => {
+            if (status === 'failed') onNotify('Unable to remove the original MusicXML file from storage');
+          });
+        }
+      });
       setHistory((prev) => prev.filter((h) => h.pieceId !== pieceId));
       if (selectedPieceId === pieceId) {
         selectPiece(STARTER_TRAINING_PIECES[0].id);
       }
       onNotify('Removed sheet from library');
     },
-    [onNotify, selectPiece, selectedPieceId]
+    [onNotify, selectPiece, selectedPieceId, setHistory, setUserPieces]
   );
 
   // Quick-Fix inline editing (automatically clones a starter piece into userPieces if edited)
@@ -1286,15 +1229,12 @@ export function useTrainingSession({
         setSelectedPieceId(cloned.id);
       }
     },
-    [userPieces]
+    [setUserPieces, userPieces]
   );
 
   const updateNoteInActivePiece = useCallback(
     (noteId: string, partial: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>>) => {
       mutateActivePiece((p) => {
-        if (p.hasRawMusicXml) {
-          void deleteRawMusicXml(p.id);
-        }
         return {
           ...p,
           hasRawMusicXml: false,
@@ -1321,9 +1261,6 @@ export function useTrainingSession({
   const deleteNoteInActivePiece = useCallback(
     (noteId: string) => {
       mutateActivePiece((p) => {
-        if (p.hasRawMusicXml) {
-          void deleteRawMusicXml(p.id);
-        }
         return {
           ...p,
           hasRawMusicXml: false,
@@ -1439,7 +1376,7 @@ export function useTrainingSession({
     setHistory((prev) => prev.filter((h) => h.pieceId !== activePiece.id));
     setLastRunReport(null);
     onNotify('Cleared practice history for this piece');
-  }, [activePiece.id, onNotify]);
+  }, [activePiece.id, onNotify, setHistory]);
 
   // Compute live keyboard guide highlights (shifted by active transposeSemitones)
   const pianoGuideState = useMemo<PianoGuideState>(() => {
@@ -1581,6 +1518,8 @@ export function useTrainingSession({
       );
 
   return {
+    pieceStorage,
+    historyStorage,
     pieces,
     userPieces,
     activePiece,

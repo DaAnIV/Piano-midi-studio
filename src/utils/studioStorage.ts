@@ -1,7 +1,6 @@
 import { createStore, get, set, update } from 'idb-keyval';
 
 const store = createStore('concert_midi_studio_data_v1', 'kv');
-const pending = new Map<string, unknown>();
 
 export type StorageWrite = 'committed' | 'memory-only' | 'failed';
 
@@ -10,10 +9,8 @@ export type StorageRead<T> =
   | { status: 'failed'; value: T; error: unknown };
 
 export async function savePersistedJson<T>(key: string, value: T): Promise<StorageWrite> {
-  pending.set(key, value);
   try {
     await set(key, value, store);
-    if (pending.get(key) === value) pending.delete(key);
     return 'committed';
   } catch {
     return 'memory-only';
@@ -36,10 +33,9 @@ export async function loadPersistedJson<T>(
     } catch {
       // The database failure is already reported below.
     }
-    return { status: 'failed', value: (pending.get(key) as T | undefined) ?? value, error };
+    return { status: 'failed', value, error };
   }
 
-  if (pending.has(key)) return { status: 'memory-only', value: pending.get(key) as T };
   if (stored !== undefined) return { status: 'committed', value: stored };
 
   let raw: string | null;

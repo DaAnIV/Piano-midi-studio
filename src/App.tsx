@@ -21,6 +21,7 @@ import {
   useDualPedals,
 } from './hooks/useDualPedals';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { StorageWarning } from './components/StorageWarning';
 import { useRecorder } from './hooks/useRecorder';
 import { useTrainingSession } from './hooks/useTrainingSession';
 import { useVisualKeyboard } from './hooks/useVisualKeyboard';
@@ -1335,6 +1336,21 @@ export default function App() {
       />
 
       <main className="mx-auto flex max-w-[1220px] flex-col gap-4 px-3 py-4 pb-16 sm:gap-5 sm:px-6 sm:py-5">
+        <StorageWarning
+          affected={[
+            recorder.storage.error && 'recordings',
+            training.pieceStorage.error && 'scores',
+            training.historyStorage.error && 'practice history',
+          ].filter((label): label is string => Boolean(label))}
+          retry={() => {
+            if (recorder.storage.error) void recorder.storage.retry();
+            if (training.pieceStorage.error) void training.pieceStorage.retry();
+            if (training.historyStorage.error) void training.historyStorage.retry();
+          }}
+          takes={recorder.takes}
+          scores={training.pieceStorage.items}
+          history={training.historyStorage.items}
+        />
         {activeView === 'play' ? (
           <>
             {/* 1. Compact Mode Selector, Connected Piano Name, Sound Output & Theme Toggle */}
