@@ -79,6 +79,8 @@ interface TrainingViewProps {
     partial: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>>
   ) => void;
   onDeleteNote: (noteId: string) => void;
+  onUndoScoreEdit: () => void;
+  onRestoreScore: () => void;
   onUpdatePieceBpm: (bpm: number) => void;
   onStartListenPlayback: (fromMeasure?: number) => void;
   onStopListenPlayback: () => void;
@@ -141,6 +143,8 @@ export function TrainingView({
   onUpdatePracticeSettings,
   onUpdateNote,
   onDeleteNote,
+  onUndoScoreEdit,
+  onRestoreScore,
   onUpdatePieceBpm,
   onStartListenPlayback,
   onStopListenPlayback,
@@ -1308,6 +1312,8 @@ export function TrainingView({
         }
         onUpdateNote={onUpdateNote}
         onDeleteNote={onDeleteNote}
+        onUndoScoreEdit={onUndoScoreEdit}
+        onRestoreScore={onRestoreScore}
         onAuditionNote={onAuditionNote}
       />
 

@@ -31,6 +31,12 @@ export interface KeySignatureChange {
   fifths: number;
 }
 
+export type ScoreEdit =
+  | { kind: 'note'; noteId: string; changes: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>> }
+  | { kind: 'delete'; noteId: string }
+  | { kind: 'tempo'; bpm: number }
+  | { kind: 'restore' };
+
 export interface TrainingPiece {
   id: string;
   title: string;
@@ -49,6 +55,8 @@ export interface TrainingPiece {
   createdAt: number;
   lastOpenedAt?: number;
   archivedAt?: number;
+  /** Replay edits over the original notes. A restore marker starts from the original again. */
+  scoreEdits?: ScoreEdit[];
   /** True when unmodified original MusicXML/MXL text is cached in IndexedDB for native OSMD engraving */
   hasRawMusicXml?: boolean;
 }

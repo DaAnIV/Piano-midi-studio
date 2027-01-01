@@ -7,6 +7,7 @@ import type {
   PracticeFinishReason,
   PracticeRunRecord,
   PracticeSettings,
+  ScoreEdit,
   ScoreNote,
   StepOutcomeSummary,
   TrainingError,
@@ -15,6 +16,7 @@ import type {
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
 import { clampPracticeBeat, loadActiveScore, loadPracticePositions, storeActiveScore, storePracticePositions } from '../utils/practicePosition';
+import { appendScoreEdit, applyScoreEdits, undoScoreEdit, type NoteChanges } from '../utils/scoreEdits';
 import { matchPracticeOnset } from '../utils/practiceMatching';
 import { gradePracticePass } from '../utils/practiceGrading';
 import { emitPracticeTicks, PracticeClock } from '../utils/practiceClock';
@@ -136,7 +138,8 @@ export function useTrainingSession({
   const pieceStorage = useStoredCollection<TrainingPiece>(IDB_PIECES_KEY, STORAGE_PIECES_KEY);
   const historyStorage = useStoredCollection<PracticeRunRecord>(IDB_HISTORY_KEY, STORAGE_HISTORY_KEY, 50);
   const { items: libraryScores, edit: setUserPieces, hydrated: piecesHydrated } = pieceStorage;
-  const userPieces = useMemo(() => libraryScores.filter((piece) => !piece.archivedAt), [libraryScores]);
+  const workingLibrary = useMemo(() => libraryScores.map(applyScoreEdits), [libraryScores]);
+  const userPieces = useMemo(() => workingLibrary.filter((piece) => !piece.archivedAt), [workingLibrary]);
   const { items: history, edit: setHistory } = historyStorage;
 
   const pieces = useMemo<TrainingPiece[]>(
@@ -1333,76 +1336,72 @@ export function useTrainingSession({
     startPractice(fromBeginning ? 1 : undefined);
   }, [selectPiece, startPractice]);
 
-  // Quick-Fix inline editing (automatically clones a starter piece into userPieces if edited)
-  const mutateActivePiece = useCallback(
-    (updater: (piece: TrainingPiece) => TrainingPiece) => {
-      const current = pieceRef.current;
-      const isUserPiece = userPieces.some((p) => p.id === current.id);
-      if (isUserPiece) {
-        setUserPieces((prev) => prev.map((p) => (p.id === current.id ? updater(p) : p)));
-      } else {
-        const cloned = updater({
-          ...current,
-          id: `custom-${Date.now()}`,
-          title: `${current.title} (Edited)`,
-          sourceType: 'musicxml',
-          hasRawMusicXml: false,
-          createdAt: Date.now(),
-        });
-        setUserPieces((prev) => [cloned, ...prev]);
-        setSelectedPieceId(cloned.id);
-        storeActiveScore(cloned.id);
-      }
-    },
-    [setUserPieces, userPieces]
-  );
+  const stopBeforeScoreEdit = useCallback(() => {
+    if (isPracticingRef.current) finalizeRun('interrupted');
+    else stopListenPlayback();
+    noteStatusesRef.current = {};
+    setNoteStatuses({});
+    liveErrorsRef.current = [];
+    setLiveErrors([]);
+    setLastStepOutcome(null);
+  }, [finalizeRun, stopListenPlayback]);
 
-  const updateNoteInActivePiece = useCallback(
-    (noteId: string, partial: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>>) => {
-      mutateActivePiece((p) => {
-        return {
-          ...p,
-          hasRawMusicXml: false,
-          notes: p.notes
-            .map((n) =>
-              n.id === noteId
-                ? {
-                    ...n,
-                    ...partial,
-                    midi:
-                      partial.midi !== undefined
-                        ? Math.max(21, Math.min(108, partial.midi))
-                        : n.midi,
-                  }
-                : n
-            )
-            .sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi),
-        };
-      });
-    },
-    [mutateActivePiece]
-  );
+  const applyEdit = useCallback((edit: ScoreEdit) => {
+    const current = pieceRef.current;
+    stopBeforeScoreEdit();
+    if (userPieces.some((piece) => piece.id === current.id)) {
+      setUserPieces((previous) => previous.map((piece) =>
+        piece.id === current.id ? appendScoreEdit(piece, edit) : piece
+      ));
+    } else {
+      const now = Date.now();
+      const edited = appendScoreEdit({
+        ...current,
+        id: `custom-${crypto.randomUUID()}`,
+        title: `${current.title} (Edited)`,
+        sourceType: 'musicxml',
+        createdAt: now,
+        lastOpenedAt: now,
+      }, edit);
+      setUserPieces((previous) => [edited, ...previous]);
+      setSelectedPieceId(edited.id);
+      storeActiveScore(edited.id);
+    }
+  }, [setUserPieces, stopBeforeScoreEdit, userPieces]);
 
-  const deleteNoteInActivePiece = useCallback(
-    (noteId: string) => {
-      mutateActivePiece((p) => {
-        return {
-          ...p,
-          hasRawMusicXml: false,
-          notes: p.notes.filter((n) => n.id !== noteId),
-        };
-      });
-    },
-    [mutateActivePiece]
-  );
+  const updateNoteInActivePiece = useCallback((noteId: string, partial: NoteChanges) => {
+    const note = pieceRef.current.notes.find((entry) => entry.id === noteId);
+    if (!note) return;
+    const changes = {
+      ...partial,
+      ...(partial.midi === undefined ? {} : { midi: clampMidi(partial.midi) }),
+    };
+    if (Object.entries(changes).every(([key, value]) => note[key as keyof NoteChanges] === value)) return;
+    applyEdit({ kind: 'note', noteId, changes });
+  }, [applyEdit]);
 
-  const updateActivePieceBpm = useCallback(
-    (bpm: number) => {
-      const clamped = Math.max(36, Math.min(220, Math.round(bpm)));
-      mutateActivePiece((p) => ({ ...p, bpm: clamped }));
-    },
-    [mutateActivePiece]
-  );
+  const deleteNoteInActivePiece = useCallback((noteId: string) => {
+    if (pieceRef.current.notes.some((note) => note.id === noteId)) applyEdit({ kind: 'delete', noteId });
+  }, [applyEdit]);
+
+  const updateActivePieceBpm = useCallback((bpm: number) => {
+    const clamped = Math.max(36, Math.min(220, Math.round(bpm)));
+    if (clamped !== pieceRef.current.bpm) applyEdit({ kind: 'tempo', bpm: clamped });
+  }, [applyEdit]);
+
+  const undoActiveScoreEdit = useCallback(() => {
+    const current = pieceRef.current;
+    if (!current.scoreEdits?.length) return;
+    stopBeforeScoreEdit();
+    setUserPieces((previous) => previous.map((piece) =>
+      piece.id === current.id ? undoScoreEdit(piece) : piece
+    ));
+  }, [setUserPieces, stopBeforeScoreEdit]);
+
+  const restoreActiveScore = useCallback(() => {
+    const edits = pieceRef.current.scoreEdits;
+    if (edits?.length && edits.at(-1)?.kind !== 'restore') applyEdit({ kind: 'restore' });
+  }, [applyEdit]);
 
   const updatePracticeSettings = useCallback(
     (partial: Partial<PracticeSettings>) => {
@@ -1641,7 +1640,7 @@ export function useTrainingSession({
   return {
     pieceStorage,
     historyStorage,
-    libraryScores,
+    libraryScores: workingLibrary,
     archiveScore,
     openLibraryScore,
     getResumeBeat: (id: string) => positions.current.get(id) ?? 0,
@@ -1669,6 +1668,8 @@ export function useTrainingSession({
     updatePracticeSettings,
     updateNoteInActivePiece,
     deleteNoteInActivePiece,
+    undoActiveScoreEdit,
+    restoreActiveScore,
     updateActivePieceBpm,
     startListenPlayback,
     stopListenPlayback,

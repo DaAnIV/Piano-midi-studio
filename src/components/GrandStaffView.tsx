@@ -92,6 +92,8 @@ interface GrandStaffViewProps {
     partial: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>>
   ) => void;
   onDeleteNote: (noteId: string) => void;
+  onUndoScoreEdit: () => void;
+  onRestoreScore: () => void;
   onAuditionNote: (midi: number) => void;
 }
 
@@ -238,6 +240,8 @@ export function GrandStaffView({
   onChangeTranspose,
   onUpdateNote,
   onDeleteNote,
+  onUndoScoreEdit,
+  onRestoreScore,
   onAuditionNote,
 }: GrandStaffViewProps) {
   const containerRef = useRef<HTMLElement | null>(null);
@@ -400,7 +404,7 @@ export function GrandStaffView({
     let hash = piece.notes.length * 31 + piece.bpm * 7 + piece.totalMeasures * 13;
     for (let i = 0; i < piece.notes.length; i++) {
       const n = piece.notes[i];
-      hash = (hash * 33 + n.midi + (n.hand === 'rh' ? 1 : 2) * 19 + Math.round(n.startBeat * 8)) >>> 0;
+      hash = (hash * 33 + n.midi + (n.hand === 'rh' ? 1 : 2) * 19 + Math.round(n.startBeat * 8) + Math.round(n.durationBeats * 1024)) >>> 0;
     }
     return `${piece.id}|${piece.hasRawMusicXml ? 'raw' : 'gen'}|${piece.title}|${hash}`;
   }, [piece]);
@@ -2019,6 +2023,27 @@ export function GrandStaffView({
           </div>
         )}
       </div>
+
+      {Boolean(piece.scoreEdits?.length) && (
+        <div className="flex flex-wrap items-center gap-2 px-3 py-1.5">
+          <button
+            type="button"
+            onClick={onUndoScoreEdit}
+            className="min-h-11 rounded-xl border border-slate-300 px-3 text-xs font-semibold dark:border-slate-600"
+          >
+            Undo edit
+          </button>
+          {piece.scoreEdits?.at(-1)?.kind !== 'restore' && (
+            <button
+              type="button"
+              onClick={onRestoreScore}
+              className="min-h-11 rounded-xl border border-slate-300 px-3 text-xs font-semibold dark:border-slate-600"
+            >
+              Restore original
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Edit Sheet Mode Prompt (when Edit Sheet is on and no notehead is selected yet) */}
       {isEditMode && !selectedNote && !isLoadingScore && (

@@ -1563,6 +1563,8 @@ export default function App() {
               onUpdatePracticeSettings={training.updatePracticeSettings}
               onUpdateNote={training.updateNoteInActivePiece}
               onDeleteNote={training.deleteNoteInActivePiece}
+              onUndoScoreEdit={training.undoActiveScoreEdit}
+              onRestoreScore={training.restoreActiveScore}
               onUpdatePieceBpm={training.updateActivePieceBpm}
               onStartListenPlayback={(fromMeasure) => {
                 audio.ensureAudioReady();
