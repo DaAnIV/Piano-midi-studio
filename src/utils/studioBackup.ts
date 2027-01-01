@@ -104,6 +104,14 @@ const history: Validator = (value) => matches(value, {
     beat: positive, expectedMidi: list(midi), hand: handFilter, timestampMs: nonnegative,
   }, { playedMidi: midi, timingDeltaMs: finite })),
 }, {
+  measureSummaries: list((row) => matches(row, {
+    measure: measureNumber, hand: handFilter, correct: count, timing: count, missed: count, wrong: count,
+  })),
+  activeDays: list((entry) => matches(entry, {
+    day: (value) => text(value) && /^\d{4}-\d{2}-\d{2}$/.test(String(value)),
+    milliseconds: nonnegative,
+  })),
+  detailsPruned: flag,
   attemptedNotes: count, attemptedTargetIds: list(id), sessionId: id, passNumber: count,
   startTempoScale: positive, finishReason: oneOf('completed', 'loop', 'stopped', 'interrupted'),
 });

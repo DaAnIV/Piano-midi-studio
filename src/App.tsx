@@ -1424,6 +1424,7 @@ export default function App() {
               liveStepFeedback={training.liveStepFeedback}
               lastRunReport={training.lastRunReport}
               pieceHistory={training.pieceHistory}
+              practiceHistory={training.history}
               pianoGuideState={training.pianoGuideState}
               onEnableAudio={handleEnableDeviceAudio}
               onChangePlaybackTarget={handleChangeTrainingPlaybackTarget}

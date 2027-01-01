@@ -1,3 +1,5 @@
+import { usePracticeHistory } from './usePracticeHistory';
+import { createPracticeDuration } from '../utils/practiceProgress';
 import { buildSteps, CHORD_GROUP_TOLERANCE_BEATS, type ChordStep } from '../utils/scoreOnsets';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -27,9 +29,7 @@ import { useStoredCollection } from './useStoredCollection';
 import type { DeletionQueue } from './useDeletionQueue';
 
 const STORAGE_PIECES_KEY = 'concert_midi_studio_training_pieces_v1';
-const STORAGE_HISTORY_KEY = 'concert_midi_studio_training_history_v1';
 const IDB_PIECES_KEY = 'training_pieces_v1';
-const IDB_HISTORY_KEY = 'training_history_v1';
 
 function clampMidi(midi: number): number {
   return Math.max(21, Math.min(108, Math.round(midi)));
@@ -118,7 +118,8 @@ export function useTrainingSession({
   onNotify,
 }: UseTrainingSessionOptions) {
   const pieceStorage = useStoredCollection<TrainingPiece>(IDB_PIECES_KEY, STORAGE_PIECES_KEY);
-  const historyStorage = useStoredCollection<PracticeRunRecord>(IDB_HISTORY_KEY, STORAGE_HISTORY_KEY);
+  const { storage: historyStorage, addPass } = usePracticeHistory();
+  const [activeDuration] = useState(createPracticeDuration);
   const { items: storedPieces, edit: setUserPieces, hydrated: piecesHydrated } = pieceStorage;
   const removedScores = useMemo(() => new Set(entries.filter((entry) => entry.kind === 'score').map((entry) => entry.id)), [entries]);
   const libraryScores = useMemo(() => storedPieces.filter((piece) => !removedScores.has(piece.id)), [removedScores, storedPieces]);
@@ -371,13 +372,14 @@ export function useTrainingSession({
     if ((!isPlayingPieceRef.current && !isPracticingRef.current) || pausedAtRef.current !== null) return;
     const beat = currentPosition();
     pausedAtRef.current = performance.now();
+    activeDuration.pause();
     setIsPaused(true);
     setPlayheadBeat(beat);
     rememberPosition(beat);
     stopRaf();
     clearFlowSettleTimer();
     onStopScheduledNotes();
-  }, [clearFlowSettleTimer, currentPosition, onStopScheduledNotes, rememberPosition, stopRaf]);
+  }, [activeDuration, clearFlowSettleTimer, currentPosition, onStopScheduledNotes, rememberPosition, stopRaf]);
 
   const togglePause = useCallback(() => {
     if (!isPlayingPieceRef.current && !isPracticingRef.current) return;
@@ -385,11 +387,12 @@ export function useTrainingSession({
     if (pausedAtRef.current !== null) {
       practiceClockRef.current?.shiftTime(now - pausedAtRef.current);
       pausedAtRef.current = null;
+      if (isPracticingRef.current) activeDuration.start();
       setIsPaused(false);
       lastAcceptedPitchAtRef.current.clear();
       if (resumeFrameRef.current) rafRef.current = requestAnimationFrame(resumeFrameRef.current);
     } else pauseTransport();
-  }, [pauseTransport]);
+  }, [activeDuration, pauseTransport]);
 
   const stopListenPlayback = useCallback(() => {
     if (isPlayingPieceRef.current) {
@@ -453,6 +456,7 @@ export function useTrainingSession({
       pieceId: attempt.piece.id,
       pieceTitle: attempt.piece.title,
       completedAt: Date.now(),
+      activeDays: activeDuration.take(),
       mode: attempt.settings.mode,
       handFilter: attempt.settings.handFilter,
       startTempoScale: attempt.settings.tempoScale,
@@ -463,12 +467,13 @@ export function useTrainingSession({
 
     if (record) {
       setLastRunReport(record);
-      setHistory((prev) => [record, ...prev.filter((pass) => pass.id !== record.id)]);
+      addPass(record);
     }
-  }, [setHistory, updateTempoTargets]);
+  }, [activeDuration, addPass, updateTempoTargets]);
 
   const prepareNextPass = useCallback(() => {
     savePracticePass('loop');
+    activeDuration.start();
     const attempt = attemptRef.current;
     if (attempt) {
       const settings = settingsRef.current;
@@ -486,10 +491,11 @@ export function useTrainingSession({
     liveErrorsRef.current = [];
     setLiveErrors([]);
     setLastStepOutcome(null);
-  }, [savePracticePass]);
+  }, [activeDuration, savePracticePass]);
 
   const finalizeRun = useCallback((reason?: PracticeFinishReason) => {
     if (reason) savePracticePass(reason);
+    else activeDuration.take();
     if (reason !== 'completed' && isPracticingRef.current) rememberPosition(currentPosition());
     clearPausedState();
     attemptRef.current = null;
@@ -503,7 +509,7 @@ export function useTrainingSession({
     wrongMidiOnStepRef.current = [];
     setWrongMidiOnStep([]);
     onStopScheduledNotes();
-  }, [clearFlowSettleTimer, clearPausedState, currentPosition, onStopScheduledNotes, rememberPosition, savePracticePass, stopRaf]);
+  }, [activeDuration, clearFlowSettleTimer, clearPausedState, currentPosition, onStopScheduledNotes, rememberPosition, savePracticePass, stopRaf]);
 
   const startTempoLoop = useCallback(
     (startBeat: number, withCountIn: boolean) => {
@@ -785,6 +791,7 @@ export function useTrainingSession({
 
       setIsPracticing(true);
       isPracticingRef.current = true;
+      activeDuration.start();
 
       if (s.mode === 'wait') {
         const firstStep = scope.steps[initialStepIdx];
@@ -795,7 +802,7 @@ export function useTrainingSession({
         startTempoLoop(startBeat, true);
       }
     },
-    [clearFlowSettleTimer, clearPausedState, finalizeRun, onNotify, onStopScheduledNotes, rememberPosition, startTempoLoop, stopRaf]
+    [activeDuration, clearFlowSettleTimer, clearPausedState, finalizeRun, onNotify, onStopScheduledNotes, rememberPosition, startTempoLoop, stopRaf]
   );
 
   const stopPractice = useCallback(

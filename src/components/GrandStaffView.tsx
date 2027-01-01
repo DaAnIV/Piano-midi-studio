@@ -1,3 +1,5 @@
+import type { PracticeMeasureSummary } from '../types/training';
+import { practiceMeasureAccuracy } from '../utils/practiceProgress';
 import { StandInkLayer } from './StandInkLayer';
 import type { StandInk } from '../hooks/useStandInk';
 import { PracticeToolbar } from './PracticeToolbar';
@@ -62,6 +64,8 @@ export interface StandScoreReader {
 
 interface GrandStaffViewProps {
   standInk?: StandInk;
+  heatmap?: PracticeMeasureSummary[];
+  reviewMeasure?: number;
   reading?: {
     zoom: number;
     reader: RefObject<StandScoreReader | null>;
@@ -222,6 +226,8 @@ function styleVexFlowNoteGroup(
 
 export function GrandStaffView({
   standInk,
+  heatmap,
+  reviewMeasure,
   reading,
   piece,
   compactPractice,
@@ -1257,6 +1263,7 @@ export function GrandStaffView({
     osmd.renderRemaining();
   }, []);
 
+  const heatmapByMeasure = useMemo(() => new Map(heatmap?.map(row => [row.measure, row])), [heatmap]);
   const isDark = theme === 'dark';
   const effectiveBpm = Math.round(piece.bpm * tempoScale);
 
@@ -1969,6 +1976,24 @@ export function GrandStaffView({
                 <StandInkLayer ink={standInk} anchor={{ kind: 'measure', number: box.measureNum }} />
               </div>
             ))}
+
+          {!reading && !isLoadingScore && measureBoxes.map(box => {
+            const row = heatmapByMeasure.get(box.measureNum);
+            const selected = box.measureNum === reviewMeasure;
+            if (!row && !selected) return null;
+            const accuracy = row ? practiceMeasureAccuracy(row) : undefined;
+            return (
+              <div key={box.measureNum}
+                aria-hidden="true"
+                data-heatmap-measure={box.measureNum}
+                data-heatmap-selected={selected || undefined}
+                data-heatmap-accuracy={accuracy}
+                className={`pointer-events-none absolute rounded-md border-2 ${selected ? 'border-sky-600' : 'border-transparent'} ${accuracy === undefined
+                  ? '' : accuracy < 65 ? 'bg-rose-500/20' : accuracy < 90 ? 'bg-amber-500/15' : 'bg-emerald-500/15'}`}
+                style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
+              />
+            );
+          })}
 
           {/* 1. Active A–B Section Highlight Bands */}
           {!isLoadingScore &&

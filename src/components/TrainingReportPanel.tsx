@@ -1,3 +1,4 @@
+import type { MeasureReview } from './PracticeProgressPanel';
 import { groupPracticeErrors } from '../utils/practiceErrorGroups';
 import { useMemo, useState } from 'react';
 import { Repeat, Trash2 } from 'lucide-react';
@@ -14,6 +15,8 @@ interface TrainingReportPanelProps {
   liveErrors: TrainingError[];
   isPracticing: boolean;
   pieceHistory: PracticeRunRecord[];
+  measureReview?: MeasureReview | null;
+  onClearMeasureReview?: () => void;
   onLoopProblemMeasures: (startMeasure: number, endMeasure: number) => void;
   onClearHistory: () => void;
 }
@@ -60,6 +63,8 @@ export function TrainingReportPanel({
   liveErrors,
   isPracticing,
   pieceHistory,
+  measureReview,
+  onClearMeasureReview,
   onLoopProblemMeasures,
   onClearHistory,
 }: TrainingReportPanelProps) {
@@ -92,7 +97,7 @@ export function TrainingReportPanel({
     ? summarizePracticeSession(pieceHistory.filter((run) => run.sessionId === inspectedRun.sessionId))
     : null;
 
-  const activeErrors = isPracticing ? liveErrors : inspectedRun?.errors ?? [];
+  const activeErrors = isPracticing ? liveErrors : measureReview?.events ?? inspectedRun?.errors ?? [];
 
   const filteredErrors = useMemo(() => {
     if (errorFilter === 'all') return activeErrors;
@@ -283,11 +288,22 @@ export function TrainingReportPanel({
           </div>
         )}
 
+        {!isPracticing && measureReview && (
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+            <span>Review measure {measureReview.measure}</span>
+            <button type="button" className="min-h-11 text-xs underline" onClick={onClearMeasureReview}>Clear measure review</button>
+          </div>
+        )}
+        {inspectedRun?.detailsPruned && !measureReview && (
+          <p className="mb-2 text-xs">This pass retains its summary. The individual events have expired.</p>
+        )}
         {/* Recorded Error List */}
         {filteredErrors.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-xs text-slate-500 dark:border-[#232b3d] dark:bg-[#0d1017]/60 dark:text-slate-400">
             {isPracticing
               ? 'Clean run so far — no errors recorded.'
+              : measureReview ? 'No individual error events are available for this measure.'
+              : inspectedRun?.detailsPruned ? 'Only summary data is available for this pass.'
               : inspectedRun
                 ? activeErrors.length === 0
                   ? (finished ? 'No errors in this completed passage.' : 'No errors on the notes attempted.')

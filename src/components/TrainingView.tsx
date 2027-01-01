@@ -25,6 +25,7 @@ import type {
   NoteGradeStatus,
   PianoGuideState,
   PracticeRunRecord,
+  PracticeMeasureSummary,
   PracticeSettings,
   ScoreNote,
   TrainingError,
@@ -40,6 +41,7 @@ import {
   parseMxlFileWithRaw,
 } from '../utils/sheetParsers';
 import { GrandStaffView, type StandScoreReader } from './GrandStaffView';
+import { PracticeProgressPanel, type MeasureReview } from './PracticeProgressPanel';
 import { PracticeKeyboardGuide } from './PracticeKeyboardGuide';
 import { PracticeToolbar } from './PracticeToolbar';
 import { MusicStand, type MusicStandProps } from './MusicStand';
@@ -85,6 +87,7 @@ interface TrainingViewProps {
   liveStepFeedback: LiveStepFeedback | null;
   lastRunReport: PracticeRunRecord | null;
   pieceHistory: PracticeRunRecord[];
+  practiceHistory: PracticeRunRecord[];
   pianoGuideState: PianoGuideState;
   onEnableAudio: () => void;
   onChangePlaybackTarget: (target: 'piano' | 'device' | 'both') => void;
@@ -160,6 +163,7 @@ export function TrainingView({
   liveStepFeedback,
   lastRunReport,
   pieceHistory,
+  practiceHistory,
   pianoGuideState,
   onEnableAudio,
   onChangePlaybackTarget,
@@ -201,6 +205,10 @@ export function TrainingView({
   const [autoFollow, setAutoFollow] = useState(false);
   const [referenceInkId, setReferenceInkId] = useState('');
   const ink = useStandInk(annotationStorage, stand === 'reference' ? referenceInkId : activePiece.id);
+  const [showHeatmap, setShowHeatmap] = useState(false);
+  const [heatmapMeasures, setHeatmapMeasures] = useState<PracticeMeasureSummary[]>([]);
+  const [measureReview, setMeasureReview] = useState<MeasureReview | null>(null);
+  useEffect(() => setMeasureReview(null), [activePiece.id]);
   const [showKeyboard, setShowKeyboard] = useState(true);
   const standReader = useRef<StandScoreReader | null>(null);
   const standTrigger = useRef<HTMLButtonElement>(null);
@@ -671,6 +679,8 @@ export function TrainingView({
       <GrandStaffView
         reading={standSheet}
         standInk={standSheet ? ink : undefined}
+        heatmap={showHeatmap ? heatmapMeasures : undefined}
+        reviewMeasure={measureReview?.measure}
         piece={activePiece}
         compactPractice={compactPractice}
         theme={theme}
@@ -1637,12 +1647,26 @@ export function TrainingView({
       />
       )}
 
+      <PracticeProgressPanel
+        runs={pieceHistory}
+        history={practiceHistory}
+        isPracticing={isPracticing}
+        heatmap={showHeatmap}
+        onHeatmap={setShowHeatmap}
+        onMeasures={setHeatmapMeasures}
+        onReview={(review) => {
+          setMeasureReview(review);
+          onJumpToMeasure(review.measure);
+        }}
+      />
       {/* 6. Post-Run Error Breakdown & Practice History */}
       <TrainingReportPanel
         lastRunReport={lastRunReport}
         liveErrors={liveErrors}
         isPracticing={isPracticing}
         pieceHistory={pieceHistory}
+        measureReview={measureReview}
+        onClearMeasureReview={() => setMeasureReview(null)}
         onLoopProblemMeasures={onLoopProblemMeasures}
         onClearHistory={onClearHistory}
       />

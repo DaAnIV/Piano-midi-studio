@@ -136,6 +136,20 @@ export interface PracticeSettings {
 
 export type PracticeFinishReason = 'completed' | 'loop' | 'stopped' | 'interrupted';
 
+export interface PracticeMeasureSummary {
+  measure: number;
+  hand: HandFilter;
+  correct: number;
+  timing: number;
+  missed: number;
+  wrong: number;
+}
+
+export interface PracticeDayTime {
+  day: string;
+  milliseconds: number;
+}
+
 export interface PracticeRunRecord {
   id: string;
   pieceId: string;
@@ -149,6 +163,9 @@ export interface PracticeRunRecord {
   totalExpectedNotes: number;
   attemptedNotes?: number;
   attemptedTargetIds?: string[];
+  measureSummaries?: PracticeMeasureSummary[];
+  activeDays?: PracticeDayTime[];
+  detailsPruned?: boolean;
   sessionId?: string;
   passNumber?: number;
   startTempoScale?: number;
