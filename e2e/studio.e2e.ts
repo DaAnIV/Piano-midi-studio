@@ -213,8 +213,8 @@ test('Play shows and clears live MIDI activity in and out of full screen', async
   await page.clock.runFor(150);
   await expect(pedal).toHaveAttribute('data-active', 'false');
   await page.clock.resume();
-  await page.getByRole('button', { name: 'Full Screen', exact: true }).click();
   if (testInfo.project.name === 'phone') await page.setViewportSize({ width: 844, height: 390 });
+  await page.getByRole('button', { name: 'Full Screen', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Performance' }).getByRole('group', { name: 'MIDI activity' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Exit Full Screen' })).toBeVisible();
 });
