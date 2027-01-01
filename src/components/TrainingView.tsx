@@ -2,7 +2,7 @@ import { LibraryReferencePlayer, type LibraryReferenceAudio } from './LibraryRef
 import { GuidedPracticePanel, type GuidedPracticeTransport } from './GuidedPracticePanel';
 import { ScoreLibrary, type ScoreLibraryControls } from './ScoreLibrary';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
-import { isIosShell, keepScreenAwake } from '../platform/capacitorEnvironment';
+import { isAndroidShell, isIosShell, keepScreenAwake } from '../platform/capacitorEnvironment';
 import type { OfflineStudioFile } from '../platform/offlineStudioFiles';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -929,7 +929,7 @@ export function TrainingView({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".mxl,.musicxml,.xml,.mid,.midi,.pdf,.png,.jpg,.jpeg,.webp"
+              accept={isAndroidShell() ? undefined : '.mxl,.musicxml,.xml,.mid,.midi,.pdf,.png,.jpg,.jpeg,.webp'}
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];

@@ -224,6 +224,26 @@ test('Add a piece opens a keyboard-accessible picker for MXL and MIDI', async ({
   await expect(page.getByLabel('Select practice piece').locator('option:checked')).toHaveText(/^My library piece \(/);
 });
 
+test('Android score pickers accept MXL files with a generic MIME type', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'phone');
+  await page.addInitScript(() => {
+    Reflect.set(window, 'Capacitor', { getPlatform: () => 'android' });
+    Reflect.set(window, 'androidBridge', {});
+  });
+  await page.goto('./#train');
+  await expect(page.locator('input[type=file]')).not.toHaveAttribute('accept');
+  await page.getByText('Score library', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add piece', exact: true }).click();
+  const form = page.getByRole('form', { name: 'Add a piece' });
+  const input = form.locator('input[type=file]');
+  await expect(input).not.toHaveAttribute('accept');
+  await input.setInputFiles([{ ...mxlFixture, mimeType: 'application/octet-stream' }, midiFixture]);
+  await expect(form.getByRole('radio', { name: 'Practice source practice.mxl' })).toBeChecked();
+  await form.getByRole('button', { name: 'Save piece' }).click();
+  await expect(form).toBeHidden();
+  await expect(page.getByLabel('Select practice piece').locator('option:checked')).toHaveText(/Browser practice fixture/);
+});
+
 test('a bad reference or storage failure keeps the selected practice file available', async ({ page }) => {
   await page.addInitScript(() => {
     const put = IDBObjectStore.prototype.put;

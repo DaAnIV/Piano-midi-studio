@@ -1,5 +1,6 @@
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { isAndroidShell } from '../platform/capacitorEnvironment';
 import type { ScoreFileAttachment, ScoreFileFormat, ScoreLibraryEntry, ScoreLibraryMetadata } from '../types/scoreLibrary';
 import type { PracticeRunRecord, TrainingPiece } from '../types/training';
 import { measureAtBeat } from '../utils/scoreTimeline';
@@ -277,8 +278,9 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
                       ? 'Choose an MXL, MusicXML, or MIDI file for practice. You can also attach a MIDI file for reference playback.'
                       : 'Supported formats are MXL, MusicXML, and MIDI.'}
                   </p>
+                  {/* Android maps extension filters to MIME types and can drop unrecognized score formats. */}
                   <input ref={filePicker} type="file" hidden
-                    accept=".mxl,.musicxml,.xml,.mid,.midi" multiple={!replacement} disabled={busy}
+                    accept={isAndroidShell() ? undefined : '.mxl,.musicxml,.xml,.mid,.midi'} multiple={!replacement} disabled={busy}
                     onChange={event => {
                       const files = Array.from(event.currentTarget.files ?? []);
                       event.currentTarget.value = '';
