@@ -15,6 +15,7 @@ import type {
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
 import { clampPracticeBeat, loadPracticePositions, storePracticePositions } from '../utils/practicePosition';
+import { matchPracticeOnset } from '../utils/practiceMatching';
 import { gradePracticePass } from '../utils/practiceGrading';
 import { emitPracticeTicks, PracticeClock } from '../utils/practiceClock';
 import { useStoredCollection } from './useStoredCollection';
@@ -980,10 +981,15 @@ export function useTrainingSession({
           const step = stepList[idx];
           if (!step) return true;
 
-          // Match all unhit expected notes in the current chord step that share this pitch (handles RH+LH unisons cleanly)
-          const matchingNotes = step.notes.filter(
-            (n) => clampMidi(n.midi + transpose) === midi && !matchedInStepRef.current.has(n.id)
-          );
+          const { notes: matchingNotes } = matchPracticeOnset({
+            notes: step.notes,
+            playedPitch: midi,
+            pressedAt: step.startBeat,
+            window: CHORD_GROUP_TOLERANCE_BEATS,
+            pitchOf: (note) => clampMidi(note.midi + transpose),
+            timeOf: (note) => note.startBeat,
+            eligible: (note) => !matchedInStepRef.current.has(note.id),
+          });
 
           if (matchingNotes.length === 0) return false;
 
@@ -1102,51 +1108,47 @@ export function useTrainingSession({
       }
 
       const transpose = s.transposeSemitones || 0;
-      let bestNote: ScoreNote | null = null;
-      let bestDeltaMs = Infinity;
+      const { notes: matched, delta } = matchPracticeOnset({
+        notes: attemptRef.current?.targets ?? [],
+        playedPitch: midi,
+        pressedAt: now,
+        window: TEMPO_TIMING_WINDOW_MS,
+        pitchOf: (note) => clampMidi(note.midi + transpose),
+        timeOf: (note) => clock.deadline(note.startBeat),
+        eligible: (note) => {
+          const status = noteStatusesRef.current[note.id];
+          return !status || status === 'pending' || status === 'active';
+        },
+      });
 
-      for (const n of attemptRef.current?.targets ?? []) {
-        if (n.startBeat < tempoStartBeatRef.current - 0.05 || clampMidi(n.midi + transpose) !== midi) continue;
-        const currStatus = noteStatusesRef.current[n.id];
-        if (currStatus && currStatus !== 'pending' && currStatus !== 'active') continue;
+      if (matched.length > 0) {
+        const status: NoteGradeStatus = Math.abs(delta) <= TEMPO_HIT_WINDOW_MS
+          ? 'hit'
+          : delta < 0 ? 'early' : 'late';
 
-        const targetMs = clock.deadline(n.startBeat);
-        const deltaMs = now - targetMs;
-
-        if (
-          Math.abs(deltaMs) <= TEMPO_TIMING_WINDOW_MS &&
-          Math.abs(deltaMs) < Math.abs(bestDeltaMs)
-        ) {
-          bestNote = n;
-          bestDeltaMs = deltaMs;
+        const updated = { ...noteStatusesRef.current };
+        const timingErrors: TrainingError[] = [];
+        for (const note of matched) {
+          updated[note.id] = status;
+          if (status === 'early' || status === 'late') {
+            timingErrors.push({
+              id: `err-time-${note.id}-${Date.now()}`,
+              kind: status,
+              measure: note.measure,
+              beat: note.beat,
+              expectedMidi: [midi],
+              playedMidi: midi,
+              timingDeltaMs: Math.round(delta),
+              hand: note.hand,
+              timestampMs: Date.now(),
+            });
+          }
         }
-      }
-
-      if (bestNote) {
-        const absDelta = Math.abs(bestDeltaMs);
-        let nextStatus: NoteGradeStatus = 'hit';
-
-        if (absDelta > TEMPO_HIT_WINDOW_MS) {
-          nextStatus = bestDeltaMs < 0 ? 'early' : 'late';
-          const timingErr: TrainingError = {
-            id: `err-time-${bestNote.id}-${Date.now()}`,
-            kind: nextStatus,
-            measure: bestNote.measure,
-            beat: bestNote.beat,
-            expectedMidi: [clampMidi(bestNote.midi + transpose)],
-            playedMidi: midi,
-            timingDeltaMs: Math.round(bestDeltaMs),
-            hand: bestNote.hand,
-            timestampMs: Date.now(),
-          };
-          liveErrorsRef.current = [...liveErrorsRef.current, timingErr];
+        if (timingErrors.length) {
+          liveErrorsRef.current = [...liveErrorsRef.current, ...timingErrors];
           setLiveErrors(liveErrorsRef.current);
         }
-
-        noteStatusesRef.current = {
-          ...noteStatusesRef.current,
-          [bestNote.id]: nextStatus,
-        };
+        noteStatusesRef.current = updated;
         setNoteStatuses(noteStatusesRef.current);
         flashKey('hit', midi);
       } else {
