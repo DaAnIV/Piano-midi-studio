@@ -34,6 +34,20 @@ const musicXml = `<?xml version="1.0"?>
   </measure></part>
 </score-partwise>`;
 
+const mxlFixture = {
+  name: 'practice.mxl',
+  mimeType: 'application/vnd.recordare.musicxml',
+  buffer: Buffer.from(zipSync({
+    'META-INF/container.xml': strToU8('<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>'),
+    'score.xml': strToU8(musicXml),
+  })),
+};
+const midiFixture = {
+  name: 'reference.mid',
+  mimeType: 'audio/midi',
+  buffer: Buffer.from('4d546864000000060000000101e04d54726b0000000d00903c408360803c0000ff2f00', 'hex'),
+};
+
 async function importScore(page: Page) {
   await page.locator('input[type=file]').setInputFiles({
     name: 'Browser practice fixture.musicxml',
@@ -164,21 +178,7 @@ test('Add a piece opens a keyboard-accessible picker for MXL and MIDI', async ({
   await picker.press('Space');
   const chooser = await chooserReady;
   expect(chooser.isMultiple()).toBe(true);
-  await chooser.setFiles([
-    {
-      name: 'practice.mxl',
-      mimeType: 'application/vnd.recordare.musicxml',
-      buffer: Buffer.from(zipSync({
-        'META-INF/container.xml': strToU8('<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>'),
-        'score.xml': strToU8(musicXml),
-      })),
-    },
-    {
-      name: 'reference.mid',
-      mimeType: 'audio/midi',
-      buffer: Buffer.from('4d546864000000060000000101e04d54726b0000000d00903c408360803c0000ff2f00', 'hex'),
-    },
-  ]);
+  await chooser.setFiles([mxlFixture, midiFixture]);
   await expect(title).toHaveValue('Browser practice fixture');
   await expect(form.getByRole('radio', { name: 'Practice source practice.mxl' })).toBeChecked();
   await expect(form.getByText('Reference playback', { exact: true })).toBeVisible();
@@ -187,6 +187,38 @@ test('Add a piece opens a keyboard-accessible picker for MXL and MIDI', async ({
   await expect(form).toBeHidden();
   await expect(add).toBeFocused();
   await expect(page.getByLabel('Select practice piece').locator('option:checked')).toHaveText(/^My library piece \(/);
+});
+
+test('a bad reference or storage failure keeps the selected practice file available', async ({ page }) => {
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (key === 'score_library_v2' && sessionStorage.getItem('block-score-write')) {
+        throw new DOMException('Simulated quota error', 'QuotaExceededError');
+      }
+      return put.call(this, value, key);
+    };
+  });
+  await page.goto('./#train');
+  await page.getByText('Score library', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add piece', exact: true }).click();
+  const form = page.getByRole('form', { name: 'Add a piece' });
+  const input = form.locator('input[type=file]');
+  await input.setInputFiles([mxlFixture, { ...midiFixture, name: 'broken.mid', buffer: Buffer.from('invalid') }]);
+  await expect(form.getByText(/broken\.mid.*valid Standard MIDI/)).toBeVisible();
+  await expect(form.getByRole('radio', { name: 'Practice source practice.mxl' })).toBeChecked();
+  await input.setInputFiles(midiFixture);
+  await expect(form.getByText('Reference playback', { exact: true })).toBeVisible();
+  await page.evaluate(() => sessionStorage.setItem('block-score-write', 'yes'));
+  const save = form.getByRole('button', { name: 'Save piece' });
+  await save.click();
+  await expect(form.getByText(/could not be saved to browser storage/)).toBeVisible();
+  await expect(form.getByRole('radio')).toHaveCount(2);
+  await page.evaluate(() => sessionStorage.removeItem('block-score-write'));
+  await save.click();
+  await expect(form).toBeHidden();
+  await page.reload();
+  await expect(page.getByLabel('Select practice piece').locator('option:checked')).toHaveText(/Browser practice fixture/);
 });
 
 for (const mode of ['Wait', 'Tempo'] as const) {

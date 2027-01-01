@@ -64,6 +64,7 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
   const [primaryId, setPrimaryId] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const [fileErrors, setFileErrors] = useState<string[]>([]);
   const [replacement, setReplacement] = useState<ScoreFileAttachment | null>(null);
   const [duplicate, setDuplicate] = useState<ScoreLibraryEntry | null>(null);
   const [deleteCandidate, setDeleteCandidate] = useState<ScoreLibraryEntry | null>(null);
@@ -103,6 +104,7 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
     setDuplicate(null);
     setReplacement(null);
     setStatus('');
+    setFileErrors([]);
     setEditor(mode);
   }
 
@@ -116,8 +118,20 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
     if (!files.length) return;
     setBusy(true);
     setStatus('');
+    setDuplicate(null);
     try {
-      const additions = await Promise.all(files.map(parseLibraryFile));
+      const additions: ParsedScoreFile[] = [];
+      const errors: string[] = [];
+      const results = await Promise.allSettled(files.map(parseLibraryFile));
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') additions.push(result.value);
+        else {
+          const reason = result.reason instanceof Error ? result.reason.message : 'Could not read this file.';
+          errors.push(`${files[index].name} · ${reason}`);
+        }
+      });
+      setFileErrors(errors);
+      if (!additions.length) return;
       const combined = [...staged, ...additions];
       setStaged(combined);
       if (!primaryId) {
@@ -127,8 +141,6 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
           setDraft(previous => ({ ...previous, title: previous.title || parsed.title, composer: previous.composer || parsed.composer }));
         }
       }
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Could not read these files.');
     } finally {
       setBusy(false);
     }
@@ -181,7 +193,9 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
           if (match) { setDuplicate(match); return; }
         }
         const next = createLibraryEntry(metadata, primary, staged.filter(file => file !== primary));
-        if (!await library.save(next, primary.rawXml, false, true)) throw new Error('Could not save the piece and its original file.');
+        if (!await library.save(next, primary.rawXml, false, true)) {
+          throw new Error('The piece could not be saved to browser storage. Your files are still selected. Check that site storage is allowed and has space, then try again.');
+        }
         setArchived(false);
         setQuery('');
         setFormat('');
@@ -231,7 +245,9 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
       <div className="grid min-w-0 gap-3 border-t border-slate-200 p-3 dark:border-[#2a3347]">
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className={action} aria-expanded={editor === 'new'} disabled={!library.ready || busy} onClick={event => begin('new', event.currentTarget)}>Add piece</button>
-          <p role="status" className="text-sm">{status || (!library.ready ? 'Opening the score library…' : library.saving ? 'Saving scores…' : '')}</p>
+          <p role="status" className="text-sm">
+            {(!editor && status) || (!library.ready ? 'Opening the score library…' : library.saving ? 'Saving scores…' : '')}
+          </p>
         </div>
         {editor ? (
           <form aria-labelledby={editorId} className="grid min-w-0 gap-4 rounded-xl border border-slate-300 p-3 sm:p-4 dark:border-slate-600"
@@ -270,6 +286,13 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
                     onClick={() => filePicker.current?.click()}>
                     {replacement ? 'Choose file' : 'Choose files'}
                   </button>
+                  <div role="status" className="wrap-anywhere text-rose-800 empty:absolute dark:text-rose-300">
+                    {fileErrors.length > 0 && (
+                      <ul className="grid gap-1">
+                        {fileErrors.map((error, index) => <li key={index}>{error}</li>)}
+                      </ul>
+                    )}
+                  </div>
                 </div>
                 {staged.length > 0 && <ul className="grid gap-2">
                   {staged.map(file => <li key={file.attachment.id} className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
@@ -314,6 +337,7 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
                 </label>
               </div>
             )}
+            <p role="status" className="wrap-anywhere text-sm text-rose-800 empty:absolute dark:text-rose-300">{status}</p>
             {duplicate ? (
               <div className="grid gap-2 text-sm">
                 <p>A file or source URL matches {duplicate.title}.</p>
