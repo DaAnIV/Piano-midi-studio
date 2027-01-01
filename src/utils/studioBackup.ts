@@ -50,14 +50,19 @@ const list = (validate: Validator): Validator => (value) => Array.isArray(value)
 const hand = oneOf('lh', 'rh');
 const handFilter = oneOf('lh', 'rh', 'both');
 
-const take: Validator = (value) => matches(value, {
-  id, name: text, createdAt: nonnegative, durationMs: nonnegative,
-  events: list((event) => matches(event, {
-    t: nonnegative,
-    status: (status) => finite(status) && Number.isInteger(status) && status >= 0x80 && status <= 0xff,
-    data1: midi, data2: midi,
-  })),
-});
+const midiEvents = list(event => matches(event, {
+  t: nonnegative,
+  status: (status) => finite(status) && Number.isInteger(status) && status >= 0x80 && status <= 0xff,
+  data1: midi, data2: midi,
+}));
+const take: Validator = (value) => {
+  if (!object(value) || !matches(value, { id, name: text, createdAt: nonnegative, durationMs: nonnegative })) return false;
+  if (value.version === undefined || value.version === 1) return midiEvents(value.events);
+  if (value.version !== 2 || !Array.isArray(value.tracks) || value.tracks.length !== 2) return false;
+  return value.tracks.every((track, index) => matches(track, {
+    id: oneOf(index === 0 ? 'part-1' : 'part-2'), muted: flag, events: midiEvents,
+  }));
+};
 
 const note: Validator = (value) => matches(value, {
   id, midi, measure: measureNumber, beat: positive, startBeat: nonnegative, durationBeats: positive, hand,

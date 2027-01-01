@@ -1,3 +1,4 @@
+import { recordingEventCount } from '../utils/recordingTracks';
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
@@ -16,6 +17,7 @@ import { validateTakeLoop, type TakeLoop } from '../utils/takeLoop';
 
 interface RecorderProps {
   takes: RecordingTake[];
+  saving: boolean;
   selectedTakeId: string | null;
   activePlaybackTake: RecordingTake | null;
   recState: 'idle' | 'armed' | 'recording';
@@ -36,6 +38,10 @@ interface RecorderProps {
   onDeleteTake: (id: string) => void;
   onRenameTake: (id: string, name: string) => void;
   onDownloadMidi: (take: RecordingTake) => void;
+  overdubTakeId: string | null;
+  onStartOverdub: (take: RecordingTake, offsetMs: number) => void;
+  onCancelOverdub: () => void;
+  onMuteTrack: (takeId: string, part: 0 | 1, muted: boolean) => void;
   onRenderWav: (take: RecordingTake, signal: AbortSignal, progress: (value: number) => void) => Promise<Blob>;
 }
 
@@ -66,6 +72,7 @@ export function RecordToggle({
 
 export function Recorder({
   takes,
+  saving,
   selectedTakeId,
   activePlaybackTake,
   recState,
@@ -87,6 +94,10 @@ export function Recorder({
   onRenameTake,
   onDownloadMidi,
   onRenderWav,
+  overdubTakeId,
+  onStartOverdub,
+  onCancelOverdub,
+  onMuteTrack,
 }: RecorderProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -179,6 +190,7 @@ export function Recorder({
         <button
           type="button"
           onClick={handlePlayButton}
+          disabled={Boolean(overdubTakeId)}
           className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors ${
             isPlaying
               ? 'border-emerald-600 bg-emerald-600 text-white dark:border-emerald-400 dark:bg-emerald-500 dark:text-slate-950'
@@ -193,7 +205,8 @@ export function Recorder({
           <label htmlFor="recorder-speed">Speed</label>
           <select
             id="recorder-speed"
-            value={playbackRate}
+            value={overdubTakeId ? 1 : playbackRate}
+            disabled={Boolean(overdubTakeId)}
             onChange={(event) => onChangePlaybackRate(Number(event.target.value))}
             className="min-h-11 rounded-lg border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-950"
           >
@@ -205,7 +218,7 @@ export function Recorder({
         <button
           type="button"
           onClick={() => onChangePlaybackRate(1)}
-          disabled={playbackRate === 1}
+          disabled={playbackRate === 1 || Boolean(overdubTakeId)}
           aria-label="Reset speed to 100 percent"
           className="min-h-11 rounded-lg border border-slate-300 px-2 text-sm font-semibold disabled:opacity-45 dark:border-slate-700"
         >
@@ -320,6 +333,45 @@ export function Recorder({
         </details>
       )}
 
+      {selectedTake && (
+        <div className="mb-2 grid gap-2 border-t border-slate-200 pt-2 dark:border-slate-700">
+          <p role="status" className="empty:hidden text-xs">{saving ? 'Saving take…' : ''}</p>
+          {selectedTake.version === 2 && (
+            <fieldset className="flex flex-wrap gap-3 text-sm">
+              <legend className="text-xs font-semibold">Playback tracks</legend>
+              {([0, 1] as const).map(part => (
+                <label key={part} className="flex min-h-11 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={selectedTake.tracks[part].muted}
+                    disabled={recState !== 'idle'}
+                    onChange={(event) => onMuteTrack(selectedTake.id, part, event.target.checked)}
+                  />
+                  Mute track {part + 1}
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {overdubTakeId ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span role="status" className="text-sm">Recording track 2</span>
+              <button type="button" className="min-h-11 rounded-lg border border-slate-300 px-3 text-sm dark:border-slate-600"
+                onClick={onStopRecord}>Save track 2</button>
+              <button type="button" className="min-h-11 px-2 text-sm underline" onClick={onCancelOverdub}>
+                Cancel overdub
+              </button>
+            </div>
+          ) : (
+            <button type="button" disabled={recState !== 'idle'} onClick={() => {
+              const offset = transportMs < selectedTake.durationMs - 250 ? Math.max(0, transportMs) : 0;
+              onStartOverdub(selectedTake, offset);
+            }} className="min-h-11 justify-self-start rounded-lg border border-slate-300 px-3 text-sm font-semibold disabled:opacity-50 dark:border-slate-600">
+              {selectedTake.version === 2 ? 'Replace track 2' : 'Record track 2'}
+            </button>
+          )}
+        </div>
+      )}
+
       {(selectedTake || wavProgress !== null || wavStatus) && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           {wavProgress === null && selectedTake && (
@@ -358,6 +410,7 @@ export function Recorder({
         <button
           type="button"
           onClick={onPlayDemo}
+          disabled={Boolean(overdubTakeId)}
           className="inline-flex min-h-11 items-center gap-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300"
         >
           <Music className="h-3.5 w-3.5" aria-hidden="true" />
@@ -431,7 +484,7 @@ export function Recorder({
                             {take.name}
                           </span>
                           <span className="mt-0.5 block font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                            {formatTimeMs(take.durationMs)} · {take.events.length} events
+                            {formatTimeMs(take.durationMs)} · {recordingEventCount(take)} events
                           </span>
                         </button>
                       )}
@@ -441,6 +494,7 @@ export function Recorder({
                       <button
                         type="button"
                         onClick={() => onPlayTake(take, 0)}
+                        disabled={Boolean(overdubTakeId)}
                         aria-label={`Play ${take.name}`}
                         className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-emerald-700 transition-colors hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
                         title="Play take"

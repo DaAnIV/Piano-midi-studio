@@ -1,3 +1,4 @@
+import { overdubTake, recordingEventCount, takePlaybackEvents } from '../utils/recordingTracks';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RecordedMidiEvent, RecordingTake } from '../types/midi';
 import { createDemoEtude, exportTakeToSmf } from '../utils/midiProtocol';
@@ -45,6 +46,7 @@ export function useRecorder({
   const [selectedTakeId, setSelectedTakeId] = useState<string | null>(null);
   const [activePlaybackTake, setActivePlaybackTake] = useState<RecordingTake | null>(null);
   const [recState, setRecState] = useState<'idle' | 'armed' | 'recording'>('idle');
+  const [overdubTakeId, setOverdubTakeId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [transportMs, setTransportMs] = useState(0);
   const [playbackDurationMs, setPlaybackDurationMs] = useState(0);
@@ -59,6 +61,7 @@ export function useRecorder({
   const recStartPerfRef = useRef(0);
   const recEventsRef = useRef<RecordedMidiEvent[]>([]);
   const capturedInputRef = useRef(false);
+  const overdubTarget = useRef<{ take: RecordingTake; startsAt: number; position: number } | null>(null);
   const livePedals = useRef(new Map<StudioPedal, number>());
 
   const resetRecordingPedals = useCallback(() => {
@@ -81,7 +84,7 @@ export function useRecorder({
     if (recState !== 'recording') return;
     let rafId = 0;
     const tick = () => {
-      setTransportMs(performance.now() - recStartPerfRef.current);
+      setTransportMs(Math.max(0, performance.now() - recStartPerfRef.current));
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
@@ -108,6 +111,11 @@ export function useRecorder({
     if ((status & 0xf0) === 0xb0 && isStudioPedal(data1)) livePedals.current.set(data1, data2);
     const state = recStateRef.current;
     if (state === 'idle') return;
+    const overdub = overdubTarget.current;
+    if (overdub && timestamp < overdub.startsAt) return;
+    if (overdub && !capturedInputRef.current) {
+      recEventsRef.current = pedalSnapshot(livePedals.current).map(event => ({ ...event, t: Math.round(overdub.position) }));
+    }
 
     const isNoteOn = (status & 0xf0) === 0x90 && data2 > 0;
     if (state === 'armed') {
@@ -134,6 +142,8 @@ export function useRecorder({
 
   const startRecording = useCallback(() => {
     stopPlayback();
+    overdubTarget.current = null;
+    setOverdubTakeId(null);
     recEventsRef.current = [];
     capturedInputRef.current = false;
     setRecordedEventCount(0);
@@ -158,6 +168,27 @@ export function useRecorder({
     recStateRef.current = 'idle';
     setRecState('idle');
 
+    const overdub = overdubTarget.current;
+    if (overdub) {
+      overdubTarget.current = null;
+      setOverdubTakeId(null);
+      stopPlayback();
+      if (!capturedInputRef.current) {
+        setTransportMs(0);
+        onNotify?.('Overdub canceled. The original take is still available.');
+        return;
+      }
+      const recorded = [...recEventsRef.current];
+      const duration = Math.round(performance.now() - recStartPerfRef.current);
+      void setTakes(previous => previous.map(take =>
+        take.id === overdub.take.id ? overdubTake(take, recorded, duration) : take
+      ));
+      setPlaybackDurationMs(Math.max(overdub.take.durationMs, duration));
+      setTransportMs(0);
+      onNotify?.('Track 2 recorded.');
+      return;
+    }
+
     if (state === 'armed' || !capturedInputRef.current) {
       onNotify?.('Recording cancelled (no notes captured)');
       setTransportMs(0);
@@ -177,23 +208,20 @@ export function useRecorder({
     setSelectedTakeId(newTake.id);
     setPlaybackDurationMs(durationMs);
     setTransportMs(0);
-    onNotify?.(`Captured "${newTake.name}" (${newTake.events.length} events)`);
-    onLog?.('sys', `Captured recording: ${newTake.name} (${newTake.events.length} MIDI events)`);
-  }, [onLog, onNotify, setTakes]);
+    onNotify?.(`Captured "${newTake.name}" (${recordingEventCount(newTake)} events)`);
+    onLog?.('sys', `Captured recording: ${newTake.name} (${recordingEventCount(newTake)} MIDI events)`);
+  }, [onLog, onNotify, setTakes, stopPlayback]);
 
-  const playTake = useCallback(
-    (take: RecordingTake, startOffsetMs = 0) => {
-      if (recStateRef.current !== 'idle') {
-        stopRecording();
-      }
+  const beginPlayback = useCallback(
+    (take: RecordingTake, startOffsetMs: number, overdubStart?: number) => {
       stopPlayback();
 
-      const selectedRange = loopRef.current;
+      const selectedRange = overdubStart === undefined ? loopRef.current : null;
       const range = selectedRange?.enabled && selectedRange.takeId === take.id ? selectedRange : null;
       const end = range?.endMs ?? take.durationMs;
       const outsideRange = range && (startOffsetMs < range.startMs || startOffsetMs >= end);
       const clampedOffset = outsideRange ? range.startMs : Math.max(0, Math.min(end, startOffsetMs));
-      const sorted = take.events.toSorted((a, b) => a.t - b.t);
+      const sorted = takePlaybackEvents(take);
       const outside = sorted.findIndex((event) => range ? event.t >= end : event.t > end);
       const eventLimit = outside === -1 ? sorted.length : outside;
       const loopStart = range ? restoreRecordingState(sorted, range.startMs, halfDamper) : null;
@@ -208,14 +236,14 @@ export function useRecorder({
       setIsPlaying(true);
 
       const startSegment = (position: number, state: ReturnType<typeof restoreRecordingState>) => {
-        const startAt = performance.now();
+        const startAt = overdubStart ?? performance.now();
         for (const event of state.prelude) {
           scheduleEvent(event, startAt);
           presentEvent(event);
         }
         const playback = schedulePlayback({
           events: sorted, firstEvent: Math.min(state.next, eventLimit), eventLimit,
-          position, startAt, end, rate: rateRef.current, tailMs: range ? 0 : 200,
+          position, startAt, end, rate: overdubStart === undefined ? rateRef.current : 1, tailMs: range ? 0 : 200,
           schedule: scheduleEvent,
           present: presentEvent,
           finish: () => {
@@ -225,7 +253,7 @@ export function useRecorder({
               startSegment(range.startMs, loopStart);
             } else {
               stopPlayback();
-              setTransportMs(0);
+              if (overdubStart === undefined) setTransportMs(0);
             }
           },
         });
@@ -243,17 +271,67 @@ export function useRecorder({
         ? loopStart : restoreRecordingState(sorted, clampedOffset, halfDamper));
       playbackRafRef.current = requestAnimationFrame(tick);
     },
-    [halfDamper, onStopAllSound, presentEvent, scheduleEvent, stopPlayback, stopRecording]
+    [halfDamper, onStopAllSound, presentEvent, scheduleEvent, stopPlayback]
   );
 
+  const playTake = useCallback((take: RecordingTake, offset = 0) => {
+    if (recStateRef.current !== 'idle') stopRecording();
+    beginPlayback(take, offset);
+  }, [beginPlayback, stopRecording]);
+
+  const startOverdub = useCallback((take: RecordingTake, offset = 0) => {
+    if (recStateRef.current !== 'idle') return;
+    const position = Math.max(0, Math.min(take.durationMs, offset));
+    const startsAt = performance.now() + 40;
+    const monitor = overdubTake(take, [], take.durationMs);
+    beginPlayback(monitor, position, startsAt);
+    overdubTarget.current = { take, startsAt, position };
+    recStartPerfRef.current = startsAt - position;
+    recEventsRef.current = [];
+    capturedInputRef.current = false;
+    setRecordedEventCount(0);
+    setOverdubTakeId(take.id);
+    recStateRef.current = 'recording';
+    setRecState('recording');
+    onNotify?.('Track 2 is recording.');
+  }, [beginPlayback, onNotify]);
+
+  const cancelOverdub = useCallback(() => {
+    if (!overdubTarget.current) return;
+    overdubTarget.current = null;
+    setOverdubTakeId(null);
+    recStateRef.current = 'idle';
+    setRecState('idle');
+    recEventsRef.current = [];
+    capturedInputRef.current = false;
+    setRecordedEventCount(0);
+    stopPlayback();
+    setTransportMs(0);
+    onNotify?.('Overdub canceled. The original take is still available.');
+  }, [onNotify, stopPlayback]);
+
+  const muteTrack = useCallback((id: string, part: 0 | 1, muted: boolean) => {
+    if (recStateRef.current !== 'idle') return;
+    const current = takesRef.current.find(take => take.id === id);
+    if (current?.version !== 2) return;
+    const update = (take: typeof current): typeof current => {
+      const tracks: typeof take.tracks = [...take.tracks];
+      tracks[part] = { ...tracks[part], muted };
+      return { ...take, tracks };
+    };
+    void setTakes(previous => previous.map(take => take.id === id && take.version === 2 ? update(take) : take));
+    if (activeTakeRef.current?.id === id) beginPlayback(update(current), scheduleRef.current?.position() ?? 0);
+  }, [beginPlayback, setTakes]);
+
   const changePlaybackRate = useCallback((rate: number) => {
-    if (!Number.isFinite(rate) || rate < 0.25 || rate > 2 || rate === rateRef.current) return;
+    if (overdubTarget.current || !Number.isFinite(rate) || rate < 0.25 || rate > 2 || rate === rateRef.current) return;
     rateRef.current = rate;
     setPlaybackRate(rate);
     scheduleRef.current?.setRate(rate);
   }, []);
 
   const changeLoop = useCallback((take: RecordingTake, next: TakeLoop) => {
+    if (overdubTarget.current) return;
     if (!validateTakeLoop(next, take.durationMs)) {
       onNotify?.('Loop end must be after the start and within the take.');
       return;
@@ -268,6 +346,7 @@ export function useRecorder({
   }, [onNotify, playTake]);
 
   const selectTake = useCallback((id: string) => {
+    if (overdubTarget.current) return;
     if (id !== selectedTakeId || (activeTakeRef.current && activeTakeRef.current.id !== id)) {
       stopPlayback();
       setTransportMs(0);
@@ -277,6 +356,7 @@ export function useRecorder({
 
   const seekTo = useCallback(
     (targetMs: number, fallbackTake?: RecordingTake | null) => {
+      if (overdubTarget.current) return;
       const targetTake = activeTakeRef.current ?? fallbackTake ?? null;
       if (!targetTake) return;
       const clamped = Math.max(0, Math.min(targetTake.durationMs, targetMs));
@@ -298,6 +378,7 @@ export function useRecorder({
 
   const deleteTake = useCallback(
     (id: string) => {
+      if (overdubTarget.current?.take.id === id) return;
       const take = takes.find((item) => item.id === id);
       if (!take || !stage({ kind: 'take', id, label: take.name })) return;
       if (activeTakeRef.current?.id === id) {
@@ -342,6 +423,10 @@ export function useRecorder({
     takes,
     selectedTakeId,
     activePlaybackTake,
+    overdubTakeId,
+    startOverdub,
+    cancelOverdub,
+    muteTrack,
     setSelectedTakeId: selectTake,
     recState,
     isPlaying,

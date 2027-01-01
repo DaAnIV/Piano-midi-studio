@@ -1372,6 +1372,7 @@ export default function App() {
             }}
             recorder={{
               takes: recorder.takes,
+              saving: recorder.storage.saving,
               selectedTakeId: recorder.selectedTakeId,
               activePlaybackTake: recorder.activePlaybackTake,
               recState: recorder.recState,
@@ -1402,6 +1403,13 @@ export default function App() {
               onRenameTake: recorder.renameTake,
               onDownloadMidi: recorder.downloadTakeMidi,
               onRenderWav: audio.renderRecordingWav,
+              overdubTakeId: recorder.overdubTakeId,
+              onStartOverdub: (take, offset) => {
+                audio.ensureAudioReady();
+                recorder.startOverdub(take, offset);
+              },
+              onCancelOverdub: recorder.cancelOverdub,
+              onMuteTrack: recorder.muteTrack,
             }}
           />
         ) : activeView === 'train' ? (

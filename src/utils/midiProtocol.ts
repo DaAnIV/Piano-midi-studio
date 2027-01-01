@@ -1,3 +1,4 @@
+import { recordingTracks } from './recordingTracks';
 import type {
   DeviceSoundPreset,
   MidiOutSoundPreset,
@@ -251,64 +252,39 @@ function encodeVarLen(value: number): number[] {
   return bytes;
 }
 
-/**
- * Generates a Standard MIDI File (SMF Format 0, 480 PPQ @ 120 BPM) Blob
- * preserving all Note On/Off and continuous Half-Damper / Sostenuto / Soft CCs.
- */
+/** Writes one piano track as SMF Format 0, or separate audible tracks as Format 1. */
 export function exportTakeToSmf(take: RecordingTake): Blob {
   const ticksPerQuarter = 480;
-  // At 120 BPM: 500,000 us per quarter note -> 0.96 ticks per ms
   const ticksPerMs = ticksPerQuarter / 500;
+  const audible = recordingTracks(take).filter(track => !track.muted);
+  const tracks = audible.length ? audible : [{ id: 'part-1', events: [], muted: false }];
 
-  const trackBytes: number[] = [];
-
-  // Track Name Meta Event (FF 03)
-  const nameBytes = Array.from(new TextEncoder().encode(take.name.slice(0, 64)));
-  trackBytes.push(0x00, 0xff, 0x03, ...encodeVarLen(nameBytes.length), ...nameBytes);
-
-  // Set Tempo Meta Event (120 BPM = 500,000 microseconds = 0x07A120)
-  trackBytes.push(0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20);
-
-  const sorted = take.events.toSorted((a, b) => a.t - b.t);
-  let lastTick = 0;
-
-  for (const ev of sorted) {
-    const tick = Math.round(ev.t * ticksPerMs);
-    const delta = Math.max(0, tick - lastTick);
-    lastTick = tick;
-
-    trackBytes.push(...encodeVarLen(delta));
-    const cmd = ev.status & 0xf0;
-    if (cmd === 0xc0 || cmd === 0xd0) {
-      trackBytes.push(ev.status, ev.data1 & 0x7f);
-    } else {
-      trackBytes.push(ev.status, ev.data1 & 0x7f, ev.data2 & 0x7f);
+  const chunks = tracks.map((track, index) => {
+    const bytes: number[] = [];
+    const title = take.version === 2 ? `${take.name} · Part ${track.id === 'part-1' ? 1 : 2}` : take.name;
+    const name = Array.from(new TextEncoder().encode(title.slice(0, 64)));
+    bytes.push(0, 0xff, 0x03, ...encodeVarLen(name.length), ...name);
+    if (index === 0) bytes.push(0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20);
+    let lastTick = 0;
+    for (const event of track.events.toSorted((a, b) => a.t - b.t)) {
+      const tick = Math.round(event.t * ticksPerMs);
+      bytes.push(...encodeVarLen(Math.max(0, tick - lastTick)));
+      lastTick = tick;
+      const command = event.status & 0xf0;
+      const status = take.version === 2 && command < 0xf0 ? command | (track.id === 'part-1' ? 0 : 1) : event.status;
+      bytes.push(status, event.data1 & 0x7f);
+      if (command !== 0xc0 && command !== 0xd0) bytes.push(event.data2 & 0x7f);
     }
-  }
-
-  // End of Track Meta Event
-  trackBytes.push(0x00, 0xff, 0x2f, 0x00);
-
-  const trackLen = trackBytes.length;
-  const header = [
-    0x4d, 0x54, 0x68, 0x64, // "MThd"
-    0x00, 0x00, 0x00, 0x06, // header length = 6
-    0x00, 0x00, // Format 0
-    0x00, 0x01, // 1 track
-    (ticksPerQuarter >> 8) & 0xff,
-    ticksPerQuarter & 0xff,
-    0x4d, 0x54, 0x72, 0x6b, // "MTrk"
-    (trackLen >>> 24) & 0xff,
-    (trackLen >>> 16) & 0xff,
-    (trackLen >>> 8) & 0xff,
-    trackLen & 0xff,
-  ];
-
-  const fileBytes = new Uint8Array(header.length + trackBytes.length);
-  fileBytes.set(header, 0);
-  fileBytes.set(trackBytes, header.length);
-
-  return new Blob([fileBytes], { type: 'audio/midi' });
+    bytes.push(0, 0xff, 0x2f, 0);
+    const length = bytes.length;
+    const header = Uint8Array.from([0x4d, 0x54, 0x72, 0x6b, length >>> 24, length >>> 16, length >>> 8, length]);
+    return [header, Uint8Array.from(bytes)];
+  });
+  const header = Uint8Array.from([
+    0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, chunks.length > 1 ? 1 : 0, 0, chunks.length,
+    ticksPerQuarter >> 8, ticksPerQuarter & 0xff,
+  ]);
+  return new Blob([header, ...chunks.flat()], { type: 'audio/midi' });
 }
 
 /**

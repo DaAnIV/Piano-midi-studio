@@ -75,13 +75,23 @@ export interface RecordedMidiEvent {
   data2: number;
 }
 
-export interface RecordingTake {
+interface RecordingTakeIdentity {
   id: string;
   name: string;
   createdAt: number;
   durationMs: number;
-  events: RecordedMidiEvent[];
 }
+
+export interface RecordingTrack {
+  id: 'part-1' | 'part-2';
+  events: RecordedMidiEvent[];
+  muted: boolean;
+}
+
+export type RecordingTake = RecordingTakeIdentity & (
+  | { version?: 1; events: RecordedMidiEvent[] }
+  | { version: 2; tracks: [RecordingTrack, RecordingTrack] }
+);
 
 export type MidiSource = 'keys' | 'pedal';
 

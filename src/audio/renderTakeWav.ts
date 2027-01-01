@@ -1,3 +1,4 @@
+import { takePlaybackEvents } from '../utils/recordingTracks';
 import type { RecordingTake } from '../types/midi';
 import type { ConcertGrandEngine } from './pianoEngine';
 
@@ -81,11 +82,11 @@ export async function renderTakeWav(
   if (typeof OfflineAudioContext !== 'function' || typeof OfflineAudioContext.prototype.suspend !== 'function') {
     throw new Error('Local WAV rendering is unavailable in this browser.');
   }
-  if (!take.events.some(event => (event.status & 0xf0) === 0x90 && event.data2 > 0)) {
+  const events = takePlaybackEvents(take);
+  if (!events.some(event => (event.status & 0xf0) === 0x90 && event.data2 > 0)) {
     throw new Error('This take has no notes to render.');
   }
 
-  const events = take.events.toSorted((a, b) => a.t - b.t);
   const takeEnd = Math.max(take.durationMs, events.at(-1)?.t ?? 0) / 1000;
   const frames = Math.ceil((takeEnd + tailSeconds) * sampleRate);
   const header = pcmWaveHeader(frames, sampleRate, channels);
