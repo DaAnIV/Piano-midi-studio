@@ -6,6 +6,7 @@ import { DEVICE_SOUND_PRESETS, getMidiSoundName } from '../utils/midiProtocol';
 import { CompactPedalMeters } from './CompactPedalMeters';
 import { ModeSelectorBar } from './ModeSelectorBar';
 import { PianoRoll } from './PianoRoll';
+import { PlayMetronome } from './PlayMetronome';
 import { Recorder, RecordToggle } from './Recorder';
 
 interface PlayViewProps {
@@ -25,6 +26,8 @@ interface PlayViewProps {
   onOpenConnections: () => void;
   onOpenSound: () => void;
   onEnableAudio: () => void;
+  onUnlockAudio: () => void;
+  onClickBeat: ComponentProps<typeof PlayMetronome>['onClickBeat'];
   onSelectSound: (preset: SoundPresetId) => void;
   onChangeMode: ComponentProps<typeof ModeSelectorBar>['onChangeLiveMode'];
   onUpdateSettings: (settings: Partial<StudioSettings>) => void;
@@ -35,7 +38,7 @@ const action = 'inline-flex min-h-11 items-center justify-center gap-1.5 rounded
 export function PlayView({
   settings, audioState, sampleStatus, sampleProgress, connected, pianoName, pedalDeviceName, outputName,
   keyboard, pedals, recorder, onStartRecord, onPanic, onOpenConnections, onOpenSound,
-  onEnableAudio, onSelectSound, onChangeMode, onUpdateSettings,
+  onEnableAudio, onUnlockAudio, onClickBeat, onSelectSound, onChangeMode, onUpdateSettings,
 }: PlayViewProps) {
   const performance = usePerformanceMode();
   const full = performance.mode !== null;
@@ -116,6 +119,7 @@ export function PlayView({
 
       <PianoRoll {...keyboard} />
       <CompactPedalMeters {...pedals} />
+      <PlayMetronome audioReady={audioState === 'running'} onEnableAudio={onUnlockAudio} onClickBeat={onClickBeat} />
       <Recorder {...recorder} />
 
       <details className="rounded-xl border border-slate-200 bg-white p-2.5 sm:px-3 dark:border-[#232b3d] dark:bg-[#11151e]">

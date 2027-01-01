@@ -110,8 +110,8 @@ export function useAudioEngine(settings: StudioSettings) {
     transportRef.current = null;
   }, []);
 
-  const playMetronomeClick = useCallback((isAccent = false) => {
-    engineRef.current?.playMetronomeClick(isAccent);
+  const playMetronomeClick = useCallback((isAccent = false, deadline?: number) => {
+    return engineRef.current?.playMetronomeClick(isAccent, deadline);
   }, []);
 
   const getDamperTauSeconds = useCallback(

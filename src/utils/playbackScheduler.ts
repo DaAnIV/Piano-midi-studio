@@ -7,7 +7,7 @@ export interface PlaybackClock {
   clearTimer(id: number): void;
 }
 
-const systemClock: PlaybackClock = {
+export const systemPlaybackClock: PlaybackClock = {
   now: () => performance.now(),
   setTimer: (run, delay) => window.setTimeout(run, delay),
   clearTimer: (id) => window.clearTimeout(id),
@@ -27,7 +27,7 @@ interface PlaybackOptions {
   finish: (deadline: number) => void;
 }
 
-export function schedulePlayback(options: PlaybackOptions, clock = systemClock) {
+export function schedulePlayback(options: PlaybackOptions, clock = systemPlaybackClock) {
   const { events, eventLimit, schedule, present, finish } = options;
   // The same piecewise clock can measure recording milliseconds instead of score beats.
   const timeline = new PracticeClock(options.position, options.startAt, 1 / options.rate);

@@ -1250,6 +1250,8 @@ export default function App() {
             onOpenConnections={() => navigateTo('settings', 'connections')}
             onOpenSound={() => navigateTo('settings', 'sound')}
             onEnableAudio={handleEnableDeviceAudio}
+            onUnlockAudio={audio.ensureAudioReady}
+            onClickBeat={audio.playMetronomeClick}
             onSelectSound={handleSelectSoundPreset}
             onChangeMode={(liveMode) => {
               if (liveMode !== 'hw-thru') audio.ensureAudioReady();

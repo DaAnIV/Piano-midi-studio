@@ -987,10 +987,10 @@ export class ConcertGrandEngine {
   /**
    * Plays a crisp short synthesized woodblock click for Tempo Mode count-in and steady beat pulse.
    */
-  public playMetronomeClick(isAccent = false): void {
+  public playMetronomeClick(isAccent = false, deadline = performance.now()): (() => void) | undefined {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running' || !this.masterGain) return;
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + Math.max(0, (deadline - performance.now()) / 1000);
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -1014,6 +1014,10 @@ export class ConcertGrandEngine {
     };
     osc.start(now);
     osc.stop(now + 0.05);
+    return () => {
+      osc.stop();
+      gain.disconnect();
+    };
   }
 
   private triggerDamperResonance(delta: number, when: number): void {
