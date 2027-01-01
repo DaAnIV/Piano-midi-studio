@@ -1,7 +1,7 @@
 import { ScoreLibrary, type ScoreLibraryControls } from './ScoreLibrary';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
 import { keepScreenAwake } from '../platform/capacitorEnvironment';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -170,6 +170,25 @@ export function TrainingView({
   const [pdfPageCount, setPdfPageCount] = useState<number>(0);
   const [isTurningPdfPage, setIsTurningPdfPage] = useState<boolean>(false);
   const [showReferenceSheet, setShowReferenceSheet] = useState(false);
+  const [referenceMode, setReferenceMode] = useState<'view' | 'beside'>('view');
+  const referenceModeName = useId();
+  const pausedForReference = useRef(false);
+  const referenceOnly = showReferenceSheet && referenceMode === 'view';
+
+  useEffect(() => {
+    if (referenceOnly && (isPracticing || isPlayingPiece) && !navigation.isPaused) {
+      pausedForReference.current = true;
+      navigation.onTogglePause();
+    }
+  }, [referenceOnly, isPracticing, isPlayingPiece, navigation.isPaused, navigation.onTogglePause]);
+
+  const setReferenceUsage = (mode: 'view' | 'beside') => {
+    setReferenceMode(mode);
+    if (mode === 'beside' && pausedForReference.current) {
+      pausedForReference.current = false;
+      if (navigation.isPaused && (isPracticing || isPlayingPiece)) navigation.onTogglePause();
+    }
+  };
   const [pickingSectionStep, setPickingSectionStep] = useState<'start' | 'end' | null>(null);
 
   const destroyActivePdfDoc = useCallback(() => {
@@ -296,6 +315,8 @@ export function TrainingView({
   };
 
   const handleCloseReferenceSheet = () => {
+    pausedForReference.current = false;
+    setReferenceMode('view');
     setShowReferenceSheet(false);
     setReferenceSheetUrl(null);
     setReferenceSheetLabel('');
@@ -384,22 +405,27 @@ export function TrainingView({
       if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
         setIsLoadingFile(true);
         setLoadStatus('Opening PDF on reference stand…');
-        destroyActivePdfDoc();
         const { loadPdfDocument, renderPdfPageHighRes } = await import(
           '../utils/pdfSheetRenderer'
         );
         const loaded = await loadPdfDocument(file);
+        let page1;
+        try {
+          page1 = await renderPdfPageHighRes(loaded.handle.doc, 1);
+        } catch (error) {
+          void loaded.handle.destroy();
+          throw error;
+        }
+        destroyActivePdfDoc();
         pdfDocRef.current = loaded.handle;
         setPdfFileName(file.name);
         setPdfPageCount(loaded.pageCount);
         setPdfPageNumber(1);
-        const page1 = await renderPdfPageHighRes(loaded.handle.doc, 1);
+        setReferenceMode('view');
         setReferenceSheetUrl(page1.dataUrl);
         setReferenceSheetLabel(`${file.name} · Page 1 of ${loaded.pageCount}`);
         setShowReferenceSheet(true);
-        onNotify(
-          `Opened PDF on reference stand (${loaded.pageCount} page${loaded.pageCount === 1 ? '' : 's'}). Convert to .mxl/.musicxml for interactive note grading.`
-        );
+
         return;
       }
 
@@ -415,14 +441,13 @@ export function TrainingView({
       ) {
         setIsLoadingFile(true);
         setLoadStatus('Opening sheet image on reference stand…');
-        destroyActivePdfDoc();
         const dataUrl = await readFileAsDataUrl(file);
+        destroyActivePdfDoc();
+        setReferenceMode('view');
         setReferenceSheetUrl(dataUrl);
         setReferenceSheetLabel(file.name);
         setShowReferenceSheet(true);
-        onNotify(
-          'Opened image on reference stand. Upload .mxl, .musicxml, or .mid for interactive note grading.'
-        );
+
         return;
       }
 
@@ -636,7 +661,15 @@ export function TrainingView({
         )}
 
         {/* Error Recovery Callout */}
-        <ScoreLibrary {...library} activePieceId={activePiece.id} />
+        <ScoreLibrary
+          {...library}
+          activePieceId={activePiece.id}
+          open={(id, fromBeginning) => {
+            if (referenceOnly) setShowReferenceSheet(false);
+            pausedForReference.current = false;
+            library.open(id, fromBeginning);
+          }}
+        />
 
         {uploadError && (
           <div
@@ -664,7 +697,7 @@ export function TrainingView({
         >
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-              Original Sheet Reference · {referenceSheetLabel}
+              Ungraded reference · {referenceSheetLabel}
             </span>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -714,13 +747,32 @@ export function TrainingView({
             </div>
           </div>
 
-          {pdfPageCount > 0 && (
-            <p className="mb-2 text-[11px] text-slate-500 dark:text-slate-400">
-              Tip: Convert PDF sheets to <span className="font-mono font-semibold">.mxl</span> or{' '}
-              <span className="font-mono font-semibold">.musicxml</span> using MuseScore, Audiveris,
-              or PlayScore 2 to unlock note-by-note interactive grading.
-            </p>
-          )}
+          <fieldset className="mb-2 flex flex-wrap gap-x-4 text-sm">
+            <legend className="sr-only">Reference use</legend>
+            <label className="inline-flex min-h-12 items-center gap-2">
+              <input
+                type="radio"
+                name={referenceModeName}
+                checked={referenceMode === 'view'}
+                onChange={() => setReferenceUsage('view')}
+              />
+              View only
+            </label>
+            <label className="inline-flex min-h-12 items-center gap-2">
+              <input
+                type="radio"
+                name={referenceModeName}
+                checked={referenceMode === 'beside'}
+                onChange={() => setReferenceUsage('beside')}
+              />
+              Use beside current score
+            </label>
+          </fieldset>
+          <p role="status" className="mb-2 text-xs text-slate-600 dark:text-slate-300">
+            {referenceOnly
+              ? (isPracticing || isPlayingPiece ? 'Score practice is paused.' : 'Grading is off.')
+              : `Grading uses ${activePiece.title}.`}
+          </p>
 
           <div className="studio-scroll relative max-h-96 overflow-auto rounded-xl border border-slate-200 bg-white p-2 dark:border-[#1f2636]">
             {isTurningPdfPage && (
@@ -738,12 +790,18 @@ export function TrainingView({
         </section>
       )}
 
+      <div hidden={referenceOnly} className={referenceOnly ? 'hidden' : 'contents'}>
       {/* 3. Practice Transport, Mode, Hand Isolation, Tempo & A-B Loop Controls */}
       <section
         aria-label="Practice mode, tempo, hand isolation, and A-B loop controls"
         className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
       >
         <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
+          {showReferenceSheet && referenceMode === 'beside' && (
+            <p className="text-sm">
+              <strong>Graded score</strong> · {activePiece.title}
+            </p>
+          )}
           {/* Primary Start Practice / Play Piece / Reset Actions */}
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1275,6 +1333,7 @@ export function TrainingView({
         onLoopProblemMeasures={onLoopProblemMeasures}
         onClearHistory={onClearHistory}
       />
+      </div>
     </div>
   );
 }
