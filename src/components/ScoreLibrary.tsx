@@ -78,6 +78,11 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
     editorHeading.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
     editorHeading.current?.focus({ preventScroll: true });
   }, [editor]);
+  useEffect(() => {
+    if (editor || busy) return;
+    editorFocus.current?.focus();
+    editorFocus.current = null;
+  }, [editor, busy]);
   const results = useMemo(() => {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return library.entries.filter(entry => {
@@ -111,7 +116,6 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
   function closeEditor() {
     setEditor(null);
     setDuplicate(null);
-    requestAnimationFrame(() => editorFocus.current?.focus());
   }
 
   async function loadFiles(files: File[]) {
