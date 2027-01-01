@@ -8,6 +8,7 @@ import { writeFile } from 'node:fs/promises';
 declare global {
   interface Window {
     sendStudioTestMidi(data: number[]): void;
+    studioTestOutput: number[][];
   }
 }
 
@@ -59,8 +60,8 @@ async function importScore(page: Page) {
   await expect(page.getByRole('button', { name: 'Jump to measure 1', exact: true })).toBeVisible();
 }
 
-async function mockMidi(page: Page) {
-  await page.addInitScript(() => {
+async function mockMidi(page: Page, withOutput = false) {
+  await page.addInitScript((includeOutput) => {
     const input = {
       id: 'isolated-keyboard', name: 'Isolated browser piano', state: 'connected',
       onmidimessage: null as ((event: { data: Uint8Array; timeStamp: number }) => void) | null,
@@ -68,10 +69,19 @@ async function mockMidi(page: Page) {
     Object.defineProperty(window, 'sendStudioTestMidi', {
       value: (data: number[]) => input.onmidimessage?.({ data: Uint8Array.from(data), timeStamp: performance.now() }),
     });
+    window.studioTestOutput = [];
+    const output = {
+      id: 'isolated-piano-output', name: input.name, state: 'connected',
+      send(data: number[]) { window.studioTestOutput.push([...data]); },
+    };
     Object.defineProperty(navigator, 'requestMIDIAccess', {
-      value: async () => ({ inputs: new Map([[input.id, input]]), outputs: new Map(), onstatechange: null }),
+      value: async () => ({
+        inputs: new Map([[input.id, input]]),
+        outputs: includeOutput ? new Map([[output.id, output]]) : new Map(),
+        onstatechange: null,
+      }),
     });
-  });
+  }, withOutput);
 }
 
 async function persistedTakes(page: Page) {
@@ -111,6 +121,30 @@ async function recordTake(page: Page) {
   });
   await page.getByRole('button', { name: 'Stop Rec', exact: true }).click();
 }
+
+test('restores Local Control on suspend and keeps it on in MIDI Out Thru', async ({ page }) => {
+  await mockMidi(page, true);
+  await page.goto('./#settings-connections');
+  await page.getByRole('button', { name: 'Connect USB MIDI', exact: true }).click();
+  const controls = () => page.evaluate(() => window.studioTestOutput.filter((message) => message[1] === 122).map((message) => message[2]));
+  await expect.poll(controls).toEqual([0]);
+  await page.evaluate(() => window.dispatchEvent(new Event('studio-native-suspend')));
+  await expect.poll(controls).toEqual([0, 127]);
+  await page.evaluate(() => window.dispatchEvent(new Event('studio-native-resume')));
+  await expect.poll(controls).toEqual([0, 127, 0]);
+
+  await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Play', exact: true }).click();
+  await page.getByText('Advanced play controls', { exact: true }).click();
+  await page.getByRole('radio', { name: 'Device Audio', exact: true }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('radio', { name: 'MIDI Out Thru', exact: true })).toBeChecked();
+  await expect.poll(controls).toEqual([0, 127, 0, 127]);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('studio-native-suspend'));
+    window.dispatchEvent(new Event('studio-native-resume'));
+  });
+  expect(await controls()).toEqual([0, 127, 0, 127]);
+});
 
 test('a second tab preserves the first recording and deletion keeps the other take', async ({ page, context }) => {
   const second = await context.newPage();

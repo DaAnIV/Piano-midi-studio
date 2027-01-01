@@ -44,7 +44,7 @@ class StudioMidiPlugin : Plugin() {
         val device: MidiDevice,
         val fromDevice: MutableList<MidiOutputPort> = mutableListOf(),
         val toDevice: MutableMap<Int, MidiInputPort> = mutableMapOf(),
-        val activeChannels: MutableMap<Int, MutableSet<Int>> = mutableMapOf(),
+        val outputCleanup: MutableMap<Int, MidiOutputCleanup> = mutableMapOf(),
     )
 
     private val main = Handler(Looper.getMainLooper())
@@ -125,10 +125,7 @@ class StudioMidiPlugin : Plugin() {
         } ?: return@onMain call.reject("MIDI output is busy", "UNAVAILABLE")
         try {
             port.send(bytes, 0, bytes.size)
-            val status = bytes[0].toInt() and 255
-            if (status in 0x80..0xEF) {
-                device.activeChannels.getOrPut(number) { mutableSetOf() }.add(status and 15)
-            }
+            device.outputCleanup.getOrPut(number) { MidiOutputCleanup() }.record(bytes)
             call.resolve()
         } catch (error: IOException) {
             call.reject("MIDI output failed", "UNAVAILABLE", error)
@@ -352,16 +349,10 @@ class StudioMidiPlugin : Plugin() {
     private fun portId(device: Int, direction: String, port: Int) = "android:$device:$direction:$port"
 
     private fun release(opened: OpenDevice) {
-        for ((number, channels) in opened.activeChannels) {
+        for ((number, cleanup) in opened.outputCleanup) {
             val port = opened.toDevice[number] ?: continue
-            for (channel in channels) {
-                for (controller in listOf(64, 66, 67, 123)) {
-                    val message = byteArrayOf((0xB0 or channel).toByte(), controller.toByte(), 0)
-                    runCatching { port.send(message, 0, message.size) }
-                }
-            }
+            cleanup.release { message -> runCatching { port.send(message, 0, message.size) }.isSuccess }
         }
-        opened.activeChannels.clear()
     }
 
     private fun closeDevice(id: Int) {
@@ -397,11 +388,14 @@ class StudioMidiPlugin : Plugin() {
         paused = true
         if (bluetoothCall != null) finishBluetooth("Bluetooth MIDI scan interrupted")
         devices.values.forEach(::release)
+        bridge.triggerWindowJSEvent("studio-native-suspend")
     }
 
     override fun handleOnResume() {
+        val wasPaused = paused
         paused = false
         if (watching) scanMidiDevices()
+        if (wasPaused) bridge.triggerWindowJSEvent("studio-native-resume")
     }
 
     override fun handleOnDestroy() = clear()

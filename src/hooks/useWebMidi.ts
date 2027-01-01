@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MidiInputPacket } from '../platform/midiProvider';
+import { isAndroidShell } from '../platform/capacitorEnvironment';
 import { isKnownKeyboardPort, StudioMidiManager } from '../services/midiManager';
 import type { MidiVoiceSource } from '../services/midiVoiceOwners';
 import { MidiThruHandoffEngine } from '../services/midiThruHandoff';
@@ -144,6 +145,7 @@ export function useWebMidi({
   const hwSostActiveRef = useRef(false);
   const hwSostSentNativeRef = useRef(false);
   const localControlMutedRef = useRef(false);
+  const muteLocalControlRequestedRef = useRef(false);
 
   const appendLog = useCallback((source: MidiSource | 'out' | 'sys', message: string) => {
     const time = new Date().toTimeString().slice(0, 8);
@@ -189,7 +191,7 @@ export function useWebMidi({
           midiInputsRef.current = inputs;
           midiOutputsRef.current = outputs;
           if (!autoSelected.outputId) {
-            localControlMutedRef.current = false;
+            if (!mgr.hasHardwareOutput()) localControlMutedRef.current = false;
             ch0VolumeBoostedRef.current = false;
             handoffEngineRef.current.reset();
           }
@@ -200,7 +202,7 @@ export function useWebMidi({
         },
         onBleStateChanged: (connected, name) => {
           if (!connected) {
-            localControlMutedRef.current = false;
+            if (!mgr.hasHardwareOutput()) localControlMutedRef.current = false;
             ch0VolumeBoostedRef.current = false;
             handoffEngineRef.current.reset();
           }
@@ -228,7 +230,13 @@ export function useWebMidi({
     };
     let nativeBlocked = false;
     const resume = () => {
-      if (!document.hidden && !nativeBlocked) mgr.setSuspended(false);
+      if (document.hidden || nativeBlocked) return;
+      mgr.setSuspended(false);
+      if (muteLocalControlRequestedRef.current && !localControlMutedRef.current && mgr.hasHardwareOutput()) {
+        mgr.sendMidiOut([0xb0, 123, 0]);
+        mgr.sendMidiOut([0xb0, 122, 0]);
+        localControlMutedRef.current = true;
+      }
     };
     const onVisibility = () => {
       if (document.hidden) suspend();
@@ -240,6 +248,8 @@ export function useWebMidi({
       suspend();
     };
     const onNativeResume = () => {
+      // Native cleanup restores Local Control even when the WebView cannot run on pause.
+      if (nativeBlocked || isAndroidShell()) localControlMutedRef.current = false;
       nativeBlocked = false;
       resume();
     };
@@ -441,13 +451,14 @@ export function useWebMidi({
 
   const setLocalControl = useCallback(
     (enabled: boolean) => {
+      muteLocalControlRequestedRef.current = !enabled;
       const mgr = managerRef.current;
       if (!mgr || !mgr.hasHardwareOutput()) {
         if (enabled) localControlMutedRef.current = false;
         return;
       }
       if (!enabled) {
-        if (localControlMutedRef.current) return;
+        if (document.hidden || localControlMutedRef.current) return;
         localControlMutedRef.current = true;
         sendRawOut([0xb0, 123, 0]);
         sendRawOut([0xb0, 122, 0], 'Piano Local Control: OFF (muted for Device Audio)');
