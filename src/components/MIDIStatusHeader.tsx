@@ -30,18 +30,18 @@ export function MIDIStatusHeader({
 }: MIDIStatusHeaderProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-md dark:border-[#1f2636] dark:bg-[#0a0c10]/95">
-      <div className="mx-auto flex h-14 max-w-[1220px] items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6">
+      <div className="mx-auto flex h-14 max-w-[1220px] items-center justify-between gap-1.5 px-2 sm:gap-6 sm:px-6">
         <button
           type="button"
           onClick={() => onNavigate('play')}
           aria-label="Concert MIDI Studio"
-          className="min-w-0 truncate whitespace-nowrap text-sm font-bold tracking-tight text-slate-900 transition-colors hover:text-sky-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 sm:text-base dark:text-slate-100 dark:hover:text-white"
+          className="shrink-0 whitespace-nowrap text-sm font-bold tracking-tight text-slate-900 transition-colors hover:text-sky-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 sm:text-base dark:text-slate-100 dark:hover:text-white"
         >
           <span className="sm:hidden">Studio</span>
           <span className="hidden sm:inline">Concert MIDI Studio</span>
         </button>
 
-        <nav aria-label="Primary navigation" className="flex shrink-0 items-center gap-3 text-sm font-medium sm:gap-6">
+        <nav aria-label="Primary navigation" className="flex shrink-0 items-center gap-2 text-sm font-medium sm:gap-6">
           <button
             type="button"
             onClick={() => onNavigate('play')}
@@ -82,7 +82,7 @@ export function MIDIStatusHeader({
           </button>
         </nav>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           <a
             href={GITHUB_REPO_URL}
             target="_blank"

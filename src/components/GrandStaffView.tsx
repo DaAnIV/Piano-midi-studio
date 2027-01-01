@@ -53,6 +53,7 @@ function loadOsmdModule(): Promise<OsmdModule> {
 
 interface GrandStaffViewProps {
   piece: TrainingPiece;
+  compactPractice: boolean;
   theme: ThemeMode;
   practiceMode: PracticeMode;
   waitPolicy: WaitPolicy;
@@ -204,6 +205,7 @@ function styleVexFlowNoteGroup(
 
 export function GrandStaffView({
   piece,
+  compactPractice,
   theme,
   practiceMode,
   waitPolicy,
@@ -1027,11 +1029,12 @@ export function GrandStaffView({
   useEffect(() => {
     const container = scrollRef.current;
     if (!container || !playheadRect) return;
+    const animate = !compactPractice && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     const beatChanged =
       Math.abs(lastFollowBeatRef.current - playheadBeat) > 0.001 ||
       lastFollowLayoutRef.current !== layoutMode;
-    if (!beatChanged) return;
+    if (!beatChanged && !compactPractice) return;
     lastFollowBeatRef.current = playheadBeat;
     lastFollowLayoutRef.current = layoutMode;
 
@@ -1051,7 +1054,7 @@ export function GrandStaffView({
       if (playheadRect.x < currentLeft + 44 || playheadRect.x > currentLeft + viewW * 0.72) {
         container.scrollTo({
           left: targetLeft,
-          behavior: isPracticing ? 'smooth' : 'auto',
+          behavior: animate && isPracticing ? 'smooth' : 'instant',
         });
       }
       return;
@@ -1074,12 +1077,13 @@ export function GrandStaffView({
         );
         container.scrollTo({
           top: targetTop,
-          behavior: isPracticing || isPlayingPiece ? 'smooth' : 'auto',
+          behavior: animate && (isPracticing || isPlayingPiece) ? 'smooth' : 'instant',
         });
       }
       lastScrolledTopRef.current = sysTop;
     }
   }, [
+    compactPractice,
     continuousFollow,
     isFullScreen,
     isPlayingPiece,
@@ -1664,6 +1668,7 @@ export function GrandStaffView({
               Engraved Grand Staff
             </h2>
             <p
+              hidden={compactPractice}
               className={`text-xs ${
                 isEditMode
                   ? 'font-medium text-amber-700 dark:text-amber-300'
@@ -1680,7 +1685,7 @@ export function GrandStaffView({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className={`flex flex-wrap items-center gap-2 ${compactPractice ? '[&>*:not(:last-child)]:hidden' : ''}`}>
             {/* Page vs Strip (Both powered natively by OSMD v3) */}
             <div
               role="group"
@@ -1845,8 +1850,8 @@ export function GrandStaffView({
                   : 'border-slate-200 dark:border-[#1f2636]'
               } ${
                 layoutMode === 'page'
-                  ? 'max-h-[560px] overflow-y-auto overflow-x-hidden'
-                  : 'max-h-[420px] overflow-x-auto overflow-y-auto'
+                  ? `${compactPractice ? 'max-h-[225px]' : 'max-h-[560px]'} overflow-y-auto overflow-x-hidden`
+                  : `${compactPractice ? 'max-h-[225px]' : 'max-h-[420px]'} overflow-x-auto overflow-y-auto`
               }`
         }
       >

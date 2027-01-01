@@ -1,7 +1,7 @@
 import { ScoreLibrary, type ScoreLibraryControls } from './ScoreLibrary';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
 import { keepScreenAwake } from '../platform/capacitorEnvironment';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -33,6 +33,7 @@ import type {
 } from '../types/training';
 import type { PdfDocumentHandle } from '../utils/pdfSheetRenderer';
 import { saveRawMusicXml } from '../utils/musicXmlCache';
+import { midiToNoteName } from '../utils/midiProtocol';
 import {
   parseMidiFile,
   parseMusicXmlText,
@@ -178,6 +179,21 @@ export function TrainingView({
   const referenceModeName = useId();
   const pausedForReference = useRef(false);
   const referenceOnly = showReferenceSheet && referenceMode === 'view';
+  const [phoneLayout, setPhoneLayout] = useState(() => matchMedia('(max-width: 639px)').matches);
+  const phoneTransportRef = useRef<HTMLElement>(null);
+  const compactPractice = phoneLayout && isPracticing && !referenceOnly;
+
+  useEffect(() => {
+    const query = matchMedia('(max-width: 639px)');
+    const update = () => setPhoneLayout(query.matches);
+    query.addEventListener('change', update);
+    update();
+    return () => query.removeEventListener('change', update);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (compactPractice) phoneTransportRef.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }, [compactPractice]);
 
   useEffect(() => {
     if (referenceOnly && (isPracticing || isPlayingPiece) && !navigation.isPaused) {
@@ -480,9 +496,67 @@ export function TrainingView({
   }
   const playPieceLabel =
     scopeBadgeParts.length > 0 ? `Play ${scopeBadgeParts.join(' · ')}` : 'Play Piece';
+  const tempoTargets = compactPractice && practiceSettings.mode === 'tempo'
+    ? [...new Set([...pianoGuideState.expectedRh, ...pianoGuideState.expectedLh])].map(midiToNoteName)
+    : [];
+
+  const practiceButton = (
+    <button
+      type="button"
+      onClick={() => (isPracticing ? onStopPractice(true) : onStartPractice())}
+      className={`inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl border px-4 py-2 text-sm font-semibold text-white transition-colors ${
+        isPracticing
+          ? 'border-rose-500 bg-rose-600 hover:bg-rose-500'
+          : 'border-emerald-600 bg-emerald-600 hover:bg-emerald-500'
+      }`}
+    >
+      {isPracticing ? (
+        <>
+          <Square className="h-4 w-4 fill-current" aria-hidden="true" />
+          Stop &amp; Grade
+        </>
+      ) : (
+        <>
+          <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+          Start Practice
+        </>
+      )}
+    </button>
+  );
 
   return (
-    <div className="flex flex-col gap-4 sm:gap-5">
+    <div className={`flex min-w-0 flex-col ${compactPractice ? 'gap-2' : 'gap-4 sm:gap-5'}`}>
+      {phoneLayout && !referenceOnly && (
+        <section
+          ref={phoneTransportRef}
+          aria-label="Phone practice controls"
+          className={`flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 dark:border-[#232b3d] dark:bg-[#11151e] ${
+            compactPractice ? 'z-20 scroll-mt-14 sticky top-14' : ''
+          }`}
+        >
+          {practiceButton}
+          {compactPractice && (
+            <>
+              <button
+                type="button"
+                onClick={navigation.onTogglePause}
+                className="min-h-11 rounded-lg border border-slate-300 px-2 text-sm dark:border-[#323b4e]"
+              >
+                {navigation.isPaused ? 'Resume' : 'Pause'}
+              </button>
+              <span className="text-xs font-medium tabular-nums" role="status">
+                {countInBeat > 0 ? `Count-in: ${countInBeat}` : `M${activeMeasure}`}
+              </span>
+              <div className="min-w-0 basis-full break-words text-xs">
+                <span className="font-medium">{activePiece.title}</span>
+                {tempoTargets.length > 0 && (
+                  <span className="block">Next: {tempoTargets.join(' ')}</span>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+      )}
       {/* 1. Sheet Upload, Piece Selector & Analysis Metadata Bar */}
       <section
         aria-label="Sheet music upload, library, and analysis summary"
@@ -497,7 +571,8 @@ export function TrainingView({
           const dropped = e.dataTransfer.files?.[0];
           if (dropped) void handleIncomingFile(dropped);
         }}
-        className={`rounded-2xl border bg-white p-4 shadow-xs transition-colors sm:p-5 dark:bg-[#11151e] dark:shadow-none ${
+        hidden={compactPractice}
+        className={`min-w-0 rounded-2xl border bg-white p-4 shadow-xs transition-colors sm:p-5 dark:bg-[#11151e] dark:shadow-none ${
           isDragging
             ? 'border-sky-500 ring-2 ring-sky-500/20 dark:border-sky-400'
             : 'border-slate-200 dark:border-[#232b3d]'
@@ -513,7 +588,7 @@ export function TrainingView({
               id="training-piece-select"
               value={activePiece.id}
               onChange={(e) => onSelectPiece(e.target.value)}
-              className="min-h-[44px] min-w-[220px] flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-900 focus:border-sky-500 focus:outline-none sm:max-w-md dark:border-[#2a3347] dark:bg-[#0d1017] dark:text-slate-100"
+              className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-900 focus:border-sky-500 focus:outline-none sm:max-w-md dark:border-[#2a3347] dark:bg-[#0d1017] dark:text-slate-100"
             >
               {userPieces.length > 0 && (
                 <optgroup label="Your Uploaded Sheets">
@@ -798,6 +873,7 @@ export function TrainingView({
       {/* 3. Practice Transport, Mode, Hand Isolation, Tempo & A-B Loop Controls */}
       <section
         aria-label="Practice mode, tempo, hand isolation, and A-B loop controls"
+        hidden={compactPractice}
         className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
       >
         <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
@@ -808,27 +884,7 @@ export function TrainingView({
           )}
           {/* Primary Start Practice / Play Piece / Reset Actions */}
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => (isPracticing ? onStopPractice(true) : onStartPractice())}
-              className={`inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl border px-4 py-2 text-sm font-semibold transition-colors ${
-                isPracticing
-                  ? 'border-rose-500 bg-rose-600 text-white hover:bg-rose-500'
-                  : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-500'
-              }`}
-            >
-              {isPracticing ? (
-                <>
-                  <Square className="h-4 w-4 fill-current" aria-hidden="true" />
-                  Stop &amp; Grade
-                </>
-              ) : (
-                <>
-                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                  Start Practice
-                </>
-              )}
-            </button>
+            {!phoneLayout && practiceButton}
 
             <button
               type="button"
@@ -1265,6 +1321,7 @@ export function TrainingView({
       {/* 4. Focal Anchor: Live Interactive Grand Staff */}
       <GrandStaffView
         piece={activePiece}
+        compactPractice={compactPractice}
         theme={theme}
         practiceMode={practiceSettings.mode}
         waitPolicy={practiceSettings.waitPolicy}
@@ -1319,8 +1376,9 @@ export function TrainingView({
 
       {/* 5. Synchronized 88-Key Guided Piano Stage */}
       <PianoRoll
+        compact={compactPractice}
         keyboardState={keyboardState}
-        showWaterfall={showWaterfall}
+        showWaterfall={showWaterfall && !compactPractice}
         keyboardZoom={keyboardZoom}
         theme={theme}
         guideState={pianoGuideState}

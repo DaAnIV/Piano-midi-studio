@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from 'lucide-react';
 import type { KeyboardVisualState, KeyboardZoomMode, ThemeMode } from '../types/midi';
 import type { PianoGuideState } from '../types/training';
@@ -6,6 +6,7 @@ import { midiToNoteName } from '../utils/midiProtocol';
 
 interface PianoRollProps {
   keyboardState: KeyboardVisualState;
+  compact?: boolean;
   showWaterfall: boolean;
   keyboardZoom: KeyboardZoomMode;
   theme: ThemeMode;
@@ -34,6 +35,7 @@ interface RollColumn {
 
 export function PianoRoll({
   keyboardState,
+  compact = false,
   showWaterfall,
   keyboardZoom,
   theme,
@@ -101,7 +103,7 @@ export function PianoRoll({
   }, []);
 
   const centerOnMiddleC = useCallback(
-    (behavior: ScrollBehavior = 'smooth') => {
+    (behavior: ScrollBehavior) => {
       const el = scrollContainerRef.current;
       const c4Col = columnMap.get(60);
       if (!el || !c4Col) return;
@@ -116,16 +118,35 @@ export function PianoRoll({
     const el = scrollContainerRef.current;
     if (!el) return;
     const octavePx = (el.scrollWidth / 52) * 7;
-    el.scrollBy({ left: direction * octavePx, behavior: 'smooth' });
-  }, []);
+    const animate = !compact && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollBy({ left: direction * octavePx, behavior: animate ? 'smooth' : 'instant' });
+  }, [compact]);
 
   // Center on Middle C (C4) on initial mount and whenever Touch Zoom toggles
   useEffect(() => {
+    if (compact) return;
     const frame = requestAnimationFrame(() => {
       centerOnMiddleC('auto');
     });
     return () => cancelAnimationFrame(frame);
-  }, [centerOnMiddleC, keyboardZoom]);
+  }, [centerOnMiddleC, compact, keyboardZoom]);
+
+  useLayoutEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!compact || !el || activePointersRef.current.size > 0) return;
+    const midis = [...(guideState?.expectedRh ?? []), ...(guideState?.expectedLh ?? [])];
+    if (midis.length === 0) return;
+    const first = columnMap.get(Math.min(...midis));
+    const last = columnMap.get(Math.max(...midis));
+    if (!first || !last) return;
+    const left = first.leftPct / 100 * el.scrollWidth;
+    const right = (last.leftPct + last.widthPct) / 100 * el.scrollWidth;
+    if (left < el.scrollLeft || right > el.scrollLeft + el.clientWidth) {
+      el.scrollLeft = right - left >= el.clientWidth
+        ? left
+        : (left + right - el.clientWidth) / 2;
+    }
+  }, [columnMap, compact, guideState, keyboardState.activeNotes]);
 
   // Real-time upward scrolling live piano roll canvas aligned directly above the 88 keys
   useEffect(() => {
@@ -333,29 +354,29 @@ export function PianoRoll({
 
   const whiteKeys = keys.filter((k) => !k.isBlack);
   const blackKeys = keys.filter((k) => k.isBlack);
-  const isTouchZoom = keyboardZoom === 'touch';
+  const isTouchZoom = compact || keyboardZoom === 'touch';
 
   return (
     <section
       ref={sectionRef}
       id="piano-roll"
       aria-label="88-key piano roll and interactive concert keyboard"
-      className="piano-roll-stage rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
+      className={`piano-roll-stage min-w-0 rounded-2xl border border-slate-200 bg-white shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none ${compact ? 'p-2' : 'p-4'}`}
     >
       {/* Top Toolbar: Title, Live Note Readout, Octave Navigation & Touch Zoom */}
-      <div className="mb-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+      <div className={`flex sm:items-center sm:justify-between ${compact ? 'mb-1.5 flex-wrap items-center justify-between gap-1' : 'mb-3 flex-col gap-2.5 sm:flex-row'}`}>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Piano Roll &amp; Keyboard
+            {compact ? 'Touch Keyboard' : 'Piano Roll & Keyboard'}
           </h2>
-          <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+          <span hidden={compact} className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
             Active:{' '}
             <strong className="font-semibold text-sky-700 dark:text-sky-300">{activeNames}</strong>
           </span>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+          <span hidden={compact} aria-hidden="true" className="text-slate-300 dark:text-slate-600">
             ·
           </span>
-          <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+          <span hidden={compact} className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
             Voices:{' '}
             <strong className="font-semibold text-slate-800 dark:text-slate-200">
               {keyboardState.voiceCount}
@@ -381,7 +402,7 @@ export function PianoRoll({
             </button>
             <button
               type="button"
-              onClick={() => centerOnMiddleC('smooth')}
+              onClick={() => centerOnMiddleC(compact || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth')}
               title="Center keyboard on Middle C (C4)"
               className="min-h-[36px] whitespace-nowrap rounded-md px-2.5 font-mono text-xs font-semibold text-slate-700 transition-colors hover:bg-white hover:text-sky-700 dark:text-slate-200 dark:hover:bg-[#1a2233] dark:hover:text-sky-300"
             >
@@ -398,7 +419,7 @@ export function PianoRoll({
             </button>
           </div>
 
-          <button
+          {!compact && <button
             type="button"
             onClick={onToggleKeyboardZoom}
             className={`inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
@@ -414,15 +435,15 @@ export function PianoRoll({
               <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             {isTouchZoom ? 'Full 88' : 'Touch Zoom'}
-          </button>
+          </button>}
 
-          <button
+          {!compact && <button
             type="button"
             onClick={onToggleWaterfall}
             className="min-h-[38px] whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#0d1017] dark:text-slate-300 dark:hover:border-slate-500 dark:hover:text-white"
           >
             {showWaterfall ? 'Hide Roll' : 'Show Roll'}
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -456,7 +477,7 @@ export function PianoRoll({
           <div
             onPointerMove={handleKeyboardPointerMove}
             className={`relative w-full touch-none select-none ${
-              isTouchZoom ? 'h-[132px] sm:h-[144px]' : 'h-[108px] sm:h-[124px]'
+              compact ? 'h-24' : isTouchZoom ? 'h-[132px] sm:h-[144px]' : 'h-[108px] sm:h-[124px]'
             }`}
           >
             {whiteKeys.map((k) => {
@@ -568,7 +589,7 @@ export function PianoRoll({
       </div>
 
       {/* Quiet Color Legend */}
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-600 dark:text-slate-400">
+      <div className={`mt-2.5 flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-600 dark:text-slate-400 ${compact ? 'hidden' : 'flex'}`}>
         {guideState ? (
           <>
             <span className="inline-flex items-center gap-2">
