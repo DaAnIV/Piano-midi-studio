@@ -8,12 +8,18 @@ export function applyScoreEdits(original: TrainingPiece): TrainingPiece {
 
   let bpm = original.bpm;
   let changedNotation = false;
+  let changedFingering = false;
   const notes = new Map(original.notes.map((note) => [note.id, note]));
   for (const edit of edits) {
     if (edit.kind === 'tempo') {
       bpm = edit.bpm;
     } else if (edit.kind === 'delete') {
       changedNotation = notes.delete(edit.noteId) || changedNotation;
+    } else if (edit.kind === 'fingering') {
+      const note = notes.get(edit.noteId);
+      if (!note) continue;
+      notes.set(note.id, { ...note, finger: edit.finger ?? undefined });
+      changedFingering = true;
     } else if (edit.kind === 'note') {
       const note = notes.get(edit.noteId);
       if (!note) continue;
@@ -26,7 +32,7 @@ export function applyScoreEdits(original: TrainingPiece): TrainingPiece {
     bpm,
     notes: changedNotation
       ? [...notes.values()].sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi)
-      : original.notes,
+      : changedFingering ? [...notes.values()] : original.notes,
     hasRawMusicXml: original.hasRawMusicXml && !changedNotation,
   };
 }

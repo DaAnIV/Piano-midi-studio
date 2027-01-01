@@ -7,7 +7,7 @@ import type { RefObject } from 'react';
 import type { TurnDirection } from '../utils/standPageTurns';
 import { beatInMeasure, measureAtBeat, measureTiming } from '../utils/scoreTimeline';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -35,6 +35,7 @@ import type {
 } from 'opensheetmusicdisplay';
 import type { ThemeMode } from '../types/midi';
 import type {
+  FingerNumber,
   HandFilter,
   HandId,
   LiveStepFeedback,
@@ -115,6 +116,7 @@ interface GrandStaffViewProps {
     partial: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>>
   ) => void;
   onDeleteNote: (noteId: string) => void;
+  onSetFingering: (noteId: string, finger: FingerNumber | null) => void;
   onUndoScoreEdit: () => void;
   onRestoreScore: () => void;
   onAuditionNote: (midi: number) => void;
@@ -269,6 +271,7 @@ export function GrandStaffView({
   onChangeTranspose,
   onUpdateNote,
   onDeleteNote,
+  onSetFingering,
   onUndoScoreEdit,
   onRestoreScore,
   onAuditionNote,
@@ -422,6 +425,33 @@ export function GrandStaffView({
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [exitFullScreen, isFullScreen]);
+
+  const [fingeringPins, setFingeringPins] = useState<Array<{ note: ScoreNote; left: number; top: number }>>([]);
+  useLayoutEffect(() => {
+    const host = osmdHostRef.current;
+    if (!host || isLoadingScore) {
+      setFingeringPins([]);
+      return;
+    }
+    const origin = host.getBoundingClientRect();
+    const pins = piece.notes.flatMap(note => {
+      if (!note.finger) return [];
+      const group = noteSvgMapRef.current.get(note.id)?.svgGroups.find(element => element.isConnected);
+      const head = group?.querySelector('.vf-notehead') ?? group;
+      const rect = head?.getBoundingClientRect();
+      if (!rect?.width || !rect.height) return [];
+      return [{ note, left: rect.right - origin.left + 5, top: rect.top - origin.top + rect.height / 2 }];
+    }).sort((a, b) => a.top - b.top || a.left - b.left);
+    for (let index = 1; index < pins.length; index++) {
+      const current = pins[index];
+      const neighbors = [];
+      for (let previous = index - 1; previous >= 0 && current.top - pins[previous].top < 10; previous--) {
+        neighbors.push(pins[previous].left);
+      }
+      while (neighbors.some(left => Math.abs(current.left - left) < 12)) current.left += 12;
+    }
+    setFingeringPins(pins);
+  }, [piece.notes, isLoadingScore, measureBoxes]);
 
   const selectedNote = useMemo(
     () => piece.notes.find((n) => n.id === selectedNoteId) ?? null,
@@ -1995,6 +2025,18 @@ export function GrandStaffView({
             );
           })}
 
+          {fingeringPins.map(({ note, left, top }) => (
+            <span
+              key={note.id}
+              data-fingering-note={note.id}
+              aria-label={`${midiToNoteName(note.midi)} · Finger ${note.finger}`}
+              className="pointer-events-none absolute z-10 -translate-y-1/2 rounded bg-white/85 px-0.5 font-mono text-xs font-bold leading-none text-indigo-800 dark:bg-[#0b0e15]/90 dark:text-indigo-200"
+              style={{ left, top }}
+            >
+              {note.finger}
+            </span>
+          ))}
+
           {/* 1. Active A–B Section Highlight Bands */}
           {!isLoadingScore &&
             sectionBands.map((band) => (
@@ -2167,6 +2209,20 @@ export function GrandStaffView({
         </div>
       )}
 
+      {isEditMode && !isLoadingScore && (
+        <label className="flex min-h-11 flex-wrap items-center gap-2 px-2 text-sm">
+          Select a note in measure {activeMeasure}
+          <select className="min-h-11 rounded-lg border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-[#11151e]"
+            value={selectedNote?.measure === activeMeasure ? selectedNote.id : ''}
+            onChange={(event) => setSelectedNoteId(event.target.value || null)}>
+            <option value="">Choose a note</option>
+            {piece.notes.filter(note => note.measure === activeMeasure).map(note => (
+              <option key={note.id} value={note.id}>{midiToNoteName(note.midi)} · Beat {note.beat} · {note.hand === 'rh' ? 'Right' : 'Left'}</option>
+            ))}
+          </select>
+        </label>
+      )}
+
       {/* Edit Sheet Mode Prompt (when Edit Sheet is on and no notehead is selected yet) */}
       {isEditMode && !selectedNote && !isLoadingScore && (
         <div
@@ -2177,7 +2233,7 @@ export function GrandStaffView({
           <span className="inline-flex items-center gap-1.5">
             <Pencil className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
             <span>
-              <strong>Sheet Editing On</strong> — tap any notehead to adjust pitch, octave, hand, or delete it.
+              <strong>Sheet Editing On</strong> — tap a notehead to add fingering or edit the note.
             </span>
           </span>
           <button
@@ -2214,6 +2270,19 @@ export function GrandStaffView({
             <span aria-hidden="true">·</span>
             <span>{selectedNote.hand === 'rh' ? 'Right Hand' : 'Left Hand'}</span>
           </div>
+
+          <label className="flex min-h-11 items-center gap-2">
+            Finger number
+            <select
+              aria-label="Finger number"
+              value={selectedNote.finger ?? ''}
+              onChange={(event) => onSetFingering(selectedNote.id, event.target.value ? Number(event.target.value) as FingerNumber : null)}
+              className="min-h-11 rounded-lg border border-amber-300 bg-white px-2 dark:border-amber-600 dark:bg-[#11151e]"
+            >
+              <option value="">None</option>
+              {[1, 2, 3, 4, 5].map(finger => <option key={finger} value={finger}>{finger}</option>)}
+            </select>
+          </label>
 
           <div className="flex flex-wrap items-center gap-1.5">
             <button

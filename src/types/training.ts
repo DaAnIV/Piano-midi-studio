@@ -8,6 +8,8 @@ export type WaitPolicy = 'strict' | 'flow';
 
 export type ScoreSourceType = 'builtin' | 'musicxml' | 'midi' | 'image' | 'pdf';
 
+export type FingerNumber = 1 | 2 | 3 | 4 | 5;
+
 export type AccidentalKind = 'sharp' | 'flat' | 'natural' | null;
 
 export interface ScoreNote {
@@ -23,6 +25,7 @@ export interface ScoreNote {
   durationBeats: number;
   hand: HandId;
   accidental?: AccidentalKind;
+  finger?: FingerNumber;
 }
 
 export interface KeySignatureChange {
@@ -34,6 +37,7 @@ export interface KeySignatureChange {
 export type ScoreEdit =
   | { kind: 'note'; noteId: string; changes: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>> }
   | { kind: 'delete'; noteId: string }
+  | { kind: 'fingering'; noteId: string; finger: FingerNumber | null }
   | { kind: 'tempo'; bpm: number }
   | { kind: 'restore' };
 

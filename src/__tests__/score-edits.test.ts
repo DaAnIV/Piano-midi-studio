@@ -29,3 +29,21 @@ test('a tempo edit changes working tempo while preserving original engraving', (
   expect(applyScoreEdits(tempo)).toMatchObject({ bpm:90, hasRawMusicXml:true });
   expect(applyScoreEdits(appendScoreEdit(tempo,{ kind:'restore' })).bpm).toEqual(original.bpm);
 });
+
+test('chord fingering edits and clears preserve note identities and raw engraving', () => {
+  const original = {
+    ...STARTER_TRAINING_PIECES[0],
+    hasRawMusicXml: true,
+  };
+  const [first, second] = original.notes;
+  const marked = appendScoreEdit(appendScoreEdit(original,
+    { kind: 'fingering', noteId: first.id, finger: 1 }),
+  { kind: 'fingering', noteId: second.id, finger: 4 });
+  const projected = applyScoreEdits(marked);
+  expect(projected.notes.slice(0, 2).map(note => note.finger)).toEqual([1, 4]);
+  expect(projected.notes.map(({ finger: _finger, ...note }) => note)).toEqual(original.notes);
+  expect(projected.hasRawMusicXml).toBe(true);
+  const cleared = appendScoreEdit(marked, { kind: 'fingering', noteId: first.id, finger: null });
+  expect(applyScoreEdits(cleared).notes.slice(0, 2).map(note => note.finger)).toEqual([undefined, 4]);
+  expect(applyScoreEdits(undoScoreEdit(cleared)).notes[0].finger).toBe(1);
+});

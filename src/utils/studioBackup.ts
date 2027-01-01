@@ -66,13 +66,14 @@ const take: Validator = (value) => {
 
 const note: Validator = (value) => matches(value, {
   id, midi, measure: measureNumber, beat: positive, startBeat: nonnegative, durationBeats: positive, hand,
-}, { accidental: oneOf('sharp', 'flat', 'natural', null) });
+}, { accidental: oneOf('sharp', 'flat', 'natural', null), finger: oneOf(1, 2, 3, 4, 5) });
 
 const scoreEdit: Validator = (value) => {
   if (!object(value)) return false;
   switch (value.kind) {
     case 'note': return id(value.noteId) && matches(value.changes, {}, { midi, hand, durationBeats: positive });
     case 'delete': return id(value.noteId);
+    case 'fingering': return id(value.noteId) && oneOf(1, 2, 3, 4, 5, null)(value.finger);
     case 'tempo': return positive(value.bpm);
     case 'restore': return true;
     default: return false;

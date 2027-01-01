@@ -1492,6 +1492,7 @@ export default function App() {
               onUpdatePracticeSettings={training.updatePracticeSettings}
               onUpdateNote={training.updateNoteInActivePiece}
               onDeleteNote={training.deleteNoteInActivePiece}
+              onSetFingering={training.setNoteFingering}
               onUndoScoreEdit={training.undoActiveScoreEdit}
               onRestoreScore={training.restoreActiveScore}
               onUpdatePieceBpm={training.updateActivePieceBpm}

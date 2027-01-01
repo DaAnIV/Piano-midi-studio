@@ -8,6 +8,7 @@ import { createPracticeDuration } from '../utils/practiceProgress';
 import { buildSteps, CHORD_GROUP_TOLERANCE_BEATS, type ChordStep } from '../utils/scoreOnsets';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  FingerNumber,
   HandFilter,
   LiveStepFeedback,
   NoteGradeStatus,
@@ -1407,7 +1408,7 @@ export function useTrainingSession({
   const applyEdit = useCallback((edit: ScoreEdit) => {
     const current = pieceRef.current;
     if (!piecesHydrated) return;
-    stopBeforeScoreEdit();
+    if (edit.kind !== 'fingering') stopBeforeScoreEdit();
     if (userPieces.some(piece => piece.id === current.id)) {
       editStoredVersion(current.id, piece => appendScoreEdit(piece, edit));
     } else {
@@ -1440,6 +1441,11 @@ export function useTrainingSession({
     applyEdit({ kind: 'note', noteId, changes });
   }, [applyEdit]);
 
+  const setNoteFingering = useCallback((noteId: string, finger: FingerNumber | null) => {
+    const note = pieceRef.current.notes.find(entry => entry.id === noteId);
+    if (note && (note.finger ?? null) !== finger) applyEdit({ kind: 'fingering', noteId, finger });
+  }, [applyEdit]);
+
   const deleteNoteInActivePiece = useCallback((noteId: string) => {
     if (pieceRef.current.notes.some((note) => note.id === noteId)) applyEdit({ kind: 'delete', noteId });
   }, [applyEdit]);
@@ -1452,7 +1458,7 @@ export function useTrainingSession({
   const undoActiveScoreEdit = useCallback(() => {
     const current = pieceRef.current;
     if (!current.scoreEdits?.length) return;
-    stopBeforeScoreEdit();
+    if (current.scoreEdits.at(-1)?.kind !== 'fingering') stopBeforeScoreEdit();
     editStoredVersion(current.id, piece => undoScoreEdit(piece));
   }, [editStoredVersion, stopBeforeScoreEdit]);
 
@@ -1764,6 +1770,7 @@ export function useTrainingSession({
     discardPiece,
     updatePracticeSettings,
     updateNoteInActivePiece,
+    setNoteFingering,
     deleteNoteInActivePiece,
     undoActiveScoreEdit,
     restoreActiveScore,

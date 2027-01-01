@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { KeyboardVisualState, KeyboardZoomMode, ThemeMode } from '../types/midi';
 import type {
+  FingerNumber,
   HandFilter,
   LiveStepFeedback,
   NoteGradeStatus,
@@ -99,6 +100,7 @@ interface TrainingViewProps {
     partial: Partial<Pick<ScoreNote, 'midi' | 'hand' | 'durationBeats'>>
   ) => void;
   onDeleteNote: (noteId: string) => void;
+  onSetFingering: (noteId: string, finger: FingerNumber | null) => void;
   onUndoScoreEdit: () => void;
   onRestoreScore: () => void;
   onUpdatePieceBpm: (bpm: number) => void;
@@ -173,6 +175,7 @@ export function TrainingView({
   onUpdatePracticeSettings,
   onUpdateNote,
   onDeleteNote,
+  onSetFingering,
   onUndoScoreEdit,
   onRestoreScore,
   onUpdatePieceBpm,
@@ -721,6 +724,7 @@ export function TrainingView({
         }
         onUpdateNote={onUpdateNote}
         onDeleteNote={onDeleteNote}
+        onSetFingering={onSetFingering}
         onUndoScoreEdit={onUndoScoreEdit}
         onRestoreScore={onRestoreScore}
         onAuditionNote={onAuditionNote}
