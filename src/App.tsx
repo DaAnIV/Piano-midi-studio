@@ -863,6 +863,7 @@ export default function App() {
 
   const recorder = useRecorder({
     waitForNote: settings.waitForNote,
+    halfDamper: settings.halfDamperEnabled,
     onPlaybackNote: (note, velocity) => {
       const pitch = Math.max(21, Math.min(108, note));
       localVoices.apply('recording', [velocity > 0 ? 0x90 : 0x80, pitch, velocity]);
@@ -1067,6 +1068,7 @@ export default function App() {
     training.stopPractice(false);
     training.stopListenPlayback();
     recorder.stopPlayback();
+    recorder.resetRecordingPedals();
     audio.allNotesOff();
     visualKb.allNotesOff();
     dualPedals.resetPedalValues();

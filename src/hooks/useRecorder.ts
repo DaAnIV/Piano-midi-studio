@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PedalFunction, RecordedMidiEvent, RecordingTake } from '../types/midi';
 import { createDemoEtude, exportTakeToSmf } from '../utils/midiProtocol';
+import { isStudioPedal, pedalSnapshot, restoreRecordingState, type StudioPedal } from '../utils/recordingState';
 import { useStoredCollection } from './useStoredCollection';
 
 const STORAGE_TAKES_KEY = 'concert_midi_studio_takes_v1';
@@ -8,6 +9,7 @@ const IDB_TAKES_KEY = 'takes_v1';
 
 interface UseRecorderOptions {
   waitForNote: boolean;
+  halfDamper: boolean;
   onPlaybackNote: (note: number, velocity: number) => void;
   onPlaybackPedal: (fn: PedalFunction, value: number) => void;
   onStopAllSound: () => void;
@@ -17,6 +19,7 @@ interface UseRecorderOptions {
 
 export function useRecorder({
   waitForNote,
+  halfDamper,
   onPlaybackNote,
   onPlaybackPedal,
   onStopAllSound,
@@ -43,6 +46,12 @@ export function useRecorder({
   const waitForNoteRef = useRef(waitForNote);
   const recStartPerfRef = useRef(0);
   const recEventsRef = useRef<RecordedMidiEvent[]>([]);
+  const capturedInputRef = useRef(false);
+  const livePedals = useRef(new Map<StudioPedal, number>());
+
+  const resetRecordingPedals = useCallback(() => {
+    livePedals.current.clear();
+  }, []);
 
   // Lookahead scheduler state (avoids flooding thousands of setTimeout calls on long takes)
   const sortedEventsRef = useRef<RecordedMidiEvent[]>([]);
@@ -90,6 +99,7 @@ export function useRecorder({
   }, [clearPlaybackTimers, onStopAllSound]);
 
   const recordEventIfActive = useCallback((status: number, data1: number, data2: number, timestamp = performance.now()) => {
+    if ((status & 0xf0) === 0xb0 && isStudioPedal(data1)) livePedals.current.set(data1, data2);
     const state = recStateRef.current;
     if (state === 'idle') return;
 
@@ -99,11 +109,12 @@ export function useRecorder({
       recStateRef.current = 'recording';
       setRecState('recording');
       recStartPerfRef.current = timestamp;
-      recEventsRef.current = [];
+      recEventsRef.current = pedalSnapshot(livePedals.current);
     }
 
     const t = Math.max(recEventsRef.current.at(-1)?.t ?? 0, Math.round(timestamp - recStartPerfRef.current));
     recEventsRef.current.push({ t, status, data1, data2 });
+    capturedInputRef.current = true;
     setRecordedEventCount(recEventsRef.current.length);
   }, []);
 
@@ -120,6 +131,7 @@ export function useRecorder({
   const startRecording = useCallback(() => {
     stopPlayback();
     recEventsRef.current = [];
+    capturedInputRef.current = false;
     setRecordedEventCount(0);
     setTransportMs(0);
 
@@ -142,7 +154,7 @@ export function useRecorder({
     recStateRef.current = 'idle';
     setRecState('idle');
 
-    if (state === 'armed' || recEventsRef.current.length === 0) {
+    if (state === 'armed' || !capturedInputRef.current) {
       onNotify?.('Recording cancelled (no notes captured)');
       setTransportMs(0);
       return;
@@ -176,19 +188,8 @@ export function useRecorder({
       const sorted = take.events.toSorted((a, b) => a.t - b.t);
       sortedEventsRef.current = sorted;
 
-      // Advance cursor past seek offset and restore latest pedal positions prior to clampedOffset
-      let startIdx = 0;
-      let lastDamper = 0;
-      let lastSoft = 0;
-      while (startIdx < sorted.length && sorted[startIdx].t < clampedOffset) {
-        const ev = sorted[startIdx];
-        if ((ev.status & 0xf0) === 0xb0) {
-          if (ev.data1 === 64) lastDamper = ev.data2;
-          else if (ev.data1 === 67) lastSoft = ev.data2;
-        }
-        startIdx++;
-      }
-      nextEventIdxRef.current = startIdx;
+      const { next, prelude } = restoreRecordingState(sorted, clampedOffset, halfDamper);
+      nextEventIdxRef.current = next;
 
       activeTakeRef.current = take;
       setActivePlaybackTake(take);
@@ -200,10 +201,17 @@ export function useRecorder({
       playbackStartPerfRef.current = performance.now() - clampedOffset;
       setIsPlaying(true);
 
-      if (clampedOffset > 0) {
-        if (lastDamper > 0) onPlaybackPedal('sustain', lastDamper);
-        if (lastSoft > 0) onPlaybackPedal('soft', lastSoft);
-      }
+      const dispatch = (event: RecordedMidiEvent) => {
+        const command = event.status & 0xf0;
+        if (command === 0x90 || command === 0x80) {
+          onPlaybackNote(event.data1, command === 0x90 ? event.data2 : 0);
+        } else if (command === 0xb0) {
+          if (event.data1 === 64) onPlaybackPedal('sustain', event.data2);
+          else if (event.data1 === 66) onPlaybackPedal('sostenuto', event.data2);
+          else if (event.data1 === 67) onPlaybackPedal('soft', event.data2);
+        }
+      };
+      for (const event of prelude) dispatch(event);
 
       const dispatchDueEvents = () => {
         const activeTake = activeTakeRef.current;
@@ -214,17 +222,7 @@ export function useRecorder({
         let idx = nextEventIdxRef.current;
 
         while (idx < events.length && events[idx].t <= elapsed) {
-          const ev = events[idx++];
-          const cmd = ev.status & 0xf0;
-          if (cmd === 0x90) {
-            onPlaybackNote(ev.data1, ev.data2);
-          } else if (cmd === 0x80) {
-            onPlaybackNote(ev.data1, 0);
-          } else if (cmd === 0xb0) {
-            if (ev.data1 === 64) onPlaybackPedal('sustain', ev.data2);
-            else if (ev.data1 === 66) onPlaybackPedal('sostenuto', ev.data2);
-            else if (ev.data1 === 67) onPlaybackPedal('soft', ev.data2);
-          }
+          dispatch(events[idx++]);
         }
         nextEventIdxRef.current = idx;
 
@@ -251,7 +249,7 @@ export function useRecorder({
       };
       playbackRafRef.current = requestAnimationFrame(tick);
     },
-    [onPlaybackNote, onPlaybackPedal, stopPlayback, stopRecording]
+    [halfDamper, onPlaybackNote, onPlaybackPedal, stopPlayback, stopRecording]
   );
 
   const seekTo = useCallback(
@@ -324,6 +322,7 @@ export function useRecorder({
     playbackDurationMs,
     recordedEventCount,
     recordEventIfActive,
+    resetRecordingPedals,
     startRecording,
     stopRecording,
     playTake,
