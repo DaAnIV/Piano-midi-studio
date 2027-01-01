@@ -295,7 +295,7 @@ export function SettingsView({
           <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
             Studio Settings
           </h1>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+          <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
             Changes save automatically in your browser and per connected MIDI device profile.
           </p>
         </div>

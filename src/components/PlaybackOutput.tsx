@@ -59,7 +59,7 @@ export function PlaybackOutput({
             }}
             className="min-h-11 w-full min-w-0 max-w-md truncate rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-[#2a3347] dark:bg-[#11151e]"
           >
-            <option value="">Automatic (Bluetooth when connected)</option>
+            <option value="">Bluetooth when connected</option>
             {midiOutputs.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
           </select>
           <p className="wrap-anywhere text-sm text-slate-600 dark:text-slate-400">

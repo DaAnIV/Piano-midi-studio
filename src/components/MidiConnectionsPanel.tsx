@@ -112,7 +112,7 @@ export function MidiConnectionsPanel({
             className={`inline-flex min-h-[44px] min-w-0 items-center justify-center gap-2 [overflow-wrap:anywhere] rounded-xl border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
               bleConnected
                 ? 'border-emerald-500/50 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/20'
-                : 'border-sky-600 bg-sky-600 text-white hover:bg-sky-500 dark:border-sky-500/60'
+                : 'border-sky-700 bg-sky-700 text-white hover:bg-sky-800 dark:border-sky-500/60'
             }`}
           >
             <Bluetooth className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -145,7 +145,7 @@ export function MidiConnectionsPanel({
               className={
                 activePianoName
                   ? 'font-medium text-emerald-700 dark:text-emerald-400'
-                  : 'font-normal text-slate-400 dark:text-slate-500'
+                  : 'font-normal text-slate-600 dark:text-slate-400'
               }
             >
               {activePianoName ?? 'Not connected'}
