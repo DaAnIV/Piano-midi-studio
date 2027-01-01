@@ -1,3 +1,5 @@
+import type { ScoreFileAttachment, ScoreLibraryEntry } from '../types/scoreLibrary';
+import { normalizeMuseScoreUrl } from './scoreLibraryMetadata';
 import type { StandStroke } from '../types/standInk';
 import type { DeviceProfile, RecordingTake } from '../types/midi';
 import type { PracticeRunRecord, TrainingPiece } from '../types/training';
@@ -9,11 +11,13 @@ export interface BackupCollections {
   history: PracticeRunRecord[];
   profiles: DeviceProfile[];
   annotations?: StandStroke[];
+  library?: ScoreLibraryEntry[];
+  positions?: Array<[string, number]>;
 }
 
 export interface StudioBackup extends BackupCollections {
   format: 'concert-midi-studio';
-  version: 1;
+  version: 2;
   kind: 'library' | 'profiles';
   exportedAt: string;
   musicXml: Record<string, string>;
@@ -160,37 +164,85 @@ const inkStroke: Validator = (value) => matches(value, {
     points.every((point: unknown) => Array.isArray(point) && point.length === 2 && point.every(unit)),
 });
 
+const fileFormat = oneOf('musicxml', 'mxl', 'midi');
+const fileRole = oneOf('practice', 'reference', 'attachment');
+
+function encodeBytes(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let index = 0; index < bytes.length; index += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
+  }
+  return btoa(binary);
+}
+
+function decodeLibraryEntry(value: unknown): ScoreLibraryEntry {
+  if (!object(value) || !matches(value, {
+    id, title: id, composer: text, arranger: text, edition: text, description: text,
+    tags: list(text), sourceUrl: text, activeVersionId: id, createdAt: nonnegative,
+    files: list(file => matches(file, {
+      id, name: id, format: fileFormat, role: fileRole,
+      bytes: data => data === null || (typeof data === 'string' && data.length > 0),
+    }, { digest: text, cached: flag, removed: flag, superseded: flag })),
+    versions: list(version => matches(version, { fileId: id, score })),
+  }, { archivedAt: nonnegative, lastOpenedAt: nonnegative, revision: count })) {
+    throw new Error('The backup contains an invalid library entry.');
+  }
+  const entry = value as unknown as ScoreLibraryEntry;
+  if (normalizeMuseScoreUrl(entry.sourceUrl) !== entry.sourceUrl) {
+    throw new Error('The backup contains an unsupported source link.');
+  }
+  const fileIds = new Set(entry.files.map(file => file.id));
+  const active = entry.versions.find(version => version.score.id === entry.activeVersionId);
+  if (fileIds.size !== entry.files.length || !active || !entry.versions.every(version => fileIds.has(version.fileId))) {
+    throw new Error('The backup contains invalid attachment or version references.');
+  }
+  const files = (entry.files as unknown as Array<Omit<ScoreFileAttachment, 'bytes'> & { bytes: string | null }>).map(file => ({
+    ...file,
+    bytes: file.bytes === null ? null : Uint8Array.from(atob(file.bytes), character => character.charCodeAt(0)).buffer,
+  }));
+  return { ...entry, files };
+}
+
 export function parseStudioBackup(source: string): StudioBackup {
   const data: unknown = JSON.parse(source);
-  if (!object(data)) throw new Error('Choose a Concert MIDI Studio backup.');
-  const legacyRecovery = data.format === undefined && data.version === undefined;
-  if (!legacyRecovery && (data.format !== 'concert-midi-studio' || data.version !== 1
-    || !oneOf('library', 'profiles')(data.kind) || !text(data.exportedAt))) {
+  if (!object(data) || data.format !== 'concert-midi-studio' || data.version !== 2 ||
+      !oneOf('library', 'profiles')(data.kind) || !text(data.exportedAt)) {
     throw new Error('This backup format or version is unsupported.');
   }
-
-  if (!validCollection(data.takes, take) || !validCollection(data.scores, score)
-    || !validCollection(data.history, history) || !validCollection(legacyRecovery ? [] : data.profiles, profile)
-    || (data.annotations !== undefined && !validCollection(data.annotations, inkStroke))
-    || !object(data.musicXml)) {
+  if (!validCollection(data.takes, take) || !validCollection(data.history, history) ||
+    !validCollection(data.profiles, profile) || !Array.isArray(data.library) ||
+    (data.annotations !== undefined && !validCollection(data.annotations, inkStroke)) || !object(data.musicXml)) {
     throw new Error('The backup contains invalid or duplicate records.');
   }
-  const scores = data.scores as TrainingPiece[];
-  const scoreIds = new Set(scores.map((score) => score.id));
+  const library = data.library.map(decodeLibraryEntry);
+  const scores = library.flatMap(entry => entry.versions.map(version => version.score));
+  const scoreIds = new Set(scores.map(score => score.id));
+  if (scoreIds.size !== scores.length || new Set(library.map(entry => entry.id)).size !== library.length) {
+    throw new Error('The backup contains duplicate scores or versions.');
+  }
   if (!Object.entries(data.musicXml).every(([key, xml]) => scoreIds.has(key) && validMusicXml(xml))) {
     throw new Error('The backup contains invalid or unlinked MusicXML.');
   }
-  if (data.kind === 'profiles' && (scoreIds.size || (data.takes as unknown[]).length || (data.history as unknown[]).length || (data.annotations as unknown[] | undefined)?.length)) {
+  const positions: unknown = data.positions ?? [];
+  if (!Array.isArray(positions) || !positions.every((entry): entry is [string, number] =>
+    Array.isArray(entry) && entry.length === 2 && id(entry[0]) && nonnegative(entry[1])
+  ) || new Set(positions.map(entry => entry[0])).size !== positions.length) {
+    throw new Error('The backup contains invalid or duplicate resume positions.');
+  }
+  if (data.kind === 'profiles' && (library.length || positions.length || (data.takes as unknown[]).length ||
+    (data.history as unknown[]).length || (data.annotations as unknown[] | undefined)?.length)) {
     throw new Error('A profiles backup must contain only device profiles.');
   }
   return {
-    format: 'concert-midi-studio', version: 1,
-    kind: legacyRecovery ? 'library' : data.kind as StudioBackup['kind'],
-    exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt : '',
+    format: 'concert-midi-studio', version: 2, kind: data.kind as StudioBackup['kind'],
+    exportedAt: data.exportedAt as string,
     takes: data.takes as RecordingTake[],
-    scores: scores.map((score) => ({ ...score, hasRawMusicXml: Object.hasOwn(data.musicXml as Dictionary, score.id) || undefined })),
+    scores,
+    library,
+    positions,
     history: data.history as PracticeRunRecord[],
-    profiles: legacyRecovery ? [] : data.profiles as DeviceProfile[],
+    profiles: data.profiles as DeviceProfile[],
     ...(data.annotations === undefined ? {} : { annotations: data.annotations as StandStroke[] }),
     musicXml: data.musicXml as Record<string, string>,
   };
@@ -202,56 +254,78 @@ export function missingBackupRecords<T extends { id: string }>(existing: T[], in
 }
 
 export function additionsForBackup(existing: BackupCollections, backup: StudioBackup, profilesOnly: boolean): BackupCollections {
+  const existingIds = new Set(existing.scores.map(score => score.id));
+  const library = profilesOnly ? [] : missingBackupRecords(existing.library ?? [], backup.library ?? []).filter(entry =>
+    !entry.versions.some(version => existingIds.has(version.score.id)));
+  const scores = library.flatMap(entry => entry.versions.map(version => version.score));
+  const allowed = new Set([...existingIds, ...scores.map(score => score.id)]);
+  const incomingVersions = new Set(backup.scores.map(score => score.id));
+  const hasVersion = (id: string) => allowed.has(id) || !incomingVersions.has(id);
+  const previousPositions = new Set((existing.positions ?? []).map(([id]) => id));
   return {
     takes: profilesOnly ? [] : missingBackupRecords(existing.takes, backup.takes),
-    scores: profilesOnly ? [] : missingBackupRecords(existing.scores, backup.scores),
-    history: profilesOnly ? [] : missingBackupRecords(existing.history, backup.history),
+    scores,
+    library,
+    positions: profilesOnly ? [] : (backup.positions ?? []).filter(([id]) => hasVersion(id) && !previousPositions.has(id)),
+    history: profilesOnly ? [] : missingBackupRecords(existing.history, backup.history).filter(run => hasVersion(run.pieceId)),
     profiles: missingBackupRecords(existing.profiles, backup.profiles),
-    ...(backup.annotations && !profilesOnly ? { annotations: missingBackupRecords(existing.annotations ?? [], backup.annotations) } : {}),
+    ...(backup.annotations && !profilesOnly ? { annotations: missingBackupRecords(existing.annotations ?? [], backup.annotations)
+      .filter(stroke => hasVersion(stroke.documentId)) } : {}),
   };
 }
 
-type BackupWriters = { [K in keyof BackupCollections]: (items: NonNullable<BackupCollections[K]>) => Promise<boolean> | boolean };
+type BackupWriters = Pick<{ [K in keyof BackupCollections]: (items: NonNullable<BackupCollections[K]>) => Promise<boolean> | boolean },
+  'takes' | 'history' | 'profiles' | 'annotations'> & {
+  library: (entries: ScoreLibraryEntry[]) => Promise<boolean> | boolean;
+  positions?: (positions: Array<[string, number]>) => void;
+};
 
 export async function restoreStudioBackup(
   incoming: BackupCollections,
   musicXml: StudioBackup['musicXml'],
   writers: BackupWriters
 ) {
-  const skipped = new Set<string>();
-  for (const score of incoming.scores) {
-    const original = Object.hasOwn(musicXml, score.id) ? musicXml[score.id] : undefined;
-    if (original !== undefined && await saveRawMusicXml(score.id, original) !== 'committed') skipped.add(score.id);
+  const requested = incoming.library ?? [];
+  const blocked = new Set<string>();
+  const ready: ScoreLibraryEntry[] = [];
+  for (const entry of requested) {
+    let canSave = true;
+    for (const version of entry.versions) {
+      const versionId = version.score.id;
+      const original = Object.hasOwn(musicXml, versionId) ? musicXml[versionId] : undefined;
+      if (original !== undefined && await saveRawMusicXml(versionId, original) !== 'committed') canSave = false;
+    }
+    if (canSave) ready.push(entry);
+    else entry.versions.forEach(version => blocked.add(version.score.id));
   }
-  const scores = incoming.scores.filter((score) => !skipped.has(score.id));
-  const history = incoming.history.filter((run) => !skipped.has(run.pieceId));
-  const scoresSaved = scores.length === 0 || await writers.scores(scores);
-  const independentRuns = scoresSaved ? history : history.filter((run) =>
-    !scores.some((score) => score.id === run.pieceId)
-  );
-  const annotations = incoming.annotations ?? [];
-  const independentAnnotations = annotations.filter((stroke) =>
-    !skipped.has(stroke.documentId) && (scoresSaved || !scores.some((score) => score.id === stroke.documentId))
-  );
+  const librarySaved = ready.length === 0 || await writers.library(ready);
+  if (!librarySaved) ready.forEach(entry => entry.versions.forEach(version => blocked.add(version.score.id)));
+  const runs = incoming.history.filter(run => !blocked.has(run.pieceId));
+  const annotations = (incoming.annotations ?? []).filter(stroke => !blocked.has(stroke.documentId));
+  const positions = (incoming.positions ?? []).filter(([id]) => !blocked.has(id));
+  if (positions.length) writers.positions?.(positions);
   const writes = await Promise.all([
     incoming.takes.length === 0 || writers.takes(incoming.takes),
-    independentRuns.length === 0 || writers.history(independentRuns),
+    runs.length === 0 || writers.history(runs),
     incoming.profiles.length === 0 || writers.profiles(incoming.profiles),
-    independentAnnotations.length === 0 || (writers.annotations?.(independentAnnotations) ?? false),
+    annotations.length === 0 || (writers.annotations?.(annotations) ?? false),
   ]);
   const count = (writes[0] ? incoming.takes.length : 0)
-    + (scoresSaved ? scores.length : 0)
-    + (writes[1] ? independentRuns.length : 0)
+    + (librarySaved ? ready.length : 0)
+    + (writes[1] ? runs.length : 0)
     + (writes[2] ? incoming.profiles.length : 0)
-    + (writes[3] ? independentAnnotations.length : 0);
+    + (writes[3] ? annotations.length : 0)
+    + positions.length;
   return {
     count,
-    pending: incoming.takes.length + incoming.scores.length + incoming.history.length + incoming.profiles.length + annotations.length - count,
+    pending: incoming.takes.length + requested.length + incoming.history.length + incoming.profiles.length + (incoming.annotations?.length ?? 0) + (incoming.positions?.length ?? 0) - count,
   };
 }
 
 export async function createStudioBackup(data: BackupCollections, kind: StudioBackup['kind']): Promise<StudioBackup> {
-  const collections = kind === 'profiles' ? { ...data, takes: [], scores: [], history: [], annotations: undefined } : data;
+  const collections = kind === 'profiles'
+    ? { ...data, takes: [], library: [], scores: [], history: [], annotations: undefined, positions: [] }
+    : data;
   const originals = await Promise.all(collections.scores.filter((score) => score.hasRawMusicXml).map(async (score) => {
     try {
       const xml = await getRawMusicXml(score.id);
@@ -261,13 +335,21 @@ export async function createStudioBackup(data: BackupCollections, kind: StudioBa
     }
   }));
   return {
-    ...collections, format: 'concert-midi-studio', version: 1, kind,
+    ...collections, library: collections.library ?? [], format: 'concert-midi-studio', version: 2, kind,
     exportedAt: new Date().toISOString(), musicXml: Object.fromEntries(originals.flat()),
   };
 }
 
 export function downloadStudioBackup(data: StudioBackup, name: string) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const { scores: _scores, library, ...collections } = data;
+  const payload = {
+    ...collections,
+    library: (library ?? []).map(entry => ({
+      ...entry,
+      files: entry.files.map(file => ({ ...file, bytes: file.bytes ? encodeBytes(file.bytes) : null })),
+    })),
+  };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = name;

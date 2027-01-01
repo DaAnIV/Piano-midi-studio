@@ -1,3 +1,6 @@
+import { useScoreLibraryStorage } from './useScoreLibraryStorage';
+import { activeLibraryVersion, libraryScore, metadataForScore } from '../utils/scoreLibraryMetadata';
+import type { ScoreLibraryEntry, ScoreLibraryMetadata } from '../types/scoreLibrary';
 import type { GuidedRange } from '../utils/guidedPractice';
 import { usePracticeHistory } from './usePracticeHistory';
 import { createPracticeDuration } from '../utils/practiceProgress';
@@ -26,11 +29,8 @@ import { appendScoreEdit, applyScoreEdits, undoScoreEdit, type NoteChanges } fro
 import { matchPracticeOnset } from '../utils/practiceMatching';
 import { gradePracticePass } from '../utils/practiceGrading';
 import { emitPracticeTicks, PracticeClock } from '../utils/practiceClock';
-import { useStoredCollection } from './useStoredCollection';
 import type { DeletionQueue } from './useDeletionQueue';
 
-const STORAGE_PIECES_KEY = 'concert_midi_studio_training_pieces_v1';
-const IDB_PIECES_KEY = 'training_pieces_v1';
 
 function clampMidi(midi: number): number {
   return Math.max(21, Math.min(108, Math.round(midi)));
@@ -118,19 +118,28 @@ export function useTrainingSession({
   onStopScheduledNotes,
   onNotify,
 }: UseTrainingSessionOptions) {
-  const pieceStorage = useStoredCollection<TrainingPiece>(IDB_PIECES_KEY, STORAGE_PIECES_KEY);
+  const pieceStorage = useScoreLibraryStorage();
+  const { items: storedEntries, edit: editLibrary, hydrated: piecesHydrated } = pieceStorage;
   const { storage: historyStorage, addPass } = usePracticeHistory();
   const [activeDuration] = useState(createPracticeDuration);
-  const { items: storedPieces, edit: setUserPieces, hydrated: piecesHydrated } = pieceStorage;
-  const removedScores = useMemo(() => new Set(entries.filter((entry) => entry.kind === 'score').map((entry) => entry.id)), [entries]);
-  const libraryScores = useMemo(() => storedPieces.filter((piece) => !removedScores.has(piece.id)), [removedScores, storedPieces]);
-  const workingLibrary = useMemo(() => libraryScores.map(applyScoreEdits), [libraryScores]);
-  const userPieces = useMemo(() => workingLibrary.filter((piece) => !piece.archivedAt), [workingLibrary]);
+  const hiddenLibraryIds = useMemo(() => new Set(entries.flatMap(entry => entry.kind === 'score'
+    ? [entry.id, ...(entry.versionIds ?? [])] : [])), [entries]);
+  const libraryEntries = useMemo(() => storedEntries.filter(entry => !hiddenLibraryIds.has(entry.id)), [hiddenLibraryIds, storedEntries]);
+  const storedScores = useMemo(() => libraryEntries.flatMap(entry => entry.versions.flatMap(version => {
+    const score = libraryScore(entry, version);
+    return score ? [score] : [];
+  })), [libraryEntries]);
+  const libraryScores = useMemo(() => libraryEntries.flatMap(entry => {
+    const score = libraryScore(entry);
+    return score ? [score] : [];
+  }), [libraryEntries]);
+  const userPieces = useMemo(() => libraryScores.filter(piece => !piece.archivedAt).map(applyScoreEdits), [libraryScores]);
+  const backupScores = useMemo(() => storedScores, [storedScores]);
   const { items: storedHistory, edit: setHistory } = historyStorage;
   const clearedRuns = useMemo(() => new Set(entries.flatMap((entry) => entry.kind === 'history' ? entry.runIds : [])), [entries]);
   const history = useMemo(() => storedHistory.filter((run) =>
-    !removedScores.has(run.pieceId) && !clearedRuns.has(run.id)
-  ), [clearedRuns, removedScores, storedHistory]);
+    !hiddenLibraryIds.has(run.pieceId) && !clearedRuns.has(run.id)
+  ), [clearedRuns, hiddenLibraryIds, storedHistory]);
 
   const pieces = useMemo<TrainingPiece[]>(
     () => [...userPieces, ...STARTER_TRAINING_PIECES],
@@ -1202,13 +1211,13 @@ export function useTrainingSession({
 
   // Piece management helpers
   const selectPiece = useCallback(
-    (pieceId: string) => {
+    (pieceId: string, supplied?: TrainingPiece) => {
       selectedHydratedDefault.current = true;
       storeActiveScore(pieceId);
       const opened = Date.now();
-      if (userPieces.some((piece) => piece.id === pieceId)) {
-        setUserPieces((previous) => previous.map((piece) =>
-          piece.id === pieceId ? { ...piece, lastOpenedAt: opened } : piece
+      if (!supplied && userPieces.some((piece) => piece.id === pieceId)) {
+        void editLibrary(previous => previous.map(entry =>
+          entry.activeVersionId === pieceId ? { ...entry, lastOpenedAt: opened } : entry
         ));
       }
       if (isPracticingRef.current) finalizeRun('interrupted');
@@ -1223,7 +1232,7 @@ export function useTrainingSession({
       isPlayingPieceRef.current = false;
       setCountInBeat(0);
       setSelectedPieceId(pieceId);
-      const found = pieces.find((p) => p.id === pieceId);
+      const found = supplied ?? pieces.find((p) => p.id === pieceId);
       const nextSettings: PracticeSettings = {
         ...settingsRef.current,
         transposeSemitones: 0,
@@ -1258,101 +1267,115 @@ export function useTrainingSession({
       setActiveStepIndex(0);
       setPlayheadBeat(0);
     },
-    [clearFlowSettleTimer, clearPausedState, finalizeRun, onStopScheduledNotes, pieces, setUserPieces, stopListenPlayback, stopRaf, userPieces]
+    [clearFlowSettleTimer, clearPausedState, editLibrary, finalizeRun, onStopScheduledNotes, pieces, stopListenPlayback, stopRaf, userPieces]
   );
 
-  const addPiece = useCallback(
-    (piece: TrainingPiece) => {
-      if (isPracticingRef.current) finalizeRun('interrupted');
-      else stopListenPlayback();
-      clearPausedState();
-      const opened = Date.now();
-      setUserPieces((prev) => [{ ...piece, lastOpenedAt: opened }, ...prev.filter((p) => p.id !== piece.id)]);
-      selectedHydratedDefault.current = true;
-      storeActiveScore(piece.id);
-      setSelectedPieceId(piece.id);
-      stopRaf();
-      clearFlowSettleTimer();
-      onStopScheduledNotes();
-      setIsPracticing(false);
-      isPracticingRef.current = false;
-      setIsPlayingPiece(false);
-      isPlayingPieceRef.current = false;
-      setCountInBeat(0);
-      const nextSettings: PracticeSettings = {
-        ...settingsRef.current,
-        transposeSemitones: 0,
-        sectionEnabled: false,
-        focusSectionOnly: false,
-        loopEnabled: false,
-        loopStartMeasure: 1,
-        loopEndMeasure: piece.totalMeasures,
-      };
-      pieceRef.current = piece;
-      settingsRef.current = nextSettings;
-      const scope = computePracticeScope(piece, nextSettings);
-      measureRangeRef.current = scope.range;
-      practiceNotesRef.current = scope.practiceNotes;
-      inactiveHandNotesRef.current = scope.inactiveHandNotes;
-      stepsRef.current = scope.steps;
-      setPracticeSettings(nextSettings);
-      noteStatusesRef.current = {};
-      setNoteStatuses({});
-      liveErrorsRef.current = [];
-      setLiveErrors([]);
-      wrongMidiOnStepRef.current = [];
-      setWrongMidiOnStep([]);
-      setLastStepOutcome(null);
-      setLastRunReport(null);
-      matchedInStepRef.current = new Set();
-      recentlyHitMidiInStepRef.current = new Map();
-      lastAcceptedPitchAtRef.current = new Map();
-      activeStepIndexRef.current = 0;
-      setActiveStepIndex(0);
-      setPlayheadBeat(0);
-    },
-    [clearFlowSettleTimer, clearPausedState, finalizeRun, onStopScheduledNotes, setUserPieces, stopListenPlayback, stopRaf]
-  );
-
-  const deletePiece = useCallback(
-    (pieceId: string) => {
-      const piece = libraryScores.find((score) => score.id === pieceId);
-      const runCount = storedHistory.filter((run) => run.pieceId === pieceId).length;
-      if (!piece || !stage({ kind: 'score', id: pieceId, label: piece.title, runCount })) return;
-      if (selectedPieceId === pieceId) {
-        selectPiece(STARTER_TRAINING_PIECES[0].id);
+  const saveLibraryEntry = useCallback(async (
+    entry: ScoreLibraryEntry,
+    originalXml: string | undefined,
+    replace: boolean,
+    select: boolean,
+  ) => {
+    const version = activeLibraryVersion(entry);
+    if (!piecesHydrated || !version) return false;
+    if (originalXml !== undefined) {
+      const { saveRawMusicXml } = await import('../utils/musicXmlCache');
+      if (await saveRawMusicXml(version.score.id, originalXml) !== 'committed') return false;
+    }
+    const saved = await editLibrary(previous => {
+      if (!replace) return [{ ...entry, revision: 1 }, ...previous];
+      const current = previous.find(candidate => candidate.id === entry.id);
+      if (!current || (current.revision ?? 0) !== (entry.revision ?? 0)) {
+        throw new Error('The piece changed in another operation.');
       }
-    },
-    [libraryScores, selectPiece, selectedPieceId, stage, storedHistory]
-  );
+      const updated = {
+        ...entry, revision: (current.revision ?? 0) + 1,
+        lastOpenedAt: Math.max(entry.lastOpenedAt ?? 0, current.lastOpenedAt ?? 0) || undefined,
+      };
+      return previous.map(candidate => candidate.id === entry.id ? updated : candidate);
+    });
+    if (saved !== 'committed') {
+      if (originalXml !== undefined) void deleteRawMusicXml(version.score.id);
+      return false;
+    }
+    if (select) {
+      const score = libraryScore(entry, version);
+      if (score) selectPiece(score.id, applyScoreEdits(score));
+    }
+    return true;
+  }, [editLibrary, piecesHydrated, selectPiece]);
 
-  const discardPiece = useCallback((id: string, finished: () => void) => {
+  const updateLibraryMetadata = useCallback(async (id: string, metadata: ScoreLibraryMetadata) =>
+    (await editLibrary(previous => previous.map(entry => entry.id === id ? { ...entry, ...metadata, revision: (entry.revision ?? 0) + 1 } : entry))) === 'committed',
+  [editLibrary]);
+
+  const deletePiece = useCallback((pieceId: string) => {
+    const entry = libraryEntries.find(candidate => candidate.id === pieceId || candidate.activeVersionId === pieceId);
+    if (!entry) return;
+    const versionIds = entry.versions.map(version => version.score.id);
+    const runCount = storedHistory.filter(run => versionIds.includes(run.pieceId)).length;
+    if (!stage({ kind: 'score', id: entry.id, label: entry.title, runCount, versionIds })) return;
+    if (versionIds.includes(selectedPieceId)) selectPiece(STARTER_TRAINING_PIECES[0].id);
+  }, [libraryEntries, selectPiece, selectedPieceId, stage, storedHistory]);
+
+  const discardPiece = useCallback((id: string, versionIds: string[], finished: () => void) => {
+    const remove = new Set(versionIds);
     let remaining = 2;
     const afterCommit = () => {
       if (--remaining > 0) return;
-      void deleteRawMusicXml(id).then((status) => {
-        if (status !== 'committed') throw new Error('Original MusicXML cleanup failed');
-        if (!isIosShell()) return;
-        return import('../platform/offlineStudioFiles').then(({ removeOfflineFilesForScore }) => removeOfflineFilesForScore(id));
-      }).then(finished).catch(() => {
-        onNotify('Unable to remove the offline source from storage. Reopening the studio will retry.');
-      });
-      positions.current.delete(id);
-      storePracticePositions(positions.current);
+      void Promise.all(versionIds.map(async (version) => {
+        if (await deleteRawMusicXml(version) !== 'committed') throw new Error('Original MusicXML cleanup failed');
+        if (isIosShell()) {
+          const { removeOfflineFilesForScore } = await import('../platform/offlineStudioFiles');
+          await removeOfflineFilesForScore(version);
+        }
+        positions.current.delete(version);
+      })).then(() => {
+        storePracticePositions(positions.current);
+        finished();
+      }).catch(() => onNotify('Unable to remove the offline source from storage. Reopening the studio will retry.'));
     };
-    setUserPieces((previous) => previous.filter((piece) => piece.id !== id), afterCommit);
-    setHistory((previous) => previous.filter((run) => run.pieceId !== id), afterCommit);
-  }, [onNotify, setHistory, setUserPieces]);
+    void editLibrary(previous => previous.filter(entry => entry.id !== id && !remove.has(entry.activeVersionId)), afterCommit);
+    setHistory(previous => previous.filter(run => !remove.has(run.pieceId)), afterCommit);
+  }, [editLibrary, onNotify, setHistory]);
+
+  const stageAttachmentRemoval = useCallback((id: string, fileId: string) => {
+    const entry = libraryEntries.find(candidate => candidate.id === id);
+    const file = entry?.files.find(candidate => candidate.id === fileId);
+    if (!entry || !file || activeLibraryVersion(entry)?.fileId === fileId) return false;
+    return stage({ kind: 'attachment', id: fileId, entryId: id, label: file.name });
+  }, [libraryEntries, stage]);
+
+  const discardAttachment = useCallback((entryId: string, fileId: string, finished: () => void) => {
+    let linkedVersions: string[] = [];
+    void editLibrary(previous => previous.map(entry => {
+      if (entry.id !== entryId || activeLibraryVersion(entry)?.fileId === fileId) return entry;
+      linkedVersions = entry.versions.filter(version => version.fileId === fileId).map(version => version.score.id);
+      const files = linkedVersions.length ? entry.files.map(file => file.id === fileId ? { ...file, bytes: null, removed: true } : file)
+        : entry.files.filter(file => file.id !== fileId);
+      const versions = entry.versions.map(version => version.fileId === fileId
+        ? { ...version, score: { ...version.score, hasRawMusicXml: undefined } } : version);
+      return { ...entry, files, versions, revision: (entry.revision ?? 0) + 1 };
+    }), () => {
+      void Promise.all(linkedVersions.map(deleteRawMusicXml)).then(results => {
+        if (results.every(result => result === 'committed')) finished();
+        else onNotify('The original file cleanup will retry when the studio reopens.');
+      });
+    });
+  }, [editLibrary, onNotify]);
 
   const archiveScore = useCallback((pieceId: string, archived: boolean) => {
+    const entry = libraryEntries.find(candidate => candidate.id === pieceId || candidate.activeVersionId === pieceId);
+    if (!entry) return;
     const archivedAt = archived ? Date.now() : undefined;
-    setUserPieces((previous) => previous.map((piece) =>
-      piece.id === pieceId ? { ...piece, archivedAt } : piece
-    ));
-    if (archived && selectedPieceId === pieceId) {
-      selectPiece(userPieces.find((piece) => piece.id !== pieceId)?.id ?? STARTER_TRAINING_PIECES[0].id);
-    }
-  }, [selectPiece, selectedPieceId, setUserPieces, userPieces]);
+    void editLibrary(previous => previous.map(candidate =>
+      candidate.id === entry.id ? { ...candidate, archivedAt, revision: (candidate.revision ?? 0) + 1 } : candidate
+    ), () => {
+      if (archived && selectedPieceId === entry.activeVersionId) {
+        selectPiece(userPieces.find(piece => piece.id !== entry.activeVersionId)?.id ?? STARTER_TRAINING_PIECES[0].id);
+      }
+    });
+  }, [editLibrary, libraryEntries, selectPiece, selectedPieceId, userPieces]);
 
   const openLibraryScore = useCallback((pieceId: string, fromBeginning: boolean) => {
     selectPiece(pieceId);
@@ -1369,28 +1392,37 @@ export function useTrainingSession({
     setLastStepOutcome(null);
   }, [finalizeRun, stopListenPlayback]);
 
+  const editStoredVersion = useCallback((scoreId: string, updater: (score: TrainingPiece) => TrainingPiece) => {
+    void editLibrary(previous => previous.map(entry => entry.versions.some(version => version.score.id === scoreId)
+      ? { ...entry, revision: (entry.revision ?? 0) + 1, versions: entry.versions.map(version => version.score.id === scoreId
+        ? { ...version, score: updater(version.score) } : version) }
+      : entry));
+  }, [editLibrary]);
+
   const applyEdit = useCallback((edit: ScoreEdit) => {
     const current = pieceRef.current;
+    if (!piecesHydrated) return;
     stopBeforeScoreEdit();
-    if (userPieces.some((piece) => piece.id === current.id)) {
-      setUserPieces((previous) => previous.map((piece) =>
-        piece.id === current.id ? appendScoreEdit(piece, edit) : piece
-      ));
+    if (userPieces.some(piece => piece.id === current.id)) {
+      editStoredVersion(current.id, piece => appendScoreEdit(piece, edit));
     } else {
       const now = Date.now();
-      const edited = appendScoreEdit({
-        ...current,
-        id: `custom-${crypto.randomUUID()}`,
-        title: `${current.title} (Edited)`,
-        sourceType: 'musicxml',
+      const score = appendScoreEdit({
+        ...current, id: `custom-${crypto.randomUUID()}`, title: `${current.title} (Edited)`,
+        sourceType: 'musicxml', createdAt: now, lastOpenedAt: now,
+      }, edit);
+      const fileId = `source:${score.id}`;
+      void saveLibraryEntry({
+        ...metadataForScore(score),
+        id: score.id,
         createdAt: now,
         lastOpenedAt: now,
-      }, edit);
-      setUserPieces((previous) => [edited, ...previous]);
-      setSelectedPieceId(edited.id);
-      storeActiveScore(edited.id);
+        activeVersionId: score.id,
+        files: [{ id: fileId, name: 'Original unavailable', format: 'musicxml', role: 'practice', bytes: null }],
+        versions: [{ score, fileId }],
+      }, undefined, false, true);
     }
-  }, [setUserPieces, stopBeforeScoreEdit, userPieces]);
+  }, [editStoredVersion, piecesHydrated, saveLibraryEntry, stopBeforeScoreEdit, userPieces]);
 
   const updateNoteInActivePiece = useCallback((noteId: string, partial: NoteChanges) => {
     const note = pieceRef.current.notes.find((entry) => entry.id === noteId);
@@ -1416,10 +1448,8 @@ export function useTrainingSession({
     const current = pieceRef.current;
     if (!current.scoreEdits?.length) return;
     stopBeforeScoreEdit();
-    setUserPieces((previous) => previous.map((piece) =>
-      piece.id === current.id ? undoScoreEdit(piece) : piece
-    ));
-  }, [setUserPieces, stopBeforeScoreEdit]);
+    editStoredVersion(current.id, piece => undoScoreEdit(piece));
+  }, [editStoredVersion, stopBeforeScoreEdit]);
 
   const restoreActiveScore = useCallback(() => {
     const edits = pieceRef.current.scoreEdits;
@@ -1690,9 +1720,19 @@ export function useTrainingSession({
   return {
     pieceStorage,
     historyStorage,
-    backupScores: libraryScores,
+    backupScores,
+    libraryEntries,
+    saveLibraryEntry,
+    updateLibraryMetadata,
+    stageAttachmentRemoval,
+    discardAttachment,
+    getPracticePositions: () => new Map(positions.current),
+    restorePracticePositions: (added: ReadonlyMap<string, number>) => {
+      for (const [id, beat] of added) if (!positions.current.has(id)) positions.current.set(id, beat);
+      storePracticePositions(positions.current);
+    },
     history,
-    libraryScores: workingLibrary,
+    libraryScores: libraryScores.map(applyScoreEdits),
     archiveScore,
     openLibraryScore,
     getResumeBeat: (id: string) => positions.current.get(id) ?? 0,
@@ -1715,7 +1755,6 @@ export function useTrainingSession({
     pieceHistory,
     pianoGuideState,
     selectPiece,
-    addPiece,
     deletePiece,
     discardPiece,
     updatePracticeSettings,

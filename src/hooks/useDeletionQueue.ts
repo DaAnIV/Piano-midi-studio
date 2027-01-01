@@ -4,7 +4,9 @@ const KEY = 'concert_midi_studio_pending_deletions_v1';
 const UNDO_MS = 15_000;
 
 export type DeletionTarget =
-  | { kind: 'take' | 'score'; id: string }
+  | { kind: 'take'; id: string }
+  | { kind: 'score'; id: string; versionIds?: string[] }
+  | { kind: 'attachment'; id: string; entryId: string }
   | { kind: 'profile'; id: string; updatedAt: number }
   | { kind: 'history'; id: string; runIds: string[] };
 
@@ -85,9 +87,12 @@ export function useDeletionQueue(onError: (message: string) => void) {
     return () => window.clearTimeout(timer);
   }, [focusedKey, upcoming]);
 
-  const expire = useCallback((finalize: (entry: PendingDeletion, finished: () => void) => void) => {
+  const expire = useCallback((
+    finalize: (entry: PendingDeletion, finished: () => void) => void,
+    ready: (entry: PendingDeletion) => boolean = () => true,
+  ) => {
     for (const entry of entries) {
-      if (entry.expiresAt > now || entry.key === focusedKey || running.current.has(entry.key)) continue;
+      if (entry.expiresAt > now || entry.key === focusedKey || running.current.has(entry.key) || !ready(entry)) continue;
       running.current.add(entry.key);
       finalize(entry, () => remove(entry.key));
     }

@@ -1,3 +1,4 @@
+import { LibraryReferencePlayer, type LibraryReferenceAudio } from './LibraryReferencePlayer';
 import { GuidedPracticePanel, type GuidedPracticeTransport } from './GuidedPracticePanel';
 import { ScoreLibrary, type ScoreLibraryControls } from './ScoreLibrary';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
@@ -14,7 +15,6 @@ import {
   Play,
   Repeat,
   Square,
-  Trash2,
   Upload,
   Volume2,
   X,
@@ -34,13 +34,10 @@ import type {
   WaitPolicy,
 } from '../types/training';
 import type { PdfDocumentHandle } from '../utils/pdfSheetRenderer';
-import { saveRawMusicXml } from '../utils/musicXmlCache';
 import { midiToNoteName } from '../utils/midiProtocol';
-import {
-  parseMidiFile,
-  parseMusicXmlText,
-  parseMxlFileWithRaw,
-} from '../utils/sheetParsers';
+import { createLibraryEntry, parseLibraryFile, type ParsedScoreFile } from '../utils/scoreLibraryFiles';
+import { metadataForScore } from '../utils/scoreLibraryMetadata';
+import type { ScoreFileAttachment, ScoreLibraryEntry } from '../types/scoreLibrary';
 import { GrandStaffView, type StandScoreReader } from './GrandStaffView';
 import { PracticeProgressPanel, type MeasureReview } from './PracticeProgressPanel';
 import { PracticeKeyboardGuide } from './PracticeKeyboardGuide';
@@ -59,6 +56,7 @@ import { TrainingReportPanel } from './TrainingReportPanel';
 type StandDocument = 'score' | 'reference';
 
 interface TrainingViewProps {
+  referenceAudio: LibraryReferenceAudio;
   configureGuidedPractice: GuidedPracticeTransport['configure'];
   restoreManualPractice: GuidedPracticeTransport['restore'];
   keyboardTranspose: number;
@@ -95,8 +93,6 @@ interface TrainingViewProps {
   onEnableAudio: () => void;
   onChangePlaybackTarget: (target: 'piano' | 'device' | 'both') => void;
   onSelectPiece: (pieceId: string) => void;
-  onAddPiece: (piece: TrainingPiece) => void;
-  onDeletePiece: (pieceId: string) => void;
   onUpdatePracticeSettings: (partial: Partial<PracticeSettings>) => void;
   onUpdateNote: (
     noteId: string,
@@ -137,6 +133,7 @@ const noGradeStatuses: Record<string, NoteGradeStatus> = {};
 const noGradeTargets = new Set<string>();
 
 export function TrainingView({
+  referenceAudio,
   configureGuidedPractice,
   restoreManualPractice,
   keyboardTranspose,
@@ -173,8 +170,6 @@ export function TrainingView({
   onEnableAudio,
   onChangePlaybackTarget,
   onSelectPiece,
-  onAddPiece,
-  onDeletePiece,
   onUpdatePracticeSettings,
   onUpdateNote,
   onDeleteNote,
@@ -241,6 +236,13 @@ export function TrainingView({
     if (following) standFollow.reset(measure);
   }
 
+  const [midiReference, setMidiReference] = useState<ScoreFileAttachment | null>(null);
+  useEffect(() => {
+    if (midiReference && (library.pendingFiles.has(midiReference.id) ||
+      !library.entries.some(entry => entry.files.some(file => file.id === midiReference.id && !file.removed)))) {
+      setMidiReference(null);
+    }
+  }, [library.entries, library.pendingFiles, midiReference]);
   const [referenceSheetUrl, setReferenceSheetUrl] = useState<string | null>(null);
   const [referenceSheetLabel, setReferenceSheetLabel] = useState<string>('');
   const [pdfFileName, setPdfFileName] = useState<string>('');
@@ -374,11 +376,6 @@ export function TrainingView({
     }
   };
 
-  const isUserPiece = useMemo(
-    () => userPieces.some((p) => p.id === activePiece.id),
-    [activePiece.id, userPieces]
-  );
-
   const rhNoteCount = useMemo(
     () => activePiece.notes.filter((n) => n.hand === 'rh').length,
     [activePiece.notes]
@@ -486,6 +483,27 @@ export function TrainingView({
     };
   }, [keepReferenceAwake, showReferenceSheet]);
 
+  const [duplicateUpload, setDuplicateUpload] = useState<{ parsed: ParsedScoreFile; entry: ScoreLibraryEntry } | null>(null);
+
+  async function importQuickScore(parsed: ParsedScoreFile, file?: File, offline?: OfflineStudioFile) {
+    const entry = createLibraryEntry(metadataForScore(parsed.score), parsed, []);
+    if (!await library.save(entry, parsed.rawXml, false, true)) {
+      throw new Error('The score could not be saved. The existing library is still available.');
+    }
+    if (file && iosFiles && !offline) {
+      try {
+        const { storeOfflineStudioFile } = await import('../platform/offlineStudioFiles');
+        const copied = await storeOfflineStudioFile(file, parsed.score.id);
+        setOfflineFiles(previous => [copied, ...previous.filter(item => item.id !== copied.id)]);
+      } catch {
+        onNotify('The library saved this score. The additional offline copy was unavailable.');
+      }
+    }
+    setDuplicateUpload(null);
+    handleCloseReferenceSheet();
+    onNotify(`Loaded "${parsed.score.title}" (${parsed.score.notes.length} notes)`);
+  }
+
   const handleIncomingFile = async (source: File, offline?: OfflineStudioFile) => {
     setUploadError(null);
     const lower = source.name.toLowerCase();
@@ -504,52 +522,18 @@ export function TrainingView({
       const file = iosFiles && !offline
         ? new File([await source.arrayBuffer()], source.name, { type: source.type, lastModified: source.lastModified })
         : source;
-      // 1. Compressed MusicXML (.mxl) — 100% local in-browser + raw XML cached for native OSMD engraving
-      if (lower.endsWith('.mxl')) {
+      if (/\.(mxl|musicxml|xml|mid|midi)$/.test(lower)) {
+        if (!library.ready) throw new Error('Wait for the score library to finish opening.');
         setIsLoadingFile(true);
-        setLoadStatus('Extracting compressed MusicXML (.mxl)…');
-        const buffer = await file.arrayBuffer();
-        const { piece, rawXml } = await parseMxlFileWithRaw(buffer, file.name);
-        await saveCopy(file, piece.id);
-        const storage = await saveRawMusicXml(piece.id, rawXml);
-        onAddPiece(piece);
-        handleCloseReferenceSheet();
-        if (storage === 'committed') {
-          onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
-        } else {
-          setUploadError('Original MusicXML is available this session only. Keep your source file.');
+        setLoadStatus('Reading the score…');
+        const parsed = await parseLibraryFile(file);
+        const duplicate = parsed.attachment.digest && library.entries.find(entry =>
+          entry.files.some(attachment => !attachment.removed && attachment.digest === parsed.attachment.digest));
+        if (duplicate) {
+          setDuplicateUpload({ parsed, entry: duplicate });
+          return;
         }
-        return;
-      }
-
-      // 2. Plain MusicXML (.musicxml / .xml) — 100% local in-browser + raw XML cached for native OSMD engraving
-      if (lower.endsWith('.musicxml') || lower.endsWith('.xml')) {
-        setIsLoadingFile(true);
-        setLoadStatus('Parsing MusicXML score…');
-        const text = await file.text();
-        const piece = parseMusicXmlText(text, file.name);
-        await saveCopy(file, piece.id);
-        const storage = await saveRawMusicXml(piece.id, text);
-        onAddPiece(piece);
-        handleCloseReferenceSheet();
-        if (storage === 'committed') {
-          onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
-        } else {
-          setUploadError('Original MusicXML is available this session only. Keep your source file.');
-        }
-        return;
-      }
-
-      // 3. Standard MIDI (.mid / .midi) — 100% local in-browser
-      if (lower.endsWith('.mid') || lower.endsWith('.midi')) {
-        setIsLoadingFile(true);
-        setLoadStatus('Parsing Standard MIDI tracks…');
-        const buffer = await file.arrayBuffer();
-        const piece = parseMidiFile(buffer, file.name);
-        await saveCopy(file, piece.id);
-        onAddPiece(piece);
-        handleCloseReferenceSheet();
-        onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
+        await importQuickScore(parsed, file, offline);
         return;
       }
 
@@ -924,17 +908,7 @@ export function TrainingView({
               </optgroup>
             </select>
 
-            {isUserPiece && (
-              <button
-                type="button"
-                onClick={() => onDeletePiece(activePiece.id)}
-                aria-label="Delete uploaded sheet"
-                title="Remove this uploaded sheet"
-                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-500 transition-colors hover:border-rose-400 hover:text-rose-600 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-400 dark:hover:border-rose-500/50 dark:hover:text-rose-300"
-              >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-              </button>
-            )}
+
           </div>
 
           <button
@@ -962,7 +936,7 @@ export function TrainingView({
 
             <button
               type="button"
-              disabled={isLoadingFile}
+              disabled={isLoadingFile || !library.ready}
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl border border-sky-600 bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-500 disabled:opacity-60 sm:text-sm"
             >
@@ -1060,7 +1034,7 @@ export function TrainingView({
           <ScoreLibrary
             {...library}
             activePieceId={activePiece.id}
-            open={library.open}
+            reference={setMidiReference}
           />
         </div>
 
@@ -1094,6 +1068,30 @@ export function TrainingView({
           </details>
         )}
 
+        {duplicateUpload && (
+          <div className="mt-3 grid gap-2 rounded-lg border border-sky-400 p-3 text-sm">
+            <p>This file already appears in {duplicateUpload.entry.title}.</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="min-h-11 underline" onClick={() => {
+                library.open(duplicateUpload.entry.activeVersionId, false);
+                setDuplicateUpload(null);
+              }}>Open matching piece</button>
+              <button type="button" className="min-h-11 underline" onClick={async () => {
+                const { entry, parsed } = duplicateUpload;
+                const next = { ...entry, files: [...entry.files, {
+                  ...parsed.attachment, role: parsed.attachment.format === 'midi' ? 'reference' as const : 'attachment' as const,
+                }] };
+                if (await library.save(next, undefined, true, false)) setDuplicateUpload(null);
+                else setUploadError('Could not attach the file.');
+              }}>Attach to matching piece</button>
+              <button type="button" className="min-h-11 underline" onClick={() => {
+                void importQuickScore(duplicateUpload.parsed).catch(error => setUploadError(error.message));
+              }}>Keep a separate piece</button>
+              <button type="button" className="min-h-11 underline" onClick={() => setDuplicateUpload(null)}>Cancel import</button>
+            </div>
+          </div>
+        )}
+
         {uploadError && (
           <div
             role="alert"
@@ -1111,6 +1109,11 @@ export function TrainingView({
           </div>
         )}
       </section>
+
+      {midiReference && !guidedActive && (
+        <LibraryReferencePlayer key={midiReference.id} file={midiReference} audio={referenceAudio}
+          onClose={() => setMidiReference(null)} />
+      )}
 
       <GuidedPracticePanel
         settings={practiceSettings}

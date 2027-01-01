@@ -1,3 +1,4 @@
+import type { RecordedMidiEvent } from '../types/midi';
 import { buildScoreTimeline } from './scoreTimeline';
 import { unzipSync, strFromU8 } from 'fflate';
 import type {
@@ -404,7 +405,10 @@ const asciiChunkDecoder = new TextDecoder();
  * Standard MIDI File (SMF Format 0 & 1) binary parser.
  * Converts MIDI tracks into measure-aligned ScoreNotes with RH/LH hand separation.
  */
-export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): TrainingPiece {
+export function parseMidiFile(
+  arrayBuffer: ArrayBuffer, fileName: string,
+  capturePerformance?: (events: RecordedMidiEvent[], duration: number) => void,
+): TrainingPiece {
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(arrayBuffer);
 
@@ -445,6 +449,9 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
   }
 
   const rawNotes: RawMidiNote[] = [];
+  const performanceEvents: RecordedMidiEvent[] = [];
+  const tempoChanges: Array<{ tick: number; secondsPerQuarter: number }> = [];
+  let lastTick = 0;
   const tracksWithNotes = new Set<number>();
   const channelsWithNotes = new Set<number>();
 
@@ -482,6 +489,7 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
     while (pos.idx < trackEnd) {
       const delta = readVarLen(pos, trackEnd);
       absTick += delta;
+      lastTick = Math.max(lastTick, absTick);
       if (pos.idx >= trackEnd) break;
 
       let status = bytes[pos.idx];
@@ -502,6 +510,9 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
         if (metaType === 0x51 && len === 3 && pos.idx + 3 <= trackEnd) {
           const usPerQuarter =
             (bytes[pos.idx] << 16) | (bytes[pos.idx + 1] << 8) | bytes[pos.idx + 2];
+          if (capturePerformance && usPerQuarter > 0) {
+            tempoChanges.push({ tick: absTick, secondsPerQuarter: usPerQuarter / 1_000_000 });
+          }
           // Keep the opening tempo rather than letting trailing ritardandos overwrite base BPM
           if (usPerQuarter > 0 && !hasOpeningTempo) {
             bpm = clamp(Math.round(60_000_000 / usPerQuarter), 36, 220);
@@ -548,6 +559,10 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
       const d1 = bytes[pos.idx++];
       const d2 = bytes[pos.idx++];
 
+      if (capturePerformance && ch !== 9 && (cmd === 0x80 || cmd === 0x90 || cmd === 0xb0)) {
+        performanceEvents.push({ t: absTick, status, data1: d1, data2: d2 });
+      }
+
       // Skip percussion channel 10 (index 9)
       if (ch === 9) continue;
 
@@ -582,6 +597,25 @@ export function parseMidiFile(arrayBuffer: ArrayBuffer, fileName: string): Train
   }
   if (rawNotes.length === 0) {
     throw new Error('No piano note events were found inside this MIDI file.');
+  }
+
+  if (capturePerformance) {
+    const tempos = tempoChanges.toSorted((a, b) => a.tick - b.tick);
+    const events = performanceEvents.toSorted((a, b) => a.t - b.t);
+    let tempoIndex = 0;
+    let previousTick = 0;
+    let elapsed = 0;
+    let millisecondsPerTick = 500 / ticksPerQuarter;
+    const timeAt = (tick: number) => {
+      while (tempoIndex < tempos.length && tempos[tempoIndex].tick <= tick) {
+        const tempo = tempos[tempoIndex++];
+        elapsed += (tempo.tick - previousTick) * millisecondsPerTick;
+        previousTick = tempo.tick;
+        millisecondsPerTick = tempo.secondsPerQuarter * 1000 / ticksPerQuarter;
+      }
+      return elapsed + (tick - previousTick) * millisecondsPerTick;
+    };
+    capturePerformance(events.map(event => ({ ...event, t: timeAt(event.t) })), timeAt(lastTick));
   }
 
   // Decide hand assignment:

@@ -9,6 +9,7 @@ import type {
 export function useAudioEngine(settings: StudioSettings) {
   const engineRef = useRef<ConcertGrandEngine | null>(null);
   const transportRef = useRef<ConcertGrandEngine | null>(null);
+  const referenceTransportRef = useRef<ConcertGrandEngine | null>(null);
   const [sampleStatus, setSampleStatus] = useState<SampleEngineStatus>('synth');
   const [sampleProgress, setSampleProgress] = useState(0);
   const [audioState, setAudioState] = useState<AudioContextState | 'idle'>('idle');
@@ -110,6 +111,16 @@ export function useAudioEngine(settings: StudioSettings) {
     transportRef.current = null;
   }, []);
 
+  const scheduleReferenceAudio = useCallback((message: number[], deadline: number) => {
+    referenceTransportRef.current ??= engineRef.current?.createTransport() ?? null;
+    referenceTransportRef.current?.scheduleTransport(message, deadline);
+  }, []);
+
+  const cancelReferenceAudio = useCallback(() => {
+    referenceTransportRef.current?.cancelTransport();
+    referenceTransportRef.current = null;
+  }, []);
+
   const playMetronomeClick = useCallback((isAccent = false, deadline?: number) => {
     return engineRef.current?.playMetronomeClick(isAccent, deadline);
   }, []);
@@ -139,6 +150,8 @@ export function useAudioEngine(settings: StudioSettings) {
     allNotesOff,
     scheduleRecordingAudio,
     cancelRecordingAudio,
+    scheduleReferenceAudio,
+    cancelReferenceAudio,
     playMetronomeClick,
     getDamperTauSeconds,
   };

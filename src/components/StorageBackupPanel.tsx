@@ -16,10 +16,11 @@ export interface StorageBackupProps {
 
 const collections = [
   ['takes', 'Recordings'],
-  ['scores', 'Scores'],
+  ['library', 'Library pieces'],
   ['history', 'Practice runs'],
   ['profiles', 'Device profiles'],
   ['annotations', 'Stand annotations'],
+  ['positions', 'Resume positions'],
 ] as const;
 
 function megabytes(bytes: number) {

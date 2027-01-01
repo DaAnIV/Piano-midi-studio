@@ -776,7 +776,7 @@ export default function App() {
 
   const { expire: expireDeletions } = deletionQueue;
   const { discardTake } = recorder;
-  const { discardPiece, discardRuns } = training;
+  const { discardPiece, discardRuns, discardAttachment } = training;
   const { discardProfile } = deviceProfiles;
   useEffect(() => {
     expireDeletions((entry, finish) => {
@@ -784,10 +784,15 @@ export default function App() {
         case 'take':
           discardTake(entry.id, finish);
           break;
-        case 'score':
-          discardPiece(entry.id, () => {
-            void editAnnotations(strokes => strokes.filter(stroke => stroke.documentId !== entry.id), finish);
+        case 'score': {
+          const versions = entry.versionIds ?? [entry.id];
+          discardPiece(entry.id, versions, () => {
+            void editAnnotations(strokes => strokes.filter(stroke => !versions.includes(stroke.documentId)), finish);
           });
+          break;
+        }
+        case 'attachment':
+          discardAttachment(entry.entryId, entry.id, finish);
           break;
         case 'history':
           discardRuns(entry.runIds, finish);
@@ -797,8 +802,8 @@ export default function App() {
           else showToast('Unable to remove the device profile. Reopening the studio will retry.');
           break;
       }
-    });
-  }, [discardPiece, discardProfile, discardRuns, discardTake, editAnnotations, expireDeletions, showToast]);
+    }, (entry) => (entry.kind !== 'score' && entry.kind !== 'attachment') || training.pieceStorage.hydrated);
+  }, [discardAttachment, discardPiece, discardProfile, discardRuns, discardTake, editAnnotations, expireDeletions, showToast, training.pieceStorage.hydrated]);
 
   useEffect(() => {
     recordEventRef.current = recorder.recordEventIfActive;
@@ -987,6 +992,7 @@ export default function App() {
 
   const silenceStudio = useCallback((preservePractice = false) => {
     clearAuditionTimers();
+    document.dispatchEvent(new Event('studio-stop-reference'));
     activeHardwareNoteMapRef.current.clear();
     sentThruNotesRef.current.clear();
     localVoices.releaseAll();
@@ -1291,7 +1297,9 @@ export default function App() {
             if (annotationStorage.error) void annotationStorage.retry();
           }}
           takes={recorder.takes}
-          scores={training.pieceStorage.items}
+          scores={training.backupScores}
+          library={training.libraryEntries}
+          positions={[...training.getPracticePositions()]}
           history={training.historyStorage.items}
           annotations={annotationStorage.items}
         />
@@ -1381,6 +1389,16 @@ export default function App() {
             }
           >
             <TrainingView
+              referenceAudio={{
+                prepare: () => {
+                  audio.ensureAudioReady();
+                  recorder.stopPlayback();
+                  if (training.isPracticing) training.stopPractice(true);
+                  training.stopListenPlayback();
+                },
+                schedule: audio.scheduleReferenceAudio,
+                release: audio.cancelReferenceAudio,
+              }}
               configureGuidedPractice={training.applyGuidedPractice}
               restoreManualPractice={training.exitGuidedPractice}
               keyboardTranspose={settings.transpose}
@@ -1405,6 +1423,14 @@ export default function App() {
               userPieces={training.userPieces}
               library={{
                 scores: training.libraryScores,
+                entries: training.libraryEntries,
+                ready: training.pieceStorage.hydrated,
+                history: training.history,
+                pendingFiles: new Set(deletionQueue.entries.filter(entry => entry.kind === 'attachment').map(entry => entry.id)),
+                save: training.saveLibraryEntry,
+                metadata: training.updateLibraryMetadata,
+                delete: training.deletePiece,
+                removeFile: training.stageAttachmentRemoval,
                 saving: training.pieceStorage.saving,
                 getResumeBeat: training.getResumeBeat,
                 archive: training.archiveScore,
@@ -1431,8 +1457,6 @@ export default function App() {
               onEnableAudio={handleEnableDeviceAudio}
               onChangePlaybackTarget={handleChangeTrainingPlaybackTarget}
               onSelectPiece={training.selectPiece}
-              onAddPiece={training.addPiece}
-              onDeletePiece={training.deletePiece}
               onUpdatePracticeSettings={training.updatePracticeSettings}
               onUpdateNote={training.updateNoteInActivePiece}
               onDeleteNote={training.deleteNoteInActivePiece}
@@ -1484,11 +1508,13 @@ export default function App() {
               backup={{
                 data: {
                   takes: recorder.takes, scores: training.backupScores,
+                  library: training.libraryEntries, positions: [...training.getPracticePositions()],
                   history: training.history, profiles: deviceProfiles.profiles, annotations: annotationStorage.items,
                 },
                 existing: {
                   takes: recorder.storage.items,
-                  scores: [...training.pieceStorage.items, ...training.pieces.filter((piece) => piece.sourceType === 'builtin')],
+                  scores: [...training.pieceStorage.items.flatMap(entry => entry.versions.map(version => version.score)), ...training.pieces.filter(piece => piece.sourceType === 'builtin')],
+                  library: training.pieceStorage.items, positions: [...training.getPracticePositions()],
                   history: training.historyStorage.items,
                   profiles: deviceProfiles.storedProfiles,
                   annotations: annotationStorage.items,
@@ -1497,7 +1523,8 @@ export default function App() {
                   const { restoreStudioBackup } = await import('./utils/studioBackup');
                   return restoreStudioBackup(data, originals, {
                     takes: (takes) => restoreCollection(recorder.storage, takes),
-                    scores: (scores) => restoreCollection(training.pieceStorage, scores),
+                    library: (entries) => restoreCollection(training.pieceStorage, entries),
+                    positions: (positions) => training.restorePracticePositions(new Map(positions)),
                     history: (history) => restoreCollection(training.historyStorage, history),
                     profiles: deviceProfiles.importProfiles,
                     annotations: (strokes) => restoreCollection(annotationStorage, strokes),
