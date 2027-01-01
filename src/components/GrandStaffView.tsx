@@ -1,3 +1,4 @@
+import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
@@ -11,7 +12,6 @@ import {
   Pencil,
   Play,
   Repeat,
-  RotateCcw,
   Square,
   Trash2,
   Volume2,
@@ -80,7 +80,7 @@ interface GrandStaffViewProps {
   onPickSectionMeasure: (measure: number) => void;
   onTogglePractice: () => void;
   onToggleListenPlayback: () => void;
-  onResetPractice: () => void;
+  navigation: PracticeNavigationProps;
   onChangeWaitPolicy: (policy: WaitPolicy) => void;
   onChangeHandFilter: (hand: HandFilter) => void;
   onToggleLoop: () => void;
@@ -229,7 +229,7 @@ export function GrandStaffView({
   onPickSectionMeasure,
   onTogglePractice,
   onToggleListenPlayback,
-  onResetPractice,
+  navigation,
   onChangeWaitPolicy,
   onChangeHandFilter,
   onToggleLoop,
@@ -1483,15 +1483,14 @@ export function GrandStaffView({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={onResetPractice}
-              aria-label="Reset playhead"
-              title="Reset to start"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 transition-colors hover:border-slate-400 hover:text-slate-950 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-200"
-            >
-              <RotateCcw className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <PracticeNavigationControls
+              {...navigation}
+              active={isPracticingActive || isPlayingPiece}
+              activeMeasure={activeMeasure}
+              totalMeasures={sectionEnabled ? loopEndMeasure : piece.totalMeasures}
+              beatsPerMeasure={piece.timeSignatureBeats}
+              onJumpToMeasure={onJumpToMeasure}
+            />
 
             {/* Quick Wait Policy Switcher in Full-Screen */}
             {practiceMode === 'wait' && (
@@ -1953,6 +1952,8 @@ export function GrandStaffView({
                 sectionEnabled &&
                 box.measureNum >= loopStartMeasure &&
                 box.measureNum <= loopEndMeasure;
+              const isStartMarker =
+                box.measureNum === Math.floor(navigation.startMarkerBeat / piece.timeSignatureBeats) + 1;
               return (
                 <button
                   key={`m-hit-${box.measureNum}`}
@@ -1970,6 +1971,7 @@ export function GrandStaffView({
                       ? `Select measure ${box.measureNum} as section ${pickingSectionStep}`
                       : `Jump to measure ${box.measureNum}`
                   }
+                  aria-current={isStartMarker ? 'location' : undefined}
                   title={
                     pickingSectionStep
                       ? `Tap to set M${box.measureNum} as section ${pickingSectionStep}`
@@ -1989,12 +1991,12 @@ export function GrandStaffView({
                 >
                   <span
                     className={`px-1 font-mono text-[9px] leading-none font-semibold ${
-                      isInSection || pickingSectionStep
+                      isInSection || pickingSectionStep || isStartMarker
                         ? 'text-sky-700 dark:text-sky-300'
                         : 'text-slate-400 opacity-0 hover:opacity-100 dark:text-slate-500'
                     }`}
                   >
-                    M{box.measureNum}
+                    {isStartMarker ? `Start M${box.measureNum}` : `M${box.measureNum}`}
                   </span>
                 </button>
               );

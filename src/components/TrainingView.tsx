@@ -1,3 +1,4 @@
+import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
 import { keepScreenAwake } from '../platform/capacitorEnvironment';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -9,7 +10,6 @@ import {
   Loader2,
   Play,
   Repeat,
-  RotateCcw,
   Square,
   Trash2,
   Upload,
@@ -82,7 +82,7 @@ interface TrainingViewProps {
   onStopListenPlayback: () => void;
   onStartPractice: (fromMeasure?: number) => void;
   onStopPractice: (saveReport?: boolean) => void;
-  onResetPractice: () => void;
+  navigation: PracticeNavigationProps;
   onJumpToMeasure: (measure: number) => void;
   onLoopProblemMeasures: (startMeasure: number, endMeasure: number) => void;
   onClearHistory: () => void;
@@ -143,7 +143,7 @@ export function TrainingView({
   onStopListenPlayback,
   onStartPractice,
   onStopPractice,
-  onResetPractice,
+  navigation,
   onJumpToMeasure,
   onLoopProblemMeasures,
   onClearHistory,
@@ -792,15 +792,6 @@ export function TrainingView({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={onResetPractice}
-              className="inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-400 hover:text-slate-950 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-200 dark:hover:border-slate-500"
-            >
-              <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              Reset
-            </button>
-
             {(!activeMidiOutName || playbackTarget !== 'piano') && audioState !== 'running' && (
               <button
                 type="button"
@@ -846,6 +837,15 @@ export function TrainingView({
               )}
             </div>
           </div>
+
+          <PracticeNavigationControls
+            {...navigation}
+            active={isPracticing || isPlayingPiece}
+            activeMeasure={activeMeasure}
+            totalMeasures={practiceSettings.sectionEnabled ? practiceSettings.loopEndMeasure : activePiece.totalMeasures}
+            beatsPerMeasure={activePiece.timeSignatureBeats}
+            onJumpToMeasure={onJumpToMeasure}
+          />
 
           {/* Wait Mode vs Tempo Mode + Hand Isolation Segmented Controls */}
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1228,7 +1228,7 @@ export function TrainingView({
         onToggleListenPlayback={() =>
           isPlayingPiece ? onStopListenPlayback() : onStartListenPlayback()
         }
-        onResetPractice={onResetPractice}
+        navigation={navigation}
         onChangeWaitPolicy={(waitPolicy) => onUpdatePracticeSettings({ waitPolicy })}
         onChangeHandFilter={(hand) => onUpdatePracticeSettings({ handFilter: hand })}
         onToggleLoop={() =>

@@ -30,3 +30,13 @@ test('mid-bar tempo changes preserve passed deadlines and keep visible beats ali
   expect(clock.deadline(2)).toBe(1375);
   expect(clock.beatAt(1400)).toBeCloseTo(2.02);
 });
+
+test('resuming shifts the wall clock without moving the practice beat or expiring upcoming targets', () => {
+  const clock = new PracticeClock(12, 1000, 500);
+  const pausedAt = 1850;
+  const beat = clock.beatAt(pausedAt);
+  const nextDeadline = clock.deadline(14);
+  clock.shiftTime(9000);
+  expect(clock.beatAt(pausedAt + 9000)).toBeCloseTo(beat);
+  expect(clock.deadline(14)).toBe(nextDeadline + 9000);
+});

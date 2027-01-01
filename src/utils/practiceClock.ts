@@ -22,6 +22,10 @@ export class PracticeClock {
     return anchor.timestamp + (beat - anchor.beat) * anchor.msPerBeat;
   }
 
+  public shiftTime(elapsed: number): void {
+    for (const anchor of this.anchors) anchor.timestamp += elapsed;
+  }
+
   public setTempo(msPerBeat: number, timestamp: number): void {
     const last = this.anchors.at(-1)!;
     if (last.msPerBeat === msPerBeat) return;

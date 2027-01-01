@@ -713,7 +713,7 @@ export default function App() {
     trainingNoteHandlerRef.current = training.handlePlayedNote;
     stopTrainingOnNavRef.current = () => {
       training.stopListenPlayback();
-      training.stopPractice(false);
+      training.interruptPractice();
     };
   }, [training.handlePlayedNote, training.stopListenPlayback, training.stopPractice]);
 
@@ -1105,7 +1105,7 @@ export default function App() {
     activeHardwareNoteMapRef.current.clear();
     sentThruNotesRef.current.clear();
     localVoices.releaseAll();
-    training.stopPractice(false);
+    training.interruptPractice();
     training.stopListenPlayback();
     recorder.stopPlayback();
     recorder.resetRecordingPedals();
@@ -1564,7 +1564,13 @@ export default function App() {
                 training.startPractice(fromMeasure);
               }}
               onStopPractice={training.stopPractice}
-              onResetPractice={training.resetPractice}
+              navigation={{
+                isPaused: training.isPaused,
+                startMarkerBeat: training.startMarkerBeat,
+                onTogglePause: training.togglePause,
+                onRestartPractice: training.restartPractice,
+                onFromBeginning: training.fromBeginning,
+              }}
               onJumpToMeasure={training.jumpToMeasure}
               onLoopProblemMeasures={(startM, endM) => {
                 audio.ensureAudioReady();

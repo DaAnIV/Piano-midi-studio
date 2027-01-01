@@ -14,6 +14,7 @@ import type {
 } from '../types/training';
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
+import { clampPracticeBeat, loadPracticePositions, storePracticePositions } from '../utils/practicePosition';
 import { gradePracticePass } from '../utils/practiceGrading';
 import { emitPracticeTicks, PracticeClock } from '../utils/practiceClock';
 import { useStoredCollection } from './useStoredCollection';
@@ -179,7 +180,15 @@ export function useTrainingSession({
   const [isPracticing, setIsPracticing] = useState(false);
   const [isPlayingPiece, setIsPlayingPiece] = useState(false);
   const [countInBeat, setCountInBeat] = useState<number>(0);
-  const [playheadBeat, setPlayheadBeat] = useState<number>(0);
+  const [initialPositions] = useState(loadPracticePositions);
+  const positions = useRef(initialPositions);
+  const initialBeat = initialPositions.get(activePiece.id) ?? 0;
+  const [startMarkerBeat, setStartMarkerBeat] = useState(initialBeat);
+  const [playheadBeat, setPlayheadBeat] = useState(initialBeat);
+  const [isPaused, setIsPaused] = useState(false);
+  const pausedAtRef = useRef<number | null>(null);
+  const resumeFrameRef = useRef<FrameRequestCallback | null>(null);
+  const playheadRef = useRef(playheadBeat);
   const [activeStepIndex, setActiveStepIndex] = useState<number>(0);
   const [noteStatuses, setNoteStatuses] = useState<Record<string, NoteGradeStatus>>({});
   const [liveErrors, setLiveErrors] = useState<TrainingError[]>([]);
@@ -204,6 +213,10 @@ export function useTrainingSession({
   const lastAcceptedPitchAtRef = useRef<Map<number, number>>(new Map());
   const rafRef = useRef<number | null>(null);
   const attemptRef = useRef<PracticeAttempt | null>(null);
+
+  useEffect(() => {
+    playheadRef.current = playheadBeat;
+  }, [playheadBeat]);
   const practiceClockRef = useRef<PracticeClock | null>(null);
   const tempoStartBeatRef = useRef(0);
   const playedAccompIdsRef = useRef<Set<string>>(new Set());
@@ -227,7 +240,7 @@ export function useTrainingSession({
     pieceRef.current = activePiece;
     if (previous.id === activePiece.id && previous.bpm !== activePiece.bpm &&
       (isPlayingPieceRef.current || (isPracticingRef.current && settingsRef.current.mode === 'tempo'))) {
-      practiceClockRef.current?.setTempo(getMsPerScoreBeat(activePiece, settingsRef.current.tempoScale), performance.now());
+      practiceClockRef.current?.setTempo(getMsPerScoreBeat(activePiece, settingsRef.current.tempoScale), pausedAtRef.current ?? performance.now());
       onRetimingAccompaniment();
     }
   }, [activePiece, onRetimingAccompaniment]);
@@ -243,6 +256,13 @@ export function useTrainingSession({
       for (const t of flashTimersRef.current) window.clearTimeout(t);
     };
   }, []);
+
+  useEffect(() => {
+    const beat = clampPracticeBeat(activePiece, { start: 1, end: activePiece.totalMeasures },
+      positions.current.get(activePiece.id) ?? 0);
+    setStartMarkerBeat(beat);
+    setPlayheadBeat(beat);
+  }, [activePiece.id]);
 
   // Derive active measure window & steps for current piece + settings
   const measureRange = useMemo(() => {
@@ -325,14 +345,62 @@ export function useTrainingSession({
     }
   }, []);
 
+  const rememberPosition = useCallback((beat: number) => {
+    const piece = pieceRef.current;
+    const next = clampPracticeBeat(piece, measureRangeRef.current, beat);
+    positions.current.set(piece.id, next);
+    storePracticePositions(positions.current);
+    setStartMarkerBeat(next);
+    return next;
+  }, []);
+
+  const currentPosition = useCallback(() => {
+    if (isPlayingPieceRef.current || (isPracticingRef.current && settingsRef.current.mode === 'tempo')) {
+      const clock = practiceClockRef.current;
+      if (clock) {
+        return Math.max(tempoStartBeatRef.current, clock.beatAt(pausedAtRef.current ?? performance.now()));
+      }
+    }
+    return playheadRef.current;
+  }, []);
+
+  const clearPausedState = useCallback(() => {
+    pausedAtRef.current = null;
+    resumeFrameRef.current = null;
+    setIsPaused(false);
+  }, []);
+
+  const togglePause = useCallback(() => {
+    if (!isPlayingPieceRef.current && !isPracticingRef.current) return;
+    const now = performance.now();
+    if (pausedAtRef.current !== null) {
+      practiceClockRef.current?.shiftTime(now - pausedAtRef.current);
+      pausedAtRef.current = null;
+      setIsPaused(false);
+      lastAcceptedPitchAtRef.current.clear();
+      if (resumeFrameRef.current) rafRef.current = requestAnimationFrame(resumeFrameRef.current);
+    } else {
+      const beat = currentPosition();
+      pausedAtRef.current = now;
+      setIsPaused(true);
+      setPlayheadBeat(beat);
+      rememberPosition(beat);
+      stopRaf();
+      clearFlowSettleTimer();
+      onStopScheduledNotes();
+    }
+  }, [clearFlowSettleTimer, currentPosition, onStopScheduledNotes, rememberPosition, stopRaf]);
+
   const stopListenPlayback = useCallback(() => {
     if (isPlayingPieceRef.current) {
+      rememberPosition(currentPosition());
+      clearPausedState();
       stopRaf();
       setIsPlayingPiece(false);
       isPlayingPieceRef.current = false;
       onStopScheduledNotes();
     }
-  }, [onStopScheduledNotes, stopRaf]);
+  }, [clearPausedState, currentPosition, onStopScheduledNotes, rememberPosition, stopRaf]);
 
   const updateTempoTargets = useCallback((clock: PracticeClock, now: number, markActive: boolean) => {
     const attempt = attemptRef.current;
@@ -375,7 +443,7 @@ export function useTrainingSession({
     const attempt = attemptRef.current;
     if (!attempt) return;
     if (attempt.settings.mode === 'tempo' && practiceClockRef.current) {
-      updateTempoTargets(practiceClockRef.current, performance.now(), false);
+      updateTempoTargets(practiceClockRef.current, pausedAtRef.current ?? performance.now(), false);
     }
     const record = gradePracticePass({
       id: `${attempt.sessionId}-${attempt.passNumber}`,
@@ -422,6 +490,8 @@ export function useTrainingSession({
 
   const finalizeRun = useCallback((reason?: PracticeFinishReason) => {
     if (reason) savePracticePass(reason);
+    if (reason !== 'completed' && isPracticingRef.current) rememberPosition(currentPosition());
+    clearPausedState();
     attemptRef.current = null;
     stopRaf();
     clearFlowSettleTimer();
@@ -433,7 +503,7 @@ export function useTrainingSession({
     wrongMidiOnStepRef.current = [];
     setWrongMidiOnStep([]);
     onStopScheduledNotes();
-  }, [clearFlowSettleTimer, onStopScheduledNotes, savePracticePass, stopRaf]);
+  }, [clearFlowSettleTimer, clearPausedState, currentPosition, onStopScheduledNotes, rememberPosition, savePracticePass, stopRaf]);
 
   const startTempoLoop = useCallback(
     (startBeat: number, withCountIn: boolean) => {
@@ -447,18 +517,19 @@ export function useTrainingSession({
       practiceClockRef.current = clock;
       tempoStartBeatRef.current = startBeat;
       playedAccompIdsRef.current = new Set();
-      let nextTick = firstBeat;
+      let nextCountInTick = firstBeat;
+      let nextTick = Math.ceil(startBeat);
       const endBeat = range.end * p.timeSignatureBeats;
 
       const tick = (frameNow: number) => {
-        if (!isPracticingRef.current || settingsRef.current.mode !== 'tempo') return;
+        if (!isPracticingRef.current || pausedAtRef.current !== null || settingsRef.current.mode !== 'tempo') return;
 
         const currentBeat = clock.beatAt(frameNow);
+        nextCountInTick = emitPracticeTicks(nextCountInTick, currentBeat, startBeat, (beat) => {
+          if (settingsRef.current.metronomeEnabled) onPlayMetronomeClick?.(beat === firstBeat);
+        });
         nextTick = emitPracticeTicks(nextTick, currentBeat, endBeat, (beat) => {
-          if (settingsRef.current.metronomeEnabled) {
-            const accent = beat < startBeat ? beat === firstBeat : beat % p.timeSignatureBeats === 0;
-            onPlayMetronomeClick?.(accent);
-          }
+          if (settingsRef.current.metronomeEnabled) onPlayMetronomeClick?.(beat % p.timeSignatureBeats === 0);
         });
         setCountInBeat(Math.max(0, Math.ceil(startBeat - currentBeat)));
         setPlayheadBeat(Math.max(startBeat, currentBeat));
@@ -509,6 +580,7 @@ export function useTrainingSession({
         rafRef.current = requestAnimationFrame(tick);
       };
 
+      resumeFrameRef.current = tick;
       rafRef.current = requestAnimationFrame(tick);
     },
     [finalizeRun, onNotify, onPlayAccompanimentNote, onPlayMetronomeClick, prepareNextPass, stopRaf, updateTempoTargets]
@@ -528,7 +600,7 @@ export function useTrainingSession({
       practiceClockRef.current = clock;
 
       const tick = (frameNow: number) => {
-        if (!isPlayingPieceRef.current) return;
+        if (!isPlayingPieceRef.current || pausedAtRef.current !== null) return;
 
         const p = pieceRef.current;
         const s = settingsRef.current;
@@ -587,6 +659,7 @@ export function useTrainingSession({
             return;
           }
           stopRaf();
+          clearPausedState();
           setIsPlayingPiece(false);
           isPlayingPieceRef.current = false;
           noteStatusesRef.current = {};
@@ -599,15 +672,20 @@ export function useTrainingSession({
         rafRef.current = requestAnimationFrame(tick);
       };
 
+      resumeFrameRef.current = tick;
       rafRef.current = requestAnimationFrame(tick);
     },
-    [onPlayAccompanimentNote, onStopScheduledNotes, stopRaf]
+    [clearPausedState, onPlayAccompanimentNote, onStopScheduledNotes, stopRaf]
   );
 
   const startListenPlayback = useCallback(
-    (fromMeasure?: number) => {
+    (fromMeasure?: number, fromBeat?: number) => {
+      if (isPracticingRef.current) finalizeRun('interrupted');
+      clearPausedState();
       stopRaf();
       onStopScheduledNotes();
+      setIsPlayingPiece(false);
+      isPlayingPieceRef.current = false;
       setIsPracticing(false);
       isPracticingRef.current = false;
       setCountInBeat(0);
@@ -620,13 +698,11 @@ export function useTrainingSession({
       inactiveHandNotesRef.current = scope.inactiveHandNotes;
       stepsRef.current = scope.steps;
 
-      const range = scope.range;
-      const startM = fromMeasure
-        ? Math.max(range.start, Math.min(range.end, fromMeasure))
-        : range.start;
-      const startBeat = (startM - 1) * p.timeSignatureBeats;
+      const startBeat = rememberPosition(fromBeat ?? (fromMeasure === undefined
+        ? (positions.current.get(p.id) ?? 0)
+        : (fromMeasure - 1) * p.timeSignatureBeats));
 
-      if (scope.practiceNotes.length === 0) {
+      if (!scope.practiceNotes.some((note) => note.startBeat >= startBeat - 0.05)) {
         onNotify('No notes in the selected hand/measure range to play');
         return;
       }
@@ -638,11 +714,13 @@ export function useTrainingSession({
       isPlayingPieceRef.current = true;
       runListenLoop(startBeat);
     },
-    [onNotify, onStopScheduledNotes, runListenLoop, stopRaf]
+    [clearPausedState, finalizeRun, onNotify, onStopScheduledNotes, rememberPosition, runListenLoop, stopRaf]
   );
 
   const startPractice = useCallback(
-    (fromMeasure?: number) => {
+    (fromMeasure?: number, fromBeat?: number) => {
+      if (isPracticingRef.current) finalizeRun('interrupted');
+      clearPausedState();
       stopRaf();
       clearFlowSettleTimer();
       onStopScheduledNotes();
@@ -658,10 +736,10 @@ export function useTrainingSession({
       stepsRef.current = scope.steps;
 
       const range = scope.range;
-      const startM = fromMeasure
-        ? Math.max(range.start, Math.min(range.end, fromMeasure))
-        : range.start;
-      const startBeat = (startM - 1) * p.timeSignatureBeats;
+      const startBeat = rememberPosition(fromBeat ?? (fromMeasure === undefined
+        ? (positions.current.get(p.id) ?? 0)
+        : (fromMeasure - 1) * p.timeSignatureBeats));
+      const startM = Math.floor(startBeat / p.timeSignatureBeats) + 1;
 
       const freshStatuses: Record<string, NoteGradeStatus> = {};
       noteStatusesRef.current = freshStatuses;
@@ -682,7 +760,7 @@ export function useTrainingSession({
         return;
       }
 
-      const startTargets = scope.practiceNotes.filter((note) => note.measure >= startM);
+      const startTargets = scope.practiceNotes.filter((note) => note.startBeat >= startBeat - 0.05);
       if (startTargets.length === 0) {
         onNotify('No notes in the selected hand from this measure');
         return;
@@ -714,7 +792,7 @@ export function useTrainingSession({
         startTempoLoop(startBeat, true);
       }
     },
-    [clearFlowSettleTimer, onNotify, onStopScheduledNotes, startTempoLoop, stopRaf]
+    [clearFlowSettleTimer, clearPausedState, finalizeRun, onNotify, onStopScheduledNotes, rememberPosition, startTempoLoop, stopRaf]
   );
 
   const stopPractice = useCallback(
@@ -724,34 +802,27 @@ export function useTrainingSession({
     [finalizeRun]
   );
 
-  const resetPractice = useCallback(() => {
-    attemptRef.current = null;
-    stopRaf();
-    clearFlowSettleTimer();
-    onStopScheduledNotes();
-    setIsPracticing(false);
-    isPracticingRef.current = false;
-    setIsPlayingPiece(false);
-    isPlayingPieceRef.current = false;
-    setCountInBeat(0);
-    noteStatusesRef.current = {};
-    setNoteStatuses({});
-    liveErrorsRef.current = [];
-    setLiveErrors([]);
-    wrongMidiOnStepRef.current = [];
-    setWrongMidiOnStep([]);
-    setLastStepOutcome(null);
-    matchedInStepRef.current = new Set();
-    recentlyHitMidiInStepRef.current = new Map();
-    lastAcceptedPitchAtRef.current = new Map();
-    activeStepIndexRef.current = 0;
-    setActiveStepIndex(0);
-    const startBeat = (measureRangeRef.current.start - 1) * pieceRef.current.timeSignatureBeats;
-    setPlayheadBeat(startBeat);
-  }, [clearFlowSettleTimer, onStopScheduledNotes, stopRaf]);
+  const interruptPractice = useCallback(() => {
+    if (isPracticingRef.current) finalizeRun('interrupted');
+  }, [finalizeRun]);
+
+  const restartPractice = useCallback(() => {
+    const marker = positions.current.get(pieceRef.current.id) ?? 0;
+    if (isPlayingPieceRef.current) startListenPlayback(undefined, marker);
+    else startPractice(undefined, marker);
+  }, [startListenPlayback, startPractice]);
+
+  const fromBeginning = useCallback(() => {
+    const measure = measureRangeRef.current.start;
+    if (isPracticingRef.current) startPractice(measure);
+    else if (isPlayingPieceRef.current) startListenPlayback(measure);
+    else setPlayheadBeat(rememberPosition((measure - 1) * pieceRef.current.timeSignatureBeats));
+  }, [rememberPosition, startListenPlayback, startPractice]);
 
   const jumpToMeasure = useCallback(
     (measure: number) => {
+      const range = measureRangeRef.current;
+      if (isPracticingRef.current && (measure < range.start || measure > range.end)) return;
       const clamped = Math.max(1, Math.min(pieceRef.current.totalMeasures, measure));
       if (isPracticingRef.current) {
         startPractice(clamped);
@@ -759,7 +830,7 @@ export function useTrainingSession({
         startListenPlayback(clamped);
       } else {
         const targetBeat = (clamped - 1) * pieceRef.current.timeSignatureBeats;
-        setPlayheadBeat(targetBeat);
+        setPlayheadBeat(rememberPosition(targetBeat));
         const idx = stepsRef.current.findIndex((st) => st.measure >= clamped);
         if (idx >= 0) {
           activeStepIndexRef.current = idx;
@@ -767,7 +838,7 @@ export function useTrainingSession({
         }
       }
     },
-    [startListenPlayback, startPractice]
+    [rememberPosition, startListenPlayback, startPractice]
   );
 
   const advanceWaitStep = useCallback(
@@ -822,7 +893,7 @@ export function useTrainingSession({
   const settleFlowStep = useCallback(
     (expectedIdx: number) => {
       clearFlowSettleTimer();
-      if (!isPracticingRef.current || settingsRef.current.mode !== 'wait') return;
+      if (!isPracticingRef.current || pausedAtRef.current !== null || settingsRef.current.mode !== 'wait') return;
       if (activeStepIndexRef.current !== expectedIdx) return;
 
       const stepList = stepsRef.current;
@@ -887,7 +958,7 @@ export function useTrainingSession({
   // Unified real-time MIDI / Touch key grading callback
   const handlePlayedNote = useCallback(
     (midi: number, timestamp = performance.now()) => {
-      if (!isPracticingRef.current) return;
+      if (!isPracticingRef.current || pausedAtRef.current !== null) return;
       const s = settingsRef.current;
       const p = pieceRef.current;
 
@@ -1111,6 +1182,9 @@ export function useTrainingSession({
   // Piece management helpers
   const selectPiece = useCallback(
     (pieceId: string) => {
+      if (isPracticingRef.current) finalizeRun('interrupted');
+      else stopListenPlayback();
+      clearPausedState();
       stopRaf();
       clearFlowSettleTimer();
       onStopScheduledNotes();
@@ -1155,11 +1229,14 @@ export function useTrainingSession({
       setActiveStepIndex(0);
       setPlayheadBeat(0);
     },
-    [clearFlowSettleTimer, onStopScheduledNotes, pieces, stopRaf]
+    [clearFlowSettleTimer, clearPausedState, finalizeRun, onStopScheduledNotes, pieces, stopListenPlayback, stopRaf]
   );
 
   const addPiece = useCallback(
     (piece: TrainingPiece) => {
+      if (isPracticingRef.current) finalizeRun('interrupted');
+      else stopListenPlayback();
+      clearPausedState();
       setUserPieces((prev) => [piece, ...prev.filter((p) => p.id !== piece.id)]);
       setSelectedPieceId(piece.id);
       stopRaf();
@@ -1202,7 +1279,7 @@ export function useTrainingSession({
       setActiveStepIndex(0);
       setPlayheadBeat(0);
     },
-    [clearFlowSettleTimer, onStopScheduledNotes, setUserPieces, stopRaf]
+    [clearFlowSettleTimer, clearPausedState, finalizeRun, onStopScheduledNotes, setUserPieces, stopListenPlayback, stopRaf]
   );
 
   const deletePiece = useCallback(
@@ -1305,11 +1382,24 @@ export function useTrainingSession({
         next.focusSectionOnly = false;
       }
 
+      const scopeChanged =
+        next.mode !== prevSettings.mode || next.handFilter !== prevSettings.handFilter ||
+        next.sectionEnabled !== prevSettings.sectionEnabled ||
+        next.loopStartMeasure !== prevSettings.loopStartMeasure ||
+        next.loopEndMeasure !== prevSettings.loopEndMeasure || next.transposeSemitones !== prevSettings.transposeSemitones;
+      if (scopeChanged && isPracticingRef.current) {
+        finalizeRun('interrupted');
+        noteStatusesRef.current = {};
+        setNoteStatuses({});
+        liveErrorsRef.current = [];
+        setLiveErrors([]);
+        setLastStepOutcome(null);
+      }
       if (
         partial.tempoScale !== undefined && next.tempoScale !== prevSettings.tempoScale &&
         (isPlayingPieceRef.current || (isPracticingRef.current && prevSettings.mode === 'tempo'))
       ) {
-        practiceClockRef.current?.setTempo(getMsPerScoreBeat(pieceRef.current, next.tempoScale), performance.now());
+        practiceClockRef.current?.setTempo(getMsPerScoreBeat(pieceRef.current, next.tempoScale), pausedAtRef.current ?? performance.now());
         onRetimingAccompaniment();
       }
       settingsRef.current = next;
@@ -1320,20 +1410,12 @@ export function useTrainingSession({
       stepsRef.current = scope.steps;
       setPracticeSettings(next);
 
-      // Update playhead & step index cleanly when section or hand changes while idle
-      if (
-        !isPracticingRef.current &&
-        !isPlayingPieceRef.current &&
-        (partial.sectionEnabled !== undefined ||
-          partial.loopStartMeasure !== undefined ||
-          partial.loopEndMeasure !== undefined ||
-          partial.handFilter !== undefined)
-      ) {
-        const targetMeasure = next.sectionEnabled ? next.loopStartMeasure : 1;
-        const targetBeat = (targetMeasure - 1) * pieceRef.current.timeSignatureBeats;
-        activeStepIndexRef.current = 0;
-        setActiveStepIndex(0);
-        setPlayheadBeat(targetBeat);
+      if (scopeChanged && !isPracticingRef.current && !isPlayingPieceRef.current) {
+        const beat = rememberPosition(positions.current.get(pieceRef.current.id) ?? 0);
+        const index = Math.max(0, scope.steps.findIndex((step) => step.startBeat >= beat - 0.05));
+        activeStepIndexRef.current = index;
+        setActiveStepIndex(index);
+        setPlayheadBeat(beat);
       }
 
       // Silence muted hand immediately when switching hand filter during Play Piece
@@ -1348,24 +1430,8 @@ export function useTrainingSession({
         clearFlowSettleTimer();
       }
 
-      // Reset active practice cleanly if mode or hand filter changes mid-run
-      if (isPracticingRef.current && (partial.mode !== undefined || partial.handFilter !== undefined)) {
-        stopRaf();
-        clearFlowSettleTimer();
-        onStopScheduledNotes();
-        setIsPracticing(false);
-        isPracticingRef.current = false;
-        setCountInBeat(0);
-        wrongMidiOnStepRef.current = [];
-        setWrongMidiOnStep([]);
-        matchedInStepRef.current = new Set();
-        recentlyHitMidiInStepRef.current = new Map();
-        lastAcceptedPitchAtRef.current = new Map();
-        activeStepIndexRef.current = 0;
-        setActiveStepIndex(0);
-      }
     },
-    [clearFlowSettleTimer, onRetimingAccompaniment, onStopScheduledNotes, stopRaf]
+    [clearFlowSettleTimer, finalizeRun, onRetimingAccompaniment, onStopScheduledNotes, rememberPosition]
   );
 
   const loopProblemMeasures = useCallback(
@@ -1570,7 +1636,12 @@ export function useTrainingSession({
     stopListenPlayback,
     startPractice,
     stopPractice,
-    resetPractice,
+    isPaused,
+    startMarkerBeat,
+    togglePause,
+    interruptPractice,
+    restartPractice,
+    fromBeginning,
     jumpToMeasure,
     loopProblemMeasures,
     clearHistoryForActivePiece,
