@@ -8,6 +8,7 @@ export async function saveRawMusicXml(pieceId: string, xml: string): Promise<Sto
   memoryFallback.set(pieceId, xml);
   try {
     await set(pieceId, xml, store);
+    if (memoryFallback.get(pieceId) === xml) memoryFallback.delete(pieceId);
     return 'committed';
   } catch {
     return 'memory-only';

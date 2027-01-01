@@ -47,6 +47,8 @@ export interface TrainingPiece {
   notes: ScoreNote[];
   analysisNotes: string;
   createdAt: number;
+  lastOpenedAt?: number;
+  archivedAt?: number;
   /** True when unmodified original MusicXML/MXL text is cached in IndexedDB for native OSMD engraving */
   hasRawMusicXml?: boolean;
 }

@@ -1531,6 +1531,16 @@ export default function App() {
               playbackTarget={trainingPlaybackTarget}
               pieces={training.pieces}
               userPieces={training.userPieces}
+              library={{
+                scores: training.libraryScores,
+                saving: training.pieceStorage.saving,
+                getResumeBeat: training.getResumeBeat,
+                archive: training.archiveScore,
+                open: (id, fromBeginning) => {
+                  audio.ensureAudioReady();
+                  training.openLibraryScore(id, fromBeginning);
+                },
+              }}
               activePiece={training.activePiece}
               practiceSettings={training.practiceSettings}
               isPracticing={training.isPracticing}

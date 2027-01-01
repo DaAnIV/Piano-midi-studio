@@ -1,3 +1,4 @@
+import { ScoreLibrary, type ScoreLibraryControls } from './ScoreLibrary';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
 import { keepScreenAwake } from '../platform/capacitorEnvironment';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -52,6 +53,7 @@ interface TrainingViewProps {
   playbackTarget: 'piano' | 'device' | 'both';
   pieces: TrainingPiece[];
   userPieces: TrainingPiece[];
+  library: ScoreLibraryControls;
   activePiece: TrainingPiece;
   practiceSettings: PracticeSettings;
   isPracticing: boolean;
@@ -116,6 +118,7 @@ export function TrainingView({
   playbackTarget,
   pieces,
   userPieces,
+  library,
   activePiece,
   practiceSettings,
   isPracticing,
@@ -633,6 +636,8 @@ export function TrainingView({
         )}
 
         {/* Error Recovery Callout */}
+        <ScoreLibrary {...library} activePieceId={activePiece.id} />
+
         {uploadError && (
           <div
             role="alert"

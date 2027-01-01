@@ -13,6 +13,7 @@ export function useStoredCollection<T>(key: string, legacyKey: string, limit = I
     }
   });
   const [hydrated, setHydrated] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<'load' | 'save' | null>(null);
   const current = useRef(items);
   const ready = useRef(false);
@@ -23,8 +24,10 @@ export function useStoredCollection<T>(key: string, legacyKey: string, limit = I
 
   const save = useCallback(async (snapshot: T[]) => {
     const version = ++writeVersion.current;
+    setSaving(true);
     const result = await savePersistedJson(key, snapshot);
     if (version !== writeVersion.current) return;
+    setSaving(false);
     setError(result === 'committed' ? null : 'save');
     if (result === 'committed') {
       for (const effect of commitEffects.current.splice(0)) effect(snapshot);
@@ -73,5 +76,5 @@ export function useStoredCollection<T>(key: string, legacyKey: string, limit = I
     return load();
   }, [load, save]);
 
-  return { items, edit, error, hydrated, retry };
+  return { items, edit, error, hydrated, retry, saving };
 }

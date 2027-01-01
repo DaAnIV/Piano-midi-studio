@@ -14,7 +14,7 @@ import type {
 } from '../types/training';
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
-import { clampPracticeBeat, loadPracticePositions, storePracticePositions } from '../utils/practicePosition';
+import { clampPracticeBeat, loadActiveScore, loadPracticePositions, storeActiveScore, storePracticePositions } from '../utils/practicePosition';
 import { matchPracticeOnset } from '../utils/practiceMatching';
 import { gradePracticePass } from '../utils/practiceGrading';
 import { emitPracticeTicks, PracticeClock } from '../utils/practiceClock';
@@ -133,9 +133,10 @@ export function useTrainingSession({
   onStopScheduledNotes,
   onNotify,
 }: UseTrainingSessionOptions) {
-  const pieceStorage = useStoredCollection<TrainingPiece>(IDB_PIECES_KEY, STORAGE_PIECES_KEY, 24);
+  const pieceStorage = useStoredCollection<TrainingPiece>(IDB_PIECES_KEY, STORAGE_PIECES_KEY);
   const historyStorage = useStoredCollection<PracticeRunRecord>(IDB_HISTORY_KEY, STORAGE_HISTORY_KEY, 50);
-  const { items: userPieces, edit: setUserPieces, hydrated: piecesHydrated } = pieceStorage;
+  const { items: libraryScores, edit: setUserPieces, hydrated: piecesHydrated } = pieceStorage;
+  const userPieces = useMemo(() => libraryScores.filter((piece) => !piece.archivedAt), [libraryScores]);
   const { items: history, edit: setHistory } = historyStorage;
 
   const pieces = useMemo<TrainingPiece[]>(
@@ -143,8 +144,9 @@ export function useTrainingSession({
     [userPieces]
   );
 
+  const [savedScore] = useState(loadActiveScore);
   const [selectedPieceId, setSelectedPieceId] = useState<string>(
-    () => userPieces[0]?.id ?? STARTER_TRAINING_PIECES[0].id
+    () => savedScore ?? userPieces[0]?.id ?? STARTER_TRAINING_PIECES[0].id
   );
 
   const selectedHydratedDefault = useRef(false);
@@ -152,10 +154,13 @@ export function useTrainingSession({
   useEffect(() => {
     if (!piecesHydrated || selectedHydratedDefault.current) return;
     selectedHydratedDefault.current = true;
-    if (firstUserPieceId) {
-      setSelectedPieceId((current) => current === STARTER_TRAINING_PIECES[0].id ? firstUserPieceId : current);
-    }
-  }, [firstUserPieceId, piecesHydrated]);
+    setSelectedPieceId((current) => {
+      if (pieces.some((piece) => piece.id === current) && (savedScore || current !== STARTER_TRAINING_PIECES[0].id)) {
+        return current;
+      }
+      return firstUserPieceId ?? STARTER_TRAINING_PIECES[0].id;
+    });
+  }, [firstUserPieceId, pieces, piecesHydrated, savedScore]);
 
   const activePiece = useMemo<TrainingPiece>(
     () => pieces.find((p) => p.id === selectedPieceId) ?? pieces[0],
@@ -1184,6 +1189,14 @@ export function useTrainingSession({
   // Piece management helpers
   const selectPiece = useCallback(
     (pieceId: string) => {
+      selectedHydratedDefault.current = true;
+      storeActiveScore(pieceId);
+      const opened = Date.now();
+      if (userPieces.some((piece) => piece.id === pieceId)) {
+        setUserPieces((previous) => previous.map((piece) =>
+          piece.id === pieceId ? { ...piece, lastOpenedAt: opened } : piece
+        ));
+      }
       if (isPracticingRef.current) finalizeRun('interrupted');
       else stopListenPlayback();
       clearPausedState();
@@ -1231,7 +1244,7 @@ export function useTrainingSession({
       setActiveStepIndex(0);
       setPlayheadBeat(0);
     },
-    [clearFlowSettleTimer, clearPausedState, finalizeRun, onStopScheduledNotes, pieces, stopListenPlayback, stopRaf]
+    [clearFlowSettleTimer, clearPausedState, finalizeRun, onStopScheduledNotes, pieces, setUserPieces, stopListenPlayback, stopRaf, userPieces]
   );
 
   const addPiece = useCallback(
@@ -1239,7 +1252,10 @@ export function useTrainingSession({
       if (isPracticingRef.current) finalizeRun('interrupted');
       else stopListenPlayback();
       clearPausedState();
-      setUserPieces((prev) => [piece, ...prev.filter((p) => p.id !== piece.id)]);
+      const opened = Date.now();
+      setUserPieces((prev) => [{ ...piece, lastOpenedAt: opened }, ...prev.filter((p) => p.id !== piece.id)]);
+      selectedHydratedDefault.current = true;
+      storeActiveScore(piece.id);
       setSelectedPieceId(piece.id);
       stopRaf();
       clearFlowSettleTimer();
@@ -1302,6 +1318,21 @@ export function useTrainingSession({
     [onNotify, selectPiece, selectedPieceId, setHistory, setUserPieces]
   );
 
+  const archiveScore = useCallback((pieceId: string, archived: boolean) => {
+    const archivedAt = archived ? Date.now() : undefined;
+    setUserPieces((previous) => previous.map((piece) =>
+      piece.id === pieceId ? { ...piece, archivedAt } : piece
+    ));
+    if (archived && selectedPieceId === pieceId) {
+      selectPiece(userPieces.find((piece) => piece.id !== pieceId)?.id ?? STARTER_TRAINING_PIECES[0].id);
+    }
+  }, [selectPiece, selectedPieceId, setUserPieces, userPieces]);
+
+  const openLibraryScore = useCallback((pieceId: string, fromBeginning: boolean) => {
+    selectPiece(pieceId);
+    startPractice(fromBeginning ? 1 : undefined);
+  }, [selectPiece, startPractice]);
+
   // Quick-Fix inline editing (automatically clones a starter piece into userPieces if edited)
   const mutateActivePiece = useCallback(
     (updater: (piece: TrainingPiece) => TrainingPiece) => {
@@ -1320,6 +1351,7 @@ export function useTrainingSession({
         });
         setUserPieces((prev) => [cloned, ...prev]);
         setSelectedPieceId(cloned.id);
+        storeActiveScore(cloned.id);
       }
     },
     [setUserPieces, userPieces]
@@ -1609,6 +1641,10 @@ export function useTrainingSession({
   return {
     pieceStorage,
     historyStorage,
+    libraryScores,
+    archiveScore,
+    openLibraryScore,
+    getResumeBeat: (id: string) => positions.current.get(id) ?? 0,
     pieces,
     userPieces,
     activePiece,

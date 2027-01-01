@@ -28,3 +28,21 @@ export function clampPracticeBeat(piece: TrainingPiece, range: { start: number; 
   const to = range.end * piece.timeSignatureBeats;
   return Math.max(from, Math.min(to - 0.001, beat));
 }
+
+const ACTIVE_SCORE_KEY = 'concert_midi_studio_active_score_v1';
+
+export function loadActiveScore(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_SCORE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function storeActiveScore(pieceId: string): void {
+  try {
+    localStorage.setItem(ACTIVE_SCORE_KEY, pieceId);
+  } catch {
+    // The score remains selected in this session.
+  }
+}
