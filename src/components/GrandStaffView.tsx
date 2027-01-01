@@ -1,3 +1,6 @@
+import { PracticeToolbar } from './PracticeToolbar';
+import type { RefObject } from 'react';
+import type { TurnDirection } from '../utils/standPageTurns';
 import { measureAtBeat, measureTiming } from '../utils/scoreTimeline';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -51,7 +54,16 @@ function loadOsmdModule(): Promise<OsmdModule> {
   return cachedOsmdModulePromise;
 }
 
+export interface StandScoreReader {
+  turn: (direction: TurnDirection) => void;
+}
+
 interface GrandStaffViewProps {
+  reading?: {
+    zoom: number;
+    reader: RefObject<StandScoreReader | null>;
+    onNextAvailable: (available: boolean) => void;
+  };
   piece: TrainingPiece;
   compactPractice: boolean;
   theme: ThemeMode;
@@ -83,6 +95,7 @@ interface GrandStaffViewProps {
   onTogglePractice: () => void;
   onToggleListenPlayback: () => void;
   navigation: PracticeNavigationProps;
+  onChangePracticeMode: (mode: PracticeMode) => void;
   onChangeWaitPolicy: (policy: WaitPolicy) => void;
   onChangeHandFilter: (hand: HandFilter) => void;
   onToggleLoop: () => void;
@@ -204,6 +217,7 @@ function styleVexFlowNoteGroup(
 }
 
 export function GrandStaffView({
+  reading,
   piece,
   compactPractice,
   theme,
@@ -235,6 +249,7 @@ export function GrandStaffView({
   onTogglePractice,
   onToggleListenPlayback,
   navigation,
+  onChangePracticeMode,
   onChangeWaitPolicy,
   onChangeHandFilter,
   onToggleLoop,
@@ -777,9 +792,9 @@ export function GrandStaffView({
   }, [applyLiveNoteStyles, focusSectionOnly, loopEndMeasure, loopStartMeasure, sectionEnabled]);
 
   // Effective zoom (slightly larger in Full Screen music stand for stage legibility)
-  const effectiveZoom = isFullScreen
+  const effectiveZoom = reading?.zoom ?? (isFullScreen
     ? Math.min(1.45, Math.max(0.72, Number((zoomScale * 1.12).toFixed(2))))
-    : zoomScale;
+    : zoomScale);
 
   const isCompactViewport = containerWidth < 600;
   const sliceFromMeasure = sectionEnabled && focusSectionOnly ? loopStartMeasure : 0;
@@ -1003,6 +1018,42 @@ export function GrandStaffView({
     }
   }, [activeMeasure, isLoadingScore, piece.totalMeasures, rebuildDomIndex]);
 
+  useEffect(() => {
+    if (!reading) return;
+    const reader = reading.reader;
+    reader.current = {
+      turn(direction) {
+        const boxes = measureBoxesRef.current;
+        const current = boxes.find((box) => box.measureNum === activeMeasure);
+        if (!current) return;
+        if (direction < 0) {
+          const previousRow = boxes.findLast((box) => box.top < current.top - 28);
+          const previousStart = previousRow && boxes.find((box) => Math.abs(box.top - previousRow.top) < 28);
+          if (previousStart) onJumpToMeasure(previousStart.measureNum);
+          else if (activeMeasure > 1) onJumpToMeasure(1);
+          return;
+        }
+        let next = boxes.find((box) => box.top > current.top + 28);
+        const osmd = osmdInstanceRef.current;
+        if (!next && osmd && !osmd.IncrementalRenderingComplete) {
+          osmd.renderNext({ measures: INCREMENTAL_BATCH_MEASURES });
+          rebuildDomIndex();
+          next = measureBoxesRef.current.find((box) => box.top > current.top + 28);
+        }
+        if (next) onJumpToMeasure(next.measureNum);
+      },
+    };
+    return () => { reader.current = null; };
+  }, [activeMeasure, onJumpToMeasure, reading, rebuildDomIndex]);
+
+  useEffect(() => {
+    if (!reading) return;
+    const current = measureBoxes.find((box) => box.measureNum === activeMeasure);
+    reading.onNextAvailable(Boolean(current && (
+      !renderProgress.done || measureBoxes.some((box) => box.top > current.top + 28)
+    )));
+  }, [activeMeasure, measureBoxes, reading, renderProgress.done]);
+
   // Compute exact pixel coordinates for the live playhead column
   const playheadRect = useMemo(() => {
     if (measureBoxes.length === 0) return null;
@@ -1029,6 +1080,10 @@ export function GrandStaffView({
   useEffect(() => {
     const container = scrollRef.current;
     if (!container || !playheadRect) return;
+    if (reading) {
+      container.scrollTo({ top: Math.max(0, playheadRect.top - 8), behavior: 'instant' });
+      return;
+    }
     const animate = !compactPractice && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     const beatChanged =
@@ -1091,6 +1146,7 @@ export function GrandStaffView({
     layoutMode,
     playheadBeat,
     playheadRect,
+    reading,
   ]);
 
   // Delegated click handler on OSMD SVG:
@@ -1400,15 +1456,15 @@ export function GrandStaffView({
   return (
     <section
       ref={containerRef}
-      aria-label="Live interactive engraved grand staff sheet music"
+      aria-label={reading ? 'Engraved sheet music' : 'Live interactive engraved grand staff sheet music'}
       className={
         isFullScreen
           ? 'fixed inset-0 z-50 flex flex-col bg-[#f8f7f2] dark:bg-[#0b0e15]'
+          : reading ? 'flex h-full min-h-0 min-w-0 flex-col'
           : 'rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs sm:p-4 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none'
       }
     >
-      {/* Top Bar: Full-Screen Music Stand vs Embedded Header */}
-      {isFullScreen ? (
+      {!reading && (isFullScreen ? (
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2 backdrop-blur-sm sm:px-5 dark:border-[#1f2636] dark:bg-[#11151e]/95">
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
             <h2 className="truncate text-sm font-semibold text-slate-900 sm:text-base dark:text-slate-100">
@@ -1497,6 +1553,8 @@ export function GrandStaffView({
               onJumpToMeasure={onJumpToMeasure}
             />
 
+            <PracticeToolbar mode={practiceMode} onChangeMode={onChangePracticeMode} />
+
             {/* Quick Wait Policy Switcher in Full-Screen */}
             {practiceMode === 'wait' && (
               <div
@@ -1562,39 +1620,7 @@ export function GrandStaffView({
               ))}
             </div>
 
-            {/* Page / Strip Toggle */}
-            <div
-              role="group"
-              aria-label="Score layout mode"
-              className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
-            >
-              <button
-                type="button"
-                aria-pressed={layoutMode === 'page'}
-                onClick={() => setLayoutMode('page')}
-                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  layoutMode === 'page'
-                    ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                Page
-              </button>
-              <button
-                type="button"
-                aria-pressed={layoutMode === 'strip'}
-                onClick={() => setLayoutMode('strip')}
-                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  layoutMode === 'strip'
-                    ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                <GalleryHorizontalEnd className="h-3.5 w-3.5" aria-hidden="true" />
-                Strip
-              </button>
-            </div>
+
 
             <button
               type="button"
@@ -1610,7 +1636,7 @@ export function GrandStaffView({
               Loop
             </button>
 
-            <div className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 sm:inline-flex dark:border-[#232b3d] dark:bg-[#0d1017]">
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 dark:border-[#232b3d] dark:bg-[#0d1017]">
               <input
                 type="range"
                 aria-label="Full screen tempo speed"
@@ -1626,30 +1652,70 @@ export function GrandStaffView({
               </span>
             </div>
 
-            {/* Zoom Controls */}
-            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white dark:border-[#2a3347] dark:bg-[#151b28]">
-              <button
-                type="button"
-                onClick={() => setZoomScale((z) => Math.max(0.55, Number((z - 0.1).toFixed(2))))}
-                aria-label="Zoom out sheet music"
-                className="inline-flex min-h-[38px] min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
-              >
-                <ZoomOut className="h-4 w-4" aria-hidden="true" />
-              </button>
-              <span className="px-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                {Math.round(effectiveZoom * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => setZoomScale((z) => Math.min(1.35, Number((z + 0.1).toFixed(2))))}
-                aria-label="Zoom in sheet music"
-                className="inline-flex min-h-[38px] min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
-              >
-                <ZoomIn className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
+            <details className="relative z-10">
+              <summary className="min-h-10 cursor-pointer rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold dark:border-[#2a3347]">
+                Score options
+              </summary>
+              <div className="absolute right-0 top-full flex w-40 flex-col items-start gap-2 rounded-xl border border-slate-300 bg-white p-2 shadow-md dark:border-[#2a3347] dark:bg-[#11151e]">
+                {/* Page / Strip Toggle */}
+                <div
+                  role="group"
+                  aria-label="Score layout mode"
+                  className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={layoutMode === 'page'}
+                    onClick={() => setLayoutMode('page')}
+                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      layoutMode === 'page'
+                        ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    Page
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={layoutMode === 'strip'}
+                    onClick={() => setLayoutMode('strip')}
+                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      layoutMode === 'strip'
+                        ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <GalleryHorizontalEnd className="h-3.5 w-3.5" aria-hidden="true" />
+                    Strip
+                  </button>
+                </div>
+                {/* Zoom Controls */}
+                <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white dark:border-[#2a3347] dark:bg-[#151b28]">
+                  <button
+                    type="button"
+                    onClick={() => setZoomScale((z) => Math.max(0.55, Number((z - 0.1).toFixed(2))))}
+                    aria-label="Zoom out sheet music"
+                    className="inline-flex min-h-[38px] min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+                  >
+                    <ZoomOut className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <span className="px-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                    {Math.round(effectiveZoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setZoomScale((z) => Math.min(1.35, Number((z + 0.1).toFixed(2))))}
+                    aria-label="Zoom in sheet music"
+                    className="inline-flex min-h-[38px] min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+                  >
+                    <ZoomIn className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
 
-            {renderEditSheetSwitch(true)}
+                {renderEditSheetSwitch(true)}
+              </div>
+            </details>
 
             <button
               type="button"
@@ -1815,9 +1881,9 @@ export function GrandStaffView({
             </button>
           </div>
         </div>
-      )}
+      ))}
 
-      {renderLiveFeedbackBar(isFullScreen)}
+      {!reading && renderLiveFeedbackBar(isFullScreen)}
 
       {/* Non-blocking Engraving Notice (e.g. fallback from malformed XML) */}
       {renderNotice && (
@@ -1838,7 +1904,8 @@ export function GrandStaffView({
       <div
         ref={scrollRef}
         className={
-          isFullScreen
+          reading ? 'studio-scroll relative min-h-0 flex-1 overflow-auto bg-[#fffefa] dark:bg-[#0b0e15]'
+          : isFullScreen
             ? `studio-scroll relative flex-1 bg-[#fffefa] px-2 py-3 sm:px-6 dark:bg-[#0b0e15] ${
                 isEditMode ? 'border-t-2 border-t-amber-400/80 dark:border-t-amber-500/60' : ''
               } ${
@@ -1868,7 +1935,7 @@ export function GrandStaffView({
           className={`relative ${layoutMode === 'strip' ? 'w-max min-w-full' : 'w-full'} ${
             pickingSectionStep ? 'cursor-crosshair' : !isEditMode ? 'cursor-pointer' : ''
           }`}
-          onClick={handleOsmdClick}
+          onClick={reading ? undefined : handleOsmdClick}
         >
           {/* OSMD Target Mount */}
           <div
@@ -1909,7 +1976,7 @@ export function GrandStaffView({
             ))}
 
           {/* 2. Live 60fps Playhead Column */}
-          {!isLoadingScore && playheadRect && (
+          {!reading && !isLoadingScore && playheadRect && (
             <div
               data-playhead-measure={playheadRect.measureNum}
               aria-hidden="true"
@@ -1953,7 +2020,7 @@ export function GrandStaffView({
           )}
 
           {/* 4. Interactive Measure Top Strips (Jump to Measure / Pick A–B Section) */}
-          {!isLoadingScore &&
+          {!reading && !isLoadingScore &&
             measureBoxes.map((box) => {
               const isInSection =
                 sectionEnabled &&
@@ -2027,7 +2094,7 @@ export function GrandStaffView({
         )}
       </div>
 
-      {Boolean(piece.scoreEdits?.length) && (
+      {!reading && Boolean(piece.scoreEdits?.length) && (
         <div className="flex flex-wrap items-center gap-2 px-3 py-1.5">
           <button
             type="button"

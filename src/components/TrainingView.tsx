@@ -2,7 +2,7 @@ import { ScoreLibrary, type ScoreLibraryControls } from './ScoreLibrary';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
 import { isIosShell, keepScreenAwake } from '../platform/capacitorEnvironment';
 import type { OfflineStudioFile } from '../platform/offlineStudioFiles';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -24,7 +24,6 @@ import type {
   LiveStepFeedback,
   NoteGradeStatus,
   PianoGuideState,
-  PracticeMode,
   PracticeRunRecord,
   PracticeSettings,
   ScoreNote,
@@ -40,11 +39,19 @@ import {
   parseMusicXmlText,
   parseMxlFileWithRaw,
 } from '../utils/sheetParsers';
-import { GrandStaffView } from './GrandStaffView';
+import { GrandStaffView, type StandScoreReader } from './GrandStaffView';
+import { PracticeToolbar } from './PracticeToolbar';
+import { MusicStand, type MusicStandProps } from './MusicStand';
+import type { TurnDirection } from '../utils/standPageTurns';
+import { measureTiming } from '../utils/scoreTimeline';
 import { PianoRoll } from './PianoRoll';
 import { TrainingReportPanel } from './TrainingReportPanel';
 
+type StandDocument = 'score' | 'reference';
+
 interface TrainingViewProps {
+  hasStandMidi: boolean;
+  standMetronome: NonNullable<MusicStandProps['metronome']>;
   theme: ThemeMode;
   keyboardZoom: KeyboardZoomMode;
   showWaterfall: boolean;
@@ -111,7 +118,12 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+const noGradeStatuses: Record<string, NoteGradeStatus> = {};
+const noGradeTargets = new Set<string>();
+
 export function TrainingView({
+  hasStandMidi,
+  standMetronome,
   theme,
   keyboardZoom,
   showWaterfall,
@@ -169,6 +181,19 @@ export function TrainingView({
   const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [loadStatus, setLoadStatus] = useState<string>('');
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [stand, setStand] = useState<StandDocument | null>(null);
+  const [standIntent, setStandIntent] = useState<StandDocument | null>(null);
+  const [standMeasure, setStandMeasure] = useState(1);
+  const [standZoom, setStandZoom] = useState(1);
+  const [standNextAvailable, setStandNextAvailable] = useState(false);
+  const [showKeyboard, setShowKeyboard] = useState(true);
+  const standReader = useRef<StandScoreReader | null>(null);
+  const standTrigger = useRef<HTMLButtonElement>(null);
+  const standConfirmation = useRef<HTMLDialogElement>(null);
+  const pausedForStand = useRef(false);
+  const standTransport = useRef({ isPracticing, isPlayingPiece, activeMeasure, navigation });
+  standTransport.current = { isPracticing, isPlayingPiece, activeMeasure, navigation };
+  const standSheet = useMemo(() => stand === 'score' ? { zoom: standZoom, reader: standReader, onNextAvailable: setStandNextAvailable } : undefined, [stand, standZoom]);
   const [referenceSheetUrl, setReferenceSheetUrl] = useState<string | null>(null);
   const [referenceSheetLabel, setReferenceSheetLabel] = useState<string>('');
   const [pdfFileName, setPdfFileName] = useState<string>('');
@@ -182,13 +207,49 @@ export function TrainingView({
   const availableOfflineFiles = offlineFiles.filter((file) =>
     !file.pieceId || library.scores.some((piece) => piece.id === file.pieceId)
   );
-  const [referenceMode, setReferenceMode] = useState<'view' | 'beside'>('view');
-  const referenceModeName = useId();
-  const pausedForReference = useRef(false);
-  const referenceOnly = showReferenceSheet && referenceMode === 'view';
   const [phoneLayout, setPhoneLayout] = useState(() => matchMedia('(max-width: 639px)').matches);
   const phoneTransportRef = useRef<HTMLElement>(null);
-  const compactPractice = phoneLayout && isPracticing && !referenceOnly;
+  const compactPractice = phoneLayout && isPracticing;
+
+  function enterStand(document: StandDocument, savePartial?: boolean) {
+    const transport = standTransport.current;
+    if (transport.isPracticing && savePartial === undefined) {
+      pausedForStand.current = !transport.navigation.isPaused;
+      if (pausedForStand.current) transport.navigation.onTogglePause();
+      setStandIntent(document);
+      return;
+    }
+    pausedForStand.current = false;
+    if (transport.isPracticing) onStopPractice(savePartial);
+    if (transport.isPlayingPiece) onStopListenPlayback();
+    if (document === 'score') setStandMeasure(Math.max(1, transport.activeMeasure));
+    setPickingSectionStep(null);
+    setStandIntent(null);
+    setStand(document);
+  }
+
+  function cancelStand() {
+    setStandIntent(null);
+    const { navigation: currentNavigation, isPracticing: active } = standTransport.current;
+    if (pausedForStand.current && active && currentNavigation.isPaused) currentNavigation.onTogglePause();
+    pausedForStand.current = false;
+  }
+
+  useEffect(() => {
+    const dialog = standConfirmation.current;
+    if (!dialog || !standIntent) return;
+    dialog.showModal();
+    return () => { if (dialog.open) dialog.close(); };
+  }, [standIntent]);
+
+  function leaveStand(beside = false) {
+    if (stand === 'score') onJumpToMeasure(standMeasure);
+    if (stand === 'reference') {
+      setShowReferenceSheet(beside);
+    }
+    setStand(null);
+    requestAnimationFrame(() => standTrigger.current?.focus());
+  }
 
   useEffect(() => {
     if (!iosFiles) return;
@@ -211,20 +272,6 @@ export function TrainingView({
     if (compactPractice) phoneTransportRef.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
   }, [compactPractice]);
 
-  useEffect(() => {
-    if (referenceOnly && (isPracticing || isPlayingPiece) && !navigation.isPaused) {
-      pausedForReference.current = true;
-      navigation.onTogglePause();
-    }
-  }, [referenceOnly, isPracticing, isPlayingPiece, navigation.isPaused, navigation.onTogglePause]);
-
-  const setReferenceUsage = (mode: 'view' | 'beside') => {
-    setReferenceMode(mode);
-    if (mode === 'beside' && pausedForReference.current) {
-      pausedForReference.current = false;
-      if (navigation.isPaused && (isPracticing || isPlayingPiece)) navigation.onTogglePause();
-    }
-  };
   const [pickingSectionStep, setPickingSectionStep] = useState<'start' | 'end' | null>(null);
 
   const destroyActivePdfDoc = useCallback(() => {
@@ -351,8 +398,6 @@ export function TrainingView({
   };
 
   const handleCloseReferenceSheet = () => {
-    pausedForReference.current = false;
-    setReferenceMode('view');
     setShowReferenceSheet(false);
     setReferenceSheetUrl(null);
     setReferenceSheetLabel('');
@@ -479,10 +524,9 @@ export function TrainingView({
         setPdfFileName(file.name);
         setPdfPageCount(loaded.pageCount);
         setPdfPageNumber(1);
-        setReferenceMode('view');
         setReferenceSheetUrl(page1.dataUrl);
         setReferenceSheetLabel(`${file.name} · Page 1 of ${loaded.pageCount}`);
-        setShowReferenceSheet(true);
+        enterStand('reference');
 
         return;
       }
@@ -502,10 +546,9 @@ export function TrainingView({
         const dataUrl = await readFileAsDataUrl(file);
         await saveCopy(file);
         destroyActivePdfDoc();
-        setReferenceMode('view');
         setReferenceSheetUrl(dataUrl);
         setReferenceSheetLabel(file.name);
-        setShowReferenceSheet(true);
+        enterStand('reference');
 
         return;
       }
@@ -582,9 +625,134 @@ export function TrainingView({
     </button>
   );
 
+  const staff = (
+      <GrandStaffView
+        reading={standSheet}
+        piece={activePiece}
+        compactPractice={compactPractice}
+        theme={theme}
+        practiceMode={practiceSettings.mode}
+        waitPolicy={practiceSettings.waitPolicy}
+        handFilter={standSheet ? 'both' : practiceSettings.handFilter}
+        playheadBeat={standSheet ? measureTiming(activePiece, standMeasure).startBeat : playheadBeat}
+        activeMeasure={standSheet ? standMeasure : activeMeasure}
+        isPracticing={isPracticing || isPlayingPiece}
+        isPracticingActive={isPracticing}
+        isPlayingPiece={isPlayingPiece}
+        continuousFollow={isPlayingPiece || (isPracticing && practiceSettings.mode === 'tempo')}
+        playPieceLabel={playPieceLabel}
+        countInBeat={countInBeat}
+        liveErrorCount={liveErrors.length}
+        liveStepFeedback={liveStepFeedback}
+        tempoScale={practiceSettings.tempoScale}
+        transposeSemitones={practiceSettings.transposeSemitones}
+        sectionEnabled={!standSheet && practiceSettings.sectionEnabled}
+        focusSectionOnly={!standSheet && practiceSettings.focusSectionOnly}
+        loopEnabled={practiceSettings.loopEnabled}
+        loopStartMeasure={practiceSettings.loopStartMeasure}
+        loopEndMeasure={practiceSettings.loopEndMeasure}
+        pickingSectionStep={pickingSectionStep}
+        noteStatuses={standSheet ? noGradeStatuses : noteStatuses}
+        activeExpectedIds={standSheet ? noGradeTargets : activeExpectedIds}
+        onJumpToMeasure={standSheet ? setStandMeasure : onJumpToMeasure}
+        onPickSectionMeasure={handlePickSectionMeasure}
+        onTogglePractice={() => (isPracticing ? onStopPractice(true) : onStartPractice())}
+        onToggleListenPlayback={() =>
+          isPlayingPiece ? onStopListenPlayback() : onStartListenPlayback()
+        }
+        navigation={navigation}
+        onChangePracticeMode={(mode) => onUpdatePracticeSettings({ mode })}
+        onChangeWaitPolicy={(waitPolicy) => onUpdatePracticeSettings({ waitPolicy })}
+        onChangeHandFilter={(hand) => onUpdatePracticeSettings({ handFilter: hand })}
+        onToggleLoop={() =>
+          onUpdatePracticeSettings({ loopEnabled: !practiceSettings.loopEnabled })
+        }
+        onToggleFocusSectionOnly={() =>
+          onUpdatePracticeSettings({
+            focusSectionOnly: !practiceSettings.focusSectionOnly,
+          })
+        }
+        onChangeTempoScale={(scale) => onUpdatePracticeSettings({ tempoScale: scale })}
+        onChangeTranspose={(semitones) =>
+          onUpdatePracticeSettings({ transposeSemitones: semitones })
+        }
+        onUpdateNote={onUpdateNote}
+        onDeleteNote={onDeleteNote}
+        onUndoScoreEdit={onUndoScoreEdit}
+        onRestoreScore={onRestoreScore}
+        onAuditionNote={onAuditionNote}
+      />
+  );
+
+  if (stand) {
+    const readingReference = stand === 'reference';
+    const hasTurns = readingReference ? pdfPageCount > 1 : activePiece.totalMeasures > 1;
+    const previous = readingReference ? pdfPageNumber > 1 : standMeasure > 1;
+    const next = readingReference ? pdfPageNumber < pdfPageCount : standNextAvailable;
+    const turn = (direction: TurnDirection) => {
+      if ((direction < 0 && !previous) || (direction > 0 && !next)) return;
+      if (readingReference) {
+        if (!isTurningPdfPage) void handleTurnPdfPage(pdfPageNumber + direction);
+      } else {
+        standReader.current?.turn(direction);
+      }
+    };
+    return (
+      <MusicStand
+        title={readingReference ? pdfFileName || referenceSheetLabel : activePiece.title}
+        position={readingReference ? `Page ${pdfPageNumber} of ${pdfPageCount}` : `Measure ${standMeasure} of ${activePiece.totalMeasures}`}
+        referencePage={readingReference ? pdfPageNumber : undefined}
+        zoom={standZoom}
+        onZoom={setStandZoom}
+        canTurn={{ previous: previous && !isTurningPdfPage, next: next && !isTurningPdfPage }}
+        hasTurns={hasTurns}
+        hasMidiInput={hasStandMidi}
+        onTurn={turn}
+        onExit={() => leaveStand()}
+        metronome={readingReference ? undefined : standMetronome}
+        secondaryActions={readingReference && (
+          <button type="button" className="min-h-11 text-left underline" onClick={() => leaveStand(true)}>
+            Use beside current score
+          </button>
+        )}
+      >
+        {readingReference ? (
+          <div aria-label="Original uploaded sheet reference view" className="h-full">
+            <p className="sr-only">Ungraded reference</p>
+            {isTurningPdfPage && <span role="status" className="sr-only">Rendering page…</span>}
+            {uploadError && <p role="alert" className="text-rose-700 dark:text-rose-300">{uploadError}</p>}
+            {referenceSheetUrl && (
+              <img src={referenceSheetUrl} alt={referenceSheetLabel}
+                style={{ width: `${standZoom * 100}%` }}
+                className="mx-auto block max-w-none select-none object-contain"
+                draggable={false}
+              />
+            )}
+          </div>
+        ) : staff}
+      </MusicStand>
+    );
+  }
+
   return (
     <div className={`flex min-w-0 flex-col ${compactPractice ? 'gap-2' : 'gap-4 sm:gap-5'}`}>
-      {phoneLayout && !referenceOnly && (
+      {standIntent && (
+        <dialog
+          className="fixed m-auto w-[min(90vw,28rem)] rounded-xl border border-slate-300 bg-white p-4 text-slate-900 shadow-lg backdrop:bg-slate-950/65 dark:border-slate-600 dark:bg-[#11151e] dark:text-slate-100"
+          ref={standConfirmation}
+          aria-labelledby="stand-confirm-heading"
+          onCancel={(event) => { event.preventDefault(); cancelStand(); }}
+        >
+          <h2 id="stand-confirm-heading" className="text-base font-semibold">Open Music Stand?</h2>
+          <p className="mt-1 text-sm">Save the current practice attempt or discard it before switching to reading.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" className="min-h-11 rounded-lg border border-slate-300 px-3" onClick={() => enterStand(standIntent, true)}>Save partial</button>
+            <button type="button" className="min-h-11 rounded-lg border border-slate-300 px-3" onClick={() => enterStand(standIntent, false)}>Discard attempt</button>
+            <button type="button" className="min-h-11 px-2 underline" onClick={cancelStand}>Cancel</button>
+          </div>
+        </dialog>
+      )}
+      {phoneLayout && (
         <section
           ref={phoneTransportRef}
           aria-label="Phone practice controls"
@@ -601,6 +769,9 @@ export function TrainingView({
                 className="min-h-11 rounded-lg border border-slate-300 px-2 text-sm dark:border-[#323b4e]"
               >
                 {navigation.isPaused ? 'Resume' : 'Pause'}
+              </button>
+              <button type="button" onClick={() => enterStand('score')} className="min-h-11 rounded-lg border border-slate-300 px-2 text-sm dark:border-[#323b4e]">
+                Music Stand
               </button>
               <span className="text-xs font-medium tabular-nums" role="status">
                 {countInBeat > 0 ? `Count-in: ${countInBeat}` : `M${activeMeasure}`}
@@ -681,6 +852,15 @@ export function TrainingView({
             )}
           </div>
 
+          <button
+            ref={standTrigger}
+            type="button"
+            onClick={() => enterStand('score')}
+            className="min-h-11 rounded-xl border border-sky-500/50 px-3 text-sm font-semibold text-sky-800 dark:text-sky-200"
+          >
+            Music Stand
+          </button>
+
           {/* Upload Sheet & Reference Viewer Actions */}
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -712,7 +892,7 @@ export function TrainingView({
             {referenceSheetUrl && (
               <button
                 type="button"
-                onClick={() => setShowReferenceSheet((v) => !v)}
+                onClick={() => showReferenceSheet ? setShowReferenceSheet(false) : enterStand('reference')}
                 className={`inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
                   showReferenceSheet
                     ? 'border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-500/50 dark:bg-sky-500/15 dark:text-sky-200'
@@ -730,64 +910,74 @@ export function TrainingView({
           </div>
         </div>
 
-        {/* Clean Unboxed Sheet Analysis Metadata Strip */}
-        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-[#1f2636] dark:text-slate-400">
-          <span>
-            Key:{' '}
-            <strong className="font-medium text-slate-800 dark:text-slate-200">
-              {activePiece.keySignatureLabel}
-            </strong>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            Time:{' '}
-            <strong className="font-mono font-medium text-slate-800 dark:text-slate-200">
-              {activePiece.timeSignatureBeats}/{activePiece.timeSignatureBeatType}
-            </strong>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="inline-flex items-center gap-1.5">
-            Base BPM:
-            <input
-              type="number"
-              aria-label="Piece base BPM"
-              min={36}
-              max={220}
-              value={activePiece.bpm}
-              onChange={(e) => {
-                const n = parseInt(e.target.value, 10);
-                if (Number.isFinite(n)) onUpdatePieceBpm(n);
-              }}
-              className="w-14 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#0d1017] dark:text-slate-100"
-            />
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">
-            {activePiece.totalMeasures} bars · {activePiece.notes.length} notes ({rhNoteCount} RH /{' '}
-            {lhNoteCount} LH)
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            Piano:{' '}
-            <strong
-              className={
-                activePianoName
-                  ? 'font-medium text-emerald-700 dark:text-emerald-400'
-                  : 'font-normal text-slate-500'
-              }
-            >
-              {activePianoName ?? 'On-screen touch / QWERTY'}
-            </strong>
-          </span>
-        </div>
+        <div className="mt-2 grid min-w-0 items-start gap-2 sm:grid-cols-3">
+          <details className="text-sm">
+            <summary className="min-h-11 cursor-pointer py-2 font-semibold">Piece details</summary>
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-[#1f2636] dark:text-slate-400">
+              <span>
+                Key:{' '}
+                <strong className="font-medium text-slate-800 dark:text-slate-200">
+                  {activePiece.keySignatureLabel}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Time:{' '}
+                <strong className="font-mono font-medium text-slate-800 dark:text-slate-200">
+                  {activePiece.timeSignatureBeats}/{activePiece.timeSignatureBeatType}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1.5">
+                Base BPM:
+                <input
+                  type="number"
+                  aria-label="Piece base BPM"
+                  min={36}
+                  max={220}
+                  value={activePiece.bpm}
+                  onChange={(e) => {
+                    const n = parseInt(e.target.value, 10);
+                    if (Number.isFinite(n)) onUpdatePieceBpm(n);
+                  }}
+                  className="w-14 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#0d1017] dark:text-slate-100"
+                />
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {activePiece.totalMeasures} bars · {activePiece.notes.length} notes ({rhNoteCount} RH /{' '}
+                {lhNoteCount} LH)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Piano:{' '}
+                <strong
+                  className={
+                    activePianoName
+                      ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                      : 'font-normal text-slate-500'
+                  }
+                >
+                  {activePianoName ?? 'On-screen touch / QWERTY'}
+                </strong>
+              </span>
+            </div>
 
-        <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-          {activePiece.analysisNotes}{' '}
-          <span className="text-slate-400 dark:text-slate-500">
-            Interactive grading supports .mxl, .musicxml, .xml, and .mid (100% in-browser). PDF and
-            image sheets open on the reference stand.
-          </span>
-        </p>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+              {activePiece.analysisNotes}
+            </p>
+
+          </details>
+          <details className="text-sm">
+            <summary className="min-h-11 cursor-pointer py-2">Supported sheet formats</summary>
+            <p>MusicXML, MXL, and MIDI support interactive grading. PDFs and images open in Music Stand.</p>
+          </details>
+          <ScoreLibrary
+            {...library}
+            activePieceId={activePiece.id}
+            open={library.open}
+          />
+        </div>
 
         {/* Live File Loading Banner */}
         {isLoadingFile && loadStatus && (
@@ -797,16 +987,6 @@ export function TrainingView({
           </div>
         )}
 
-        {/* Error Recovery Callout */}
-        <ScoreLibrary
-          {...library}
-          activePieceId={activePiece.id}
-          open={(id, fromBeginning) => {
-            if (referenceOnly) setShowReferenceSheet(false);
-            pausedForReference.current = false;
-            library.open(id, fromBeginning);
-          }}
-        />
         {iosFiles && availableOfflineFiles.length > 0 && (
           <details className="mt-3 text-sm">
             <summary className="cursor-pointer font-semibold">Offline files</summary>
@@ -903,35 +1083,15 @@ export function TrainingView({
             </div>
           </div>
 
-          <fieldset className="mb-2 flex flex-wrap gap-x-4 text-sm">
-            <legend className="sr-only">Reference use</legend>
-            <label className="inline-flex min-h-12 items-center gap-2">
-              <input
-                type="radio"
-                name={referenceModeName}
-                checked={referenceMode === 'view'}
-                onChange={() => setReferenceUsage('view')}
-              />
-              View only
-            </label>
-            <label className="inline-flex min-h-12 items-center gap-2">
-              <input
-                type="radio"
-                name={referenceModeName}
-                checked={referenceMode === 'beside'}
-                onChange={() => setReferenceUsage('beside')}
-              />
-              Use beside current score
-            </label>
-          </fieldset>
+          <button type="button" onClick={() => enterStand('reference')} className="mr-4 min-h-11 text-sm underline">
+            View only
+          </button>
           <label className="inline-flex min-h-11 items-center gap-2 text-sm">
             <input type="checkbox" checked={keepReferenceAwake} onChange={(event) => setKeepReferenceAwake(event.target.checked)} />
             Keep screen awake
           </label>
           <p role="status" className="mb-2 text-xs text-slate-600 dark:text-slate-300">
-            {referenceOnly
-              ? (isPracticing || isPlayingPiece ? 'Score practice is paused.' : 'Grading is off.')
-              : `Grading uses ${activePiece.title}.`}
+            Grading uses {activePiece.title}.
           </p>
 
           <div className="studio-scroll relative max-h-96 overflow-auto rounded-xl border border-slate-200 bg-white p-2 dark:border-[#1f2636]">
@@ -950,7 +1110,7 @@ export function TrainingView({
         </section>
       )}
 
-      <div hidden={referenceOnly} className={referenceOnly ? 'hidden' : 'contents'}>
+      <div className="contents">
       {/* 3. Practice Transport, Mode, Hand Isolation, Tempo & A-B Loop Controls */}
       <section
         aria-label="Practice mode, tempo, hand isolation, and A-B loop controls"
@@ -958,7 +1118,7 @@ export function TrainingView({
         className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none"
       >
         <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
-          {showReferenceSheet && referenceMode === 'beside' && (
+          {showReferenceSheet && (
             <p className="text-sm">
               <strong>Graded score</strong> · {activePiece.title}
             </p>
@@ -1053,35 +1213,7 @@ export function TrainingView({
 
           {/* Wait Mode vs Tempo Mode + Hand Isolation Segmented Controls */}
           <div className="flex flex-wrap items-center gap-2.5">
-            <div
-              role="group"
-              aria-label="Practice tracking mode"
-              className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-[#232b3d] dark:bg-[#0d1017]"
-            >
-              {(
-                [
-                  ['wait', 'Wait Mode'],
-                  ['tempo', 'Tempo Mode'],
-                ] as Array<[PracticeMode, string]>
-              ).map(([id, label]) => {
-                const active = practiceSettings.mode === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => onUpdatePracticeSettings({ mode: id })}
-                    className={`min-h-[38px] whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      active
-                        ? 'bg-white text-sky-700 shadow-xs dark:bg-sky-500/20 dark:text-sky-200 dark:shadow-none'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+            <PracticeToolbar mode={practiceSettings.mode} onChangeMode={(mode) => onUpdatePracticeSettings({ mode })} />
 
             {practiceSettings.mode === 'wait' && (
               <div
@@ -1400,62 +1532,18 @@ export function TrainingView({
       </section>
 
       {/* 4. Focal Anchor: Live Interactive Grand Staff */}
-      <GrandStaffView
-        piece={activePiece}
-        compactPractice={compactPractice}
-        theme={theme}
-        practiceMode={practiceSettings.mode}
-        waitPolicy={practiceSettings.waitPolicy}
-        handFilter={practiceSettings.handFilter}
-        playheadBeat={playheadBeat}
-        activeMeasure={activeMeasure}
-        isPracticing={isPracticing || isPlayingPiece}
-        isPracticingActive={isPracticing}
-        isPlayingPiece={isPlayingPiece}
-        continuousFollow={isPlayingPiece || (isPracticing && practiceSettings.mode === 'tempo')}
-        playPieceLabel={playPieceLabel}
-        countInBeat={countInBeat}
-        liveErrorCount={liveErrors.length}
-        liveStepFeedback={liveStepFeedback}
-        tempoScale={practiceSettings.tempoScale}
-        transposeSemitones={practiceSettings.transposeSemitones}
-        sectionEnabled={practiceSettings.sectionEnabled}
-        focusSectionOnly={practiceSettings.focusSectionOnly}
-        loopEnabled={practiceSettings.loopEnabled}
-        loopStartMeasure={practiceSettings.loopStartMeasure}
-        loopEndMeasure={practiceSettings.loopEndMeasure}
-        pickingSectionStep={pickingSectionStep}
-        noteStatuses={noteStatuses}
-        activeExpectedIds={activeExpectedIds}
-        onJumpToMeasure={onJumpToMeasure}
-        onPickSectionMeasure={handlePickSectionMeasure}
-        onTogglePractice={() => (isPracticing ? onStopPractice(true) : onStartPractice())}
-        onToggleListenPlayback={() =>
-          isPlayingPiece ? onStopListenPlayback() : onStartListenPlayback()
-        }
-        navigation={navigation}
-        onChangeWaitPolicy={(waitPolicy) => onUpdatePracticeSettings({ waitPolicy })}
-        onChangeHandFilter={(hand) => onUpdatePracticeSettings({ handFilter: hand })}
-        onToggleLoop={() =>
-          onUpdatePracticeSettings({ loopEnabled: !practiceSettings.loopEnabled })
-        }
-        onToggleFocusSectionOnly={() =>
-          onUpdatePracticeSettings({
-            focusSectionOnly: !practiceSettings.focusSectionOnly,
-          })
-        }
-        onChangeTempoScale={(scale) => onUpdatePracticeSettings({ tempoScale: scale })}
-        onChangeTranspose={(semitones) =>
-          onUpdatePracticeSettings({ transposeSemitones: semitones })
-        }
-        onUpdateNote={onUpdateNote}
-        onDeleteNote={onDeleteNote}
-        onUndoScoreEdit={onUndoScoreEdit}
-        onRestoreScore={onRestoreScore}
-        onAuditionNote={onAuditionNote}
-      />
+      {staff}
 
       {/* 5. Synchronized 88-Key Guided Piano Stage */}
+      <button
+        type="button"
+        aria-expanded={showKeyboard}
+        className="min-h-11 self-start px-2 text-sm underline"
+        onClick={() => setShowKeyboard((show) => !show)}
+      >
+        {showKeyboard ? 'Hide virtual keyboard' : 'Show virtual keyboard'}
+      </button>
+      {showKeyboard && (
       <PianoRoll
         compact={compactPractice}
         keyboardState={keyboardState}
@@ -1468,6 +1556,7 @@ export function TrainingView({
         onNoteOn={onNoteOn}
         onNoteOff={onNoteOff}
       />
+      )}
 
       {/* 6. Post-Run Error Breakdown & Practice History */}
       <TrainingReportPanel

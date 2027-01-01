@@ -1,3 +1,4 @@
+import { STAND_MIDI_CONTROL, type StandMidiControl } from './utils/standPageTurns';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DeletionRecovery } from './components/DeletionRecovery';
 import { MIDIStatusHeader } from './components/MIDIStatusHeader';
@@ -340,7 +341,10 @@ export default function App() {
     onNotify: showToast,
     onIncomingMidi: (source, data, fromExternalPedalPort, packet) =>
       handleIncomingMidiRef.current(source, data, fromExternalPedalPort, packet),
-    onPlaybackInterrupted: () => interruptMidiRef.current(),
+    onPlaybackInterrupted: () => {
+      document.dispatchEvent(new Event('studio-midi-disconnected'));
+      interruptMidiRef.current();
+    },
   });
 
   // Derive real connected piano (keyboard + built-in pedal) & separate external pedal interface names
@@ -840,6 +844,10 @@ export default function App() {
       }
 
       if (cmd === 0xb0) {
+        if (activeViewRef.current === 'train' && !document.dispatchEvent(new CustomEvent<StandMidiControl>(STAND_MIDI_CONTROL, {
+          cancelable: true,
+          detail: { portId: packet.portId, cc: d1, channel: status & 0x0f, value: d2 },
+        }))) return;
         const incomingSource: PedalInputSource = fromExternalPedalPort ? 'external' : 'piano';
         const sourceMode = settingsRef.current.pedalSourceMode;
         const sourceAllowed = isIncomingSourceAllowed(incomingSource, sourceMode);
@@ -1354,6 +1362,13 @@ export default function App() {
             }
           >
             <TrainingView
+              hasStandMidi={midi.bleConnected || midi.midiInputs.length > 0}
+              standMetronome={{
+                bpm: Math.round(training.activePiece.bpm * training.practiceSettings.tempoScale),
+                meter: training.activePiece.timeSignatureBeats,
+                enableAudio: audio.ensureAudioReady,
+                click: audio.playMetronomeClick,
+              }}
               theme={resolvedTheme}
               keyboardZoom={settings.keyboardZoom}
               showWaterfall={settings.showWaterfall}
