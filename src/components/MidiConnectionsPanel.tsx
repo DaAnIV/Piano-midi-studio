@@ -1,4 +1,5 @@
-import { Bluetooth, Usb, Volume2 } from 'lucide-react';
+import { Bluetooth, Usb } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { isIosShell } from '../platform/capacitorEnvironment';
 import type {
   MidiPortInfo,
@@ -31,8 +32,8 @@ interface MidiConnectionsPanelProps {
   ) => void;
   onOpenPedalSettings: () => void;
   onOpenData: () => void;
-  hasMidiOutput: boolean;
-  onTestOutput: () => void;
+  setup: ReactNode;
+  connectionFeedback: string;
 }
 
 export function MidiConnectionsPanel({
@@ -53,8 +54,8 @@ export function MidiConnectionsPanel({
   onUpdatePortRouting,
   onOpenPedalSettings,
   onOpenData,
-  hasMidiOutput,
-  onTestOutput,
+  setup,
+  connectionFeedback,
 }: MidiConnectionsPanelProps) {
   const useSystemBluetoothPicker = isIosShell();
 
@@ -201,11 +202,9 @@ export function MidiConnectionsPanel({
         </div>
       </div>
 
+      <p role="status" className="px-4 text-sm empty:hidden sm:px-5">{connectionFeedback}</p>
+      {setup}
       <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 px-4 pt-2 sm:px-5">
-        <button type="button" onClick={onTestOutput} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-sky-700 underline dark:text-sky-300">
-          <Volume2 className="size-4" aria-hidden="true" />
-          {hasMidiOutput ? 'Test MIDI output' : 'Test device audio'}
-        </button>
         <button type="button" onClick={onOpenData} className="min-h-11 text-sm font-medium underline">Device profiles</button>
       </div>
 

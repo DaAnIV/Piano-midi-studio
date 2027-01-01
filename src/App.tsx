@@ -1115,6 +1115,30 @@ export default function App() {
     showToast(`Auditioning MIDI Out: ${soundName}`);
   }, [activeMidiOutName, clearAuditionTimers, midi, showToast]);
 
+  const testNoteTimer = useRef<number | undefined>(undefined);
+  const releaseMidiTest = midi.releaseVoices;
+  const stopTestNote = useCallback(() => {
+    window.clearTimeout(testNoteTimer.current);
+    testNoteTimer.current = undefined;
+    localVoices.release('test');
+    releaseMidiTest('test');
+  }, [localVoices, releaseMidiTest]);
+
+  useEffect(() => stopTestNote, [stopTestNote]);
+
+  const handleTestNote = useCallback((destination: 'device' | 'wired' | 'bluetooth') => {
+    stopTestNote();
+    if (destination === 'device') {
+      audio.ensureAudioReady();
+      if (settingsRef.current.volume < 0.05) updateSettings({ volume: 0.85 });
+      localVoices.apply('test', [0x90, 60, 88]);
+    } else if (!midi.testOutput(destination)) {
+      return false;
+    }
+    testNoteTimer.current = window.setTimeout(stopTestNote, 320);
+    return true;
+  }, [audio, localVoices, midi.testOutput, stopTestNote, updateSettings]);
+
   const handleChangePedalSourceMode = useCallback(
     (mode: PedalSourceMode) => {
       if (dualPedals.isDetectingPedals) {
@@ -1447,6 +1471,8 @@ export default function App() {
               selectedPorts={midi.selectedPorts}
               preferredPorts={midi.preferredPorts}
               ledState={midi.ledState}
+              keyboardActivity={midi.keyboardActivity}
+              onTestNote={handleTestNote}
               activePianoName={activePianoName}
               externalPedalDeviceName={externalPedalDeviceName}
               activeProfileDeviceName={activeProfileDeviceName}
@@ -1467,12 +1493,12 @@ export default function App() {
               onOpenTraining={() => navigateTo('train')}
               onConnectBle={() => {
                 audio.ensureAudioReady();
-                void midi.connectBluetooth();
+                return midi.connectBluetooth();
               }}
               onDisconnectBle={midi.disconnectBluetooth}
               onConnectUsb={() => {
                 audio.ensureAudioReady();
-                void midi.connectUsbMidi();
+                return midi.connectUsbMidi();
               }}
               onUpdatePortRouting={handleUpdatePortRouting}
               onLoadDeviceProfile={handleLoadDeviceProfile}

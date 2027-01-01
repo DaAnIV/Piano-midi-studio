@@ -597,6 +597,17 @@ export class StudioMidiManager {
     if (this.bleChar && this.bleDevice) this.sendBluetooth(this.bleChar, this.bleDevice, message);
   }
 
+  public testOutput(transport: 'wired' | 'bluetooth'): boolean {
+    const connected = transport === 'wired'
+      ? this.usbOutput?.state === 'connected'
+      : this.bleDevice?.gatt?.connected;
+    if (this.suspended || !connected) return false;
+    const output = transport === 'wired' ? this.usbVoices : this.bleVoices;
+    if (!output) return false;
+    output.apply('test', [0x90, 60, 88]);
+    return true;
+  }
+
   public scheduleRecording(message: number[], timestamp: number): void {
     if (this.suspended || !this.usbOutput?.clearScheduled) return;
     this.usbVoices?.apply('recording', message, timestamp);

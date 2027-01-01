@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Cable, Gauge, Monitor, Moon, Sun, Volume2 } from 'lucide-react';
 import type {
   DeviceProfile,
@@ -19,6 +19,8 @@ import type {
 import { hasCustomPedalRouting, shouldSendMidiThru } from '../services/midiManager';
 import { DualPedalEngine } from './DualPedalEngine';
 import { MidiConnectionsPanel } from './MidiConnectionsPanel';
+import { MidiDeviceSetup } from './MidiDeviceSetup';
+import { MidiDiagnostics } from './MidiDiagnostics';
 import { MidiMonitor } from './MidiMonitor';
 import { OpenSourceLicenses } from './OpenSourceLicenses';
 import { SoundControls } from './SoundControls';
@@ -43,6 +45,8 @@ interface SettingsViewProps {
   };
   preferredPorts: PreferredMidiPorts;
   ledState: { keys: boolean; pedal: boolean; out: boolean };
+  keyboardActivity: { portId: string; deliveryMs: number | null } | null;
+  onTestNote: (destination: 'device' | 'wired' | 'bluetooth') => boolean;
   activePianoName: string | null;
   externalPedalDeviceName: string | null;
   activeProfileDeviceName: string | null;
@@ -61,9 +65,9 @@ interface SettingsViewProps {
   onSelectThemePreference: (pref: ThemePreference) => void;
   onBackToPlay: () => void;
   onOpenTraining: () => void;
-  onConnectBle: () => void;
+  onConnectBle: () => Promise<boolean>;
   onDisconnectBle: () => void;
-  onConnectUsb: () => void;
+  onConnectUsb: () => Promise<boolean>;
   onUpdatePortRouting: (
     partial: Partial<{ keyboardInputId: string; pedalInputId: string; outputId: string }>,
     options?: { syncSourceModeOnClear?: boolean }
@@ -115,6 +119,8 @@ export function SettingsView({
   selectedPorts,
   preferredPorts,
   ledState,
+  keyboardActivity,
+  onTestNote,
   activePianoName,
   externalPedalDeviceName,
   activeProfileDeviceName,
@@ -192,6 +198,26 @@ export function SettingsView({
     onChangeTab(nextTab);
     tabRefs.current[nextTab]?.focus();
   };
+
+  const [connectionFeedback, setConnectionFeedback] = useState('');
+  const keyboardVerified = Boolean(keyboardActivity && (
+    keyboardActivity.portId === selectedPorts.keyboardInputId ||
+    (bleConnected && keyboardActivity.portId.startsWith('ble:'))
+  ));
+  const wiredOutput = midiOutputs.find((port) => port.id === selectedPorts.outputId);
+  const bluetoothOutput = bleConnected ? bleDeviceName || 'Bluetooth MIDI' : null;
+
+  async function connect(kind: 'USB' | 'Bluetooth') {
+    setConnectionFeedback(`Opening ${kind} MIDI…`);
+    const connected = await (kind === 'USB' ? onConnectUsb() : onConnectBle());
+    if (connected) {
+      setConnectionFeedback('');
+    } else if (kind === 'USB') {
+      setConnectionFeedback('Could not open USB MIDI. Allow MIDI in the site settings, reconnect the device, and try again.');
+    } else {
+      setConnectionFeedback('Could not open Bluetooth MIDI. Check permissions, turn on Bluetooth and pairing on your piano, then try again.');
+    }
+  }
 
   const themeOptions: Array<{
     id: ThemePreference;
@@ -296,18 +322,45 @@ export function SettingsView({
               activePianoName={activePianoName}
               externalPedalDeviceName={externalPedalDeviceName}
               pedalSourceMode={settings.pedalSourceMode}
-              onConnectBle={onConnectBle}
-              onDisconnectBle={onDisconnectBle}
-              onConnectUsb={onConnectUsb}
+              onConnectBle={() => void connect('Bluetooth')}
+              onDisconnectBle={() => {
+                setConnectionFeedback('');
+                onDisconnectBle();
+              }}
+              onConnectUsb={() => void connect('USB')}
               onUpdatePortRouting={onUpdatePortRouting}
               onOpenPedalSettings={() => onChangeTab('pedals')}
               onOpenData={() => document.getElementById('settings-data')?.focus()}
-              hasMidiOutput={Boolean(activeMidiOutName)}
-              onTestOutput={activeMidiOutName ? onAuditionMidiOut : onAuditionDeviceAudio}
+              connectionFeedback={connectionFeedback}
+              setup={
+                <MidiDeviceSetup
+                  hasSavedProfile={Boolean(activeProfileDeviceName || deviceProfiles.length)}
+                  inputs={midiInputs}
+                  keyboardInputId={selectedPorts.keyboardInputId}
+                  keyboardName={activePianoName}
+                  keyboardVerified={keyboardVerified}
+                  wiredOutputName={wiredOutput?.name ?? null}
+                  bluetoothOutputName={bluetoothOutput}
+                  liveMode={settings.liveMode}
+                  onChangeLiveMode={(liveMode) => onUpdateSettings({ liveMode })}
+                  onSelectInput={(keyboardInputId) => onUpdatePortRouting({ keyboardInputId })}
+                  onOpenPlay={onBackToPlay}
+                  onTestNote={onTestNote}
+                />
+              }
             />
 
             <details className="rounded-xl border border-slate-200 bg-white p-3 dark:border-[#232b3d] dark:bg-[#11151e]">
               <summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold">MIDI diagnostics</summary>
+              <MidiDiagnostics
+                inputs={midiInputs}
+                outputs={midiOutputs}
+                selection={selectedPorts}
+                bluetoothName={bluetoothOutput}
+                liveMode={settings.liveMode}
+                pedalSourceMode={settings.pedalSourceMode}
+                deliveryMs={keyboardVerified ? keyboardActivity?.deliveryMs ?? null : null}
+              />
               <MidiMonitor logs={logs} onClearLogs={onClearLogs} />
             </details>
           </div>

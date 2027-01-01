@@ -125,6 +125,7 @@ export function useWebMidi({
     outputId: '',
   });
   const [ledState, setLedState] = useState({ keys: false, pedal: false, out: false });
+  const [keyboardActivity, setKeyboardActivity] = useState<{ portId: string; deliveryMs: number | null } | null>(null);
   const [logs, setLogs] = useState<MidiLogEntry[]>([]);
 
   const midiInputsRef = useRef<MidiPortInfo[]>([]);
@@ -173,10 +174,17 @@ export function useWebMidi({
       {
         onMidiMessage: (source, data, fromExternalPedalPort, packet) => {
           if (data.length === 0 || data[0] === 0xfe || data[0] === 0xf8) return;
+          if (source === 'keys' && (data[0] & 0xf0) === 0x90 && data[2] > 0) {
+            const deliveryMs = performance.now() - packet.timestamp;
+            setKeyboardActivity({ portId: packet.portId, deliveryMs: deliveryMs >= 0 ? deliveryMs : null });
+          }
           pulseLed(source);
           incomingRef.current(source, data, fromExternalPedalPort, packet);
         },
-        onConnectionLost: () => interruptRef.current?.(),
+        onConnectionLost: () => {
+          setKeyboardActivity(null);
+          interruptRef.current?.();
+        },
         onPortsChanged: (inputs, outputs, autoSelected) => {
           midiInputsRef.current = inputs;
           midiOutputsRef.current = outputs;
@@ -417,6 +425,9 @@ export function useWebMidi({
     pulseLed('out');
   }, [pulseLed]);
 
+  const testOutput = useCallback((transport: 'wired' | 'bluetooth') =>
+    managerRef.current?.testOutput(transport) ?? false, []);
+
   const releaseVoices = useCallback((source: MidiVoiceSource) => {
     managerRef.current?.releaseVoices(source);
     if (source === 'live') {
@@ -457,6 +468,7 @@ export function useWebMidi({
       }
       notifyRef.current?.('Bluetooth MIDI connected');
     }
+    return Boolean(ok);
   }, []);
 
   const disconnectBluetooth = useCallback(() => {
@@ -476,6 +488,7 @@ export function useWebMidi({
       }
       notifyRef.current?.('USB MIDI ports refreshed');
     }
+    return Boolean(ok);
   }, []);
 
   const updatePortRouting = useCallback(
@@ -541,6 +554,8 @@ export function useWebMidi({
     selectedPorts,
     preferredPorts,
     ledState,
+    keyboardActivity,
+    testOutput,
     logs,
     appendLog,
     clearLogs,

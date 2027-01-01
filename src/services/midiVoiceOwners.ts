@@ -1,4 +1,4 @@
-export type MidiVoiceSource = 'live' | 'recording' | 'training';
+export type MidiVoiceSource = 'live' | 'recording' | 'training' | 'test';
 
 const PEDAL_CONTROLLERS = new Set([64, 66, 67]);
 
