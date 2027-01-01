@@ -15,6 +15,7 @@ import type {
 } from '../types/training';
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
+import { beatInMeasure, measureAtBeat, measureTiming, nextMeasurePulse } from '../utils/scoreTimeline';
 import { clampPracticeBeat, loadActiveScore, loadPracticePositions, storeActiveScore, storePracticePositions } from '../utils/practicePosition';
 import { appendScoreEdit, applyScoreEdits, undoScoreEdit, type NoteChanges } from '../utils/scoreEdits';
 import { matchPracticeOnset } from '../utils/practiceMatching';
@@ -520,27 +521,30 @@ export function useTrainingSession({
       const p = pieceRef.current;
       const s = settingsRef.current;
       const range = measureRangeRef.current;
-      const countInBeats = withCountIn ? p.timeSignatureBeats : 0;
-      const firstBeat = startBeat - countInBeats;
+      const startMeter = measureTiming(p, measureAtBeat(p, startBeat));
+      const countInPulse = p.timeSignatureBeatType / startMeter.beatType;
+      const countInBeats = withCountIn ? startMeter.beats : 0;
+      const firstBeat = startBeat - countInBeats * countInPulse;
       const clock = new PracticeClock(firstBeat, performance.now(), getMsPerScoreBeat(p, s.tempoScale));
       practiceClockRef.current = clock;
       tempoStartBeatRef.current = startBeat;
       playedAccompIdsRef.current = new Set();
-      let nextCountInTick = firstBeat;
-      let nextTick = Math.ceil(startBeat);
-      const endBeat = range.end * p.timeSignatureBeats;
+      let nextCountInTick = 0;
+      let nextTick = nextMeasurePulse(p, startBeat);
+      const endBeat = measureTiming(p, range.end).endBeat;
 
       const tick = (frameNow: number) => {
         if (!isPracticingRef.current || pausedAtRef.current !== null || settingsRef.current.mode !== 'tempo') return;
 
         const currentBeat = clock.beatAt(frameNow);
-        nextCountInTick = emitPracticeTicks(nextCountInTick, currentBeat, startBeat, (beat) => {
-          if (settingsRef.current.metronomeEnabled) onPlayMetronomeClick?.(beat === firstBeat);
+        nextCountInTick = emitPracticeTicks(nextCountInTick, (currentBeat - firstBeat) / countInPulse, countInBeats, (tick) => {
+          if (settingsRef.current.metronomeEnabled) onPlayMetronomeClick?.(tick === 0);
         });
-        nextTick = emitPracticeTicks(nextTick, currentBeat, endBeat, (beat) => {
-          if (settingsRef.current.metronomeEnabled) onPlayMetronomeClick?.(beat % p.timeSignatureBeats === 0);
-        });
-        setCountInBeat(Math.max(0, Math.ceil(startBeat - currentBeat)));
+        while (nextTick <= currentBeat && nextTick < endBeat) {
+          if (settingsRef.current.metronomeEnabled) onPlayMetronomeClick?.(Math.abs(beatInMeasure(p, nextTick) - 1) < 1e-7);
+          nextTick = nextMeasurePulse(p, nextTick + 1e-6);
+        }
+        setCountInBeat(Math.max(0, Math.ceil((startBeat - currentBeat) / countInPulse)));
         setPlayheadBeat(Math.max(startBeat, currentBeat));
 
         if (currentBeat < startBeat) {
@@ -576,7 +580,7 @@ export function useTrainingSession({
         )) {
           if (settingsRef.current.loopEnabled) {
             prepareNextPass();
-            const loopBeat = (range.start - 1) * p.timeSignatureBeats;
+            const loopBeat = measureTiming(p, range.start).startBeat;
             startTempoLoop(loopBeat, false);
             return;
           } else {
@@ -616,8 +620,8 @@ export function useTrainingSession({
         const range = measureRangeRef.current;
         let currentBeat = clock.beatAt(frameNow);
 
-        const sectionStartBeat = (range.start - 1) * p.timeSignatureBeats;
-        const endBeat = range.end * p.timeSignatureBeats;
+        const sectionStartBeat = measureTiming(p, range.start).startBeat;
+        const endBeat = measureTiming(p, range.end).endBeat;
 
         // If user narrowed the section while playing and playhead is before the new start, jump in cleanly
         if (currentBeat < sectionStartBeat - 0.05) {
@@ -709,7 +713,7 @@ export function useTrainingSession({
 
       const startBeat = rememberPosition(fromBeat ?? (fromMeasure === undefined
         ? (positions.current.get(p.id) ?? 0)
-        : (fromMeasure - 1) * p.timeSignatureBeats));
+        : measureTiming(p, fromMeasure).startBeat));
 
       if (!scope.practiceNotes.some((note) => note.startBeat >= startBeat - 0.05)) {
         onNotify('No notes in the selected hand/measure range to play');
@@ -747,8 +751,8 @@ export function useTrainingSession({
       const range = scope.range;
       const startBeat = rememberPosition(fromBeat ?? (fromMeasure === undefined
         ? (positions.current.get(p.id) ?? 0)
-        : (fromMeasure - 1) * p.timeSignatureBeats));
-      const startM = Math.floor(startBeat / p.timeSignatureBeats) + 1;
+        : measureTiming(p, fromMeasure).startBeat));
+      const startM = measureAtBeat(p, startBeat);
 
       const freshStatuses: Record<string, NoteGradeStatus> = {};
       noteStatusesRef.current = freshStatuses;
@@ -825,7 +829,7 @@ export function useTrainingSession({
     const measure = measureRangeRef.current.start;
     if (isPracticingRef.current) startPractice(measure);
     else if (isPlayingPieceRef.current) startListenPlayback(measure);
-    else setPlayheadBeat(rememberPosition((measure - 1) * pieceRef.current.timeSignatureBeats));
+    else setPlayheadBeat(rememberPosition(measureTiming(pieceRef.current, measure).startBeat));
   }, [rememberPosition, startListenPlayback, startPractice]);
 
   const jumpToMeasure = useCallback(
@@ -838,7 +842,7 @@ export function useTrainingSession({
       } else if (isPlayingPieceRef.current) {
         startListenPlayback(clamped);
       } else {
-        const targetBeat = (clamped - 1) * pieceRef.current.timeSignatureBeats;
+        const targetBeat = measureTiming(pieceRef.current, clamped).startBeat;
         setPlayheadBeat(rememberPosition(targetBeat));
         const idx = stepsRef.current.findIndex((st) => st.measure >= clamped);
         if (idx >= 0) {
@@ -1163,11 +1167,8 @@ export function useTrainingSession({
         // Unmatched pitch in Tempo Mode -> wrong-note error
         flashKey('error', midi);
         const currentBeat = Math.max(0, clock.beatAt(now));
-        const approxMeasure = Math.max(
-          1,
-          Math.min(p.totalMeasures, Math.floor(currentBeat / p.timeSignatureBeats) + 1)
-        );
-        const approxBeat = Math.round(((currentBeat % p.timeSignatureBeats) + 1) * 4) / 4;
+        const approxMeasure = measureAtBeat(p, currentBeat);
+        const approxBeat = Math.round(beatInMeasure(p, currentBeat) * 4) / 4;
         const nearbyExpected = practiceNotesRef.current
           .filter((n) => Math.abs(n.startBeat - currentBeat) <= 0.75)
           .map((n) => clampMidi(n.midi + transpose));
@@ -1629,13 +1630,7 @@ export function useTrainingSession({
 
   const activeMeasure = currentWaitStep
     ? Math.max(1, Math.min(activePiece.totalMeasures, currentWaitStep.measure))
-    : Math.max(
-        1,
-        Math.min(
-          activePiece.totalMeasures,
-          Math.floor(playheadBeat / Math.max(1, activePiece.timeSignatureBeats)) + 1
-        )
-      );
+    : measureAtBeat(activePiece, playheadBeat);
 
   return {
     pieceStorage,

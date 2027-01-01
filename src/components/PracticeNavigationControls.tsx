@@ -1,3 +1,6 @@
+import type { TrainingPiece } from '../types/training';
+import { beatInMeasure, measureAtBeat } from '../utils/scoreTimeline';
+
 export interface PracticeNavigationProps {
   isPaused: boolean;
   startMarkerBeat: number;
@@ -10,7 +13,7 @@ export function PracticeNavigationControls({
   active,
   activeMeasure,
   totalMeasures,
-  beatsPerMeasure,
+  piece,
   isPaused,
   startMarkerBeat,
   onTogglePause,
@@ -21,11 +24,11 @@ export function PracticeNavigationControls({
   active: boolean;
   activeMeasure: number;
   totalMeasures: number;
-  beatsPerMeasure: number;
+  piece: TrainingPiece;
   onJumpToMeasure: (measure: number) => void;
 }) {
-  const measure = Math.floor(startMarkerBeat / beatsPerMeasure) + 1;
-  const beat = Math.round((startMarkerBeat % beatsPerMeasure + 1) * 10) / 10;
+  const measure = measureAtBeat(piece, startMarkerBeat);
+  const beat = Math.round(beatInMeasure(piece, startMarkerBeat) * 10) / 10;
   const style = 'min-h-11 rounded-xl border border-slate-300 px-3 text-xs font-semibold hover:bg-slate-100 dark:border-[#2a3347] dark:hover:bg-[#1a2234]';
 
   return (

@@ -910,7 +910,7 @@ export function TrainingView({
             active={isPracticing || isPlayingPiece}
             activeMeasure={activeMeasure}
             totalMeasures={practiceSettings.sectionEnabled ? practiceSettings.loopEndMeasure : activePiece.totalMeasures}
-            beatsPerMeasure={activePiece.timeSignatureBeats}
+            piece={activePiece}
             onJumpToMeasure={onJumpToMeasure}
           />
 

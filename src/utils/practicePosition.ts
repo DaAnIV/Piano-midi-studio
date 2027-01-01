@@ -1,3 +1,4 @@
+import { measureTiming } from './scoreTimeline';
 import type { TrainingPiece } from '../types/training';
 
 const KEY = 'concert_midi_studio_practice_positions_v1';
@@ -24,8 +25,8 @@ export function storePracticePositions(positions: ReadonlyMap<string, number>): 
 }
 
 export function clampPracticeBeat(piece: TrainingPiece, range: { start: number; end: number }, beat: number) {
-  const from = (range.start - 1) * piece.timeSignatureBeats;
-  const to = range.end * piece.timeSignatureBeats;
+  const from = measureTiming(piece, range.start).startBeat;
+  const to = measureTiming(piece, range.end).endBeat;
   return Math.max(from, Math.min(to - 0.001, beat));
 }
 

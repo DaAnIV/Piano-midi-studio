@@ -1,3 +1,4 @@
+import { measureAtBeat, measureTiming } from '../utils/scoreTimeline';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -116,7 +117,7 @@ interface IndexedMeasureBox {
 
 interface IndexedNoteEntry {
   noteId: string;
-  svgGroups: SVGGElement[];
+  svgGroups: SVGElement[];
 }
 
 interface RenderProgressState {
@@ -179,7 +180,7 @@ function interpolatePlayheadX(
  * with zero OSMD layout reflow.
  */
 function styleVexFlowNoteGroup(
-  group: SVGGElement,
+  group: SVGElement,
   color: string,
   opacity: number,
   isHighlighted: boolean
@@ -606,6 +607,7 @@ export function GrandStaffView({
     const claimedNoteIds = new Set<string>();
     const measureList: GraphicalMeasure[][] = osmd.GraphicSheet.MeasureList;
 
+    const sourceIndexes = new Map(osmd.Sheet.SourceMeasures.map((source, index) => [source, index + 1]));
     // 2. Index every measure newly drawn in this render pass (and overwrite stale entries if redrawn)
     for (let mIdx = 0; mIdx < measureList.length; mIdx++) {
       const staffMeasures = measureList[mIdx];
@@ -622,9 +624,7 @@ export function GrandStaffView({
       for (let staffIdx = 0; staffIdx < staffMeasures.length; staffIdx++) {
         const gm = staffMeasures[staffIdx];
         if (!gm) continue;
-        if (gm.MeasureNumber > 0) {
-          measureNum = gm.MeasureNumber;
-        }
+        measureNum = sourceIndexes.get(gm.parentSourceMeasure) ?? mIdx + 1;
 
         const gmSvg = gm.getSVGGElement?.();
         if (!gmSvg || !gmSvg.isConnected) continue;
@@ -657,7 +657,13 @@ export function GrandStaffView({
               const srcNote = gNote.sourceNote;
               if (!srcNote || srcNote.isRest()) continue;
 
-              const svgGroup = gNote.getSVGGElement?.();
+              // VexFlow shares one group across a chord, with a notehead for each pitch.
+              const heads = gNote.getNoteheadSVGs?.();
+              const head = heads?.[gNote.vfnoteIndex];
+              const svgGroup =
+                heads && heads.length > 1 && head instanceof SVGElement
+                  ? head
+                  : gNote.getSVGGElement?.();
               if (!svgGroup || !svgGroup.isConnected) continue;
 
               const noteRect = svgGroup.getBoundingClientRect();
@@ -674,7 +680,7 @@ export function GrandStaffView({
               const rawMidi = Math.round(untransposedHalfTone + 12);
               const inferredHand: HandId =
                 staffMeasures.length >= 2 ? staffHand : rawMidi < 60 ? 'lh' : 'rh';
-              const targetBeat = 1 + beatOffset;
+              const targetBeat = measureTiming(curPiece, measureNum).startBeat + beatOffset;
 
               // Find best matching ScoreNote in this measure (preferring unclaimed exact pitch + hand + closest beat)
               let bestMatch: ScoreNote | null = null;
@@ -683,10 +689,10 @@ export function GrandStaffView({
               for (const cand of measureCandidates) {
                 if (cand.midi !== rawMidi) continue;
                 const handPenalty = cand.hand === inferredHand ? 0 : 1.5;
-                const beatDiff = Math.abs(cand.beat - targetBeat);
+                const beatDiff = Math.abs(cand.startBeat - targetBeat);
                 const claimedPenalty = claimedNoteIds.has(cand.id) ? 0.85 : 0;
                 const score = beatDiff + handPenalty + claimedPenalty;
-                if (score < bestScore && beatDiff <= 2.25) {
+                if (score < bestScore && beatDiff <= 0.125) {
                   bestScore = score;
                   bestMatch = cand;
                 }
@@ -987,8 +993,7 @@ export function GrandStaffView({
         if (res.done) break;
         const lastGm = res.lastRenderedMeasure?.[0];
         const latestMeasure =
-          lastGm && lastGm.MeasureNumber > 0
-            ? lastGm.MeasureNumber
+          lastGm ? osmd.Sheet.SourceMeasures.indexOf(lastGm.parentSourceMeasure) + 1
             : maxRenderedMeasure + guard * INCREMENTAL_BATCH_MEASURES;
         if (latestMeasure >= lookaheadTarget) break;
       }
@@ -999,19 +1004,11 @@ export function GrandStaffView({
   // Compute exact pixel coordinates for the live playhead column
   const playheadRect = useMemo(() => {
     if (measureBoxes.length === 0) return null;
-    const timeBeats = Math.max(1, piece.timeSignatureBeats || 4);
     const clampedBeat = Math.max(0, playheadBeat);
-    const mNum = Math.max(
-      1,
-      Math.min(
-        piece.totalMeasures,
-        activeMeasure > 0 ? activeMeasure : Math.floor(clampedBeat / timeBeats) + 1
-      )
-    );
-    const beatOffsetInMeasure = Math.max(
-      0,
-      Math.min(timeBeats, clampedBeat - (mNum - 1) * timeBeats)
-    );
+    const mNum = activeMeasure > 0 ? activeMeasure : measureAtBeat(piece, clampedBeat);
+    const timing = measureTiming(piece, mNum);
+    const timeBeats = timing.endBeat - timing.startBeat;
+    const beatOffsetInMeasure = Math.max(0, Math.min(timeBeats, clampedBeat - timing.startBeat));
 
     // Match the exact measure box; never jump ahead to the last rendered measure if mNum isn't ready yet
     const box = measureBoxes.find((b) => b.measureNum === mNum) ?? null;
@@ -1024,7 +1021,7 @@ export function GrandStaffView({
       height: box.height + 16,
       measureNum: box.measureNum,
     };
-  }, [activeMeasure, measureBoxes, piece.timeSignatureBeats, piece.totalMeasures, playheadBeat]);
+  }, [activeMeasure, measureBoxes, piece, playheadBeat]);
 
   // Smooth auto-follow scrolling in Page Mode (vertical) and Strip Mode (horizontal)
   useEffect(() => {
@@ -1492,7 +1489,7 @@ export function GrandStaffView({
               active={isPracticingActive || isPlayingPiece}
               activeMeasure={activeMeasure}
               totalMeasures={sectionEnabled ? loopEndMeasure : piece.totalMeasures}
-              beatsPerMeasure={piece.timeSignatureBeats}
+              piece={piece}
               onJumpToMeasure={onJumpToMeasure}
             />
 
@@ -1909,6 +1906,7 @@ export function GrandStaffView({
           {/* 2. Live 60fps Playhead Column */}
           {!isLoadingScore && playheadRect && (
             <div
+              data-playhead-measure={playheadRect.measureNum}
               aria-hidden="true"
               className="pointer-events-none absolute"
               style={{
@@ -1957,7 +1955,7 @@ export function GrandStaffView({
                 box.measureNum >= loopStartMeasure &&
                 box.measureNum <= loopEndMeasure;
               const isStartMarker =
-                box.measureNum === Math.floor(navigation.startMarkerBeat / piece.timeSignatureBeats) + 1;
+                box.measureNum === measureAtBeat(piece, navigation.startMarkerBeat);
               return (
                 <button
                   key={`m-hit-${box.measureNum}`}

@@ -1,3 +1,4 @@
+import { measureTiming } from './scoreTimeline';
 import type { AccidentalKind, HandId, ScoreNote, TrainingPiece } from '../types/training';
 
 /**
@@ -366,14 +367,7 @@ function splitStaffIntoVoices(events: MeasureChordEvent[]): {
  * into clean, measure-exact 2-staff Piano Partwise MusicXML 3.1 for OSMD + VexFlow engraving.
  */
 export function trainingPieceToMusicXml(piece: TrainingPiece): string {
-  const timeBeats = Math.max(1, piece.timeSignatureBeats || 4);
-  const timeBeatType = [2, 4, 8, 16].includes(piece.timeSignatureBeatType)
-    ? piece.timeSignatureBeatType
-    : 4;
-  const ticksPerScoreBeat = DIVISIONS * (4 / timeBeatType);
-  const measureTicks = Math.max(24, Math.round(timeBeats * ticksPerScoreBeat));
-  const isCompound = timeBeatType === 8 && timeBeats % 3 === 0 && timeBeats >= 6;
-  const groupSizeTicks = isCompound ? 36 : 24;
+  const ticksPerScoreBeat = DIVISIONS * (4 / (piece.timeSignatureBeatType || 4));
   const totalMeasures = Math.max(1, piece.totalMeasures || 1);
   const lhClefs = resolveLowerStaffClefs(piece);
 
@@ -412,6 +406,14 @@ export function trainingPieceToMusicXml(piece: TrainingPiece): string {
   let prevLhClef: 'G' | 'F' = lhClefs[0] ?? 'F';
 
   for (let m = 1; m <= totalMeasures; m++) {
+    const timing = measureTiming(piece, m);
+    const { beats: timeBeats, beatType: timeBeatType } = timing;
+    const measureTicks = Math.max(3, Math.round((timing.endBeat - timing.startBeat) * ticksPerScoreBeat / 3) * 3);
+    const nominalTicks = Math.round(timeBeats * DIVISIONS * 4 / timeBeatType);
+    const previousMeter = m > 1 ? measureTiming(piece, m - 1) : null;
+    const meterChanged = !previousMeter || previousMeter.beats !== timeBeats || previousMeter.beatType !== timeBeatType;
+    const isCompound = timeBeatType === 8 && timeBeats % 3 === 0 && timeBeats >= 6;
+    const groupSizeTicks = isCompound ? 36 : Math.round(DIVISIONS * 4 / timeBeatType);
     const keyFifths = getKeyFifthsAtMeasure(piece, m);
     const lhClef = lhClefs[m - 1] ?? 'F';
     const keyChanged = m > 1 && keyFifths !== prevKeyFifths;
@@ -419,9 +421,9 @@ export function trainingPieceToMusicXml(piece: TrainingPiece): string {
     prevKeyFifths = keyFifths;
     prevLhClef = lhClef;
 
-    measuresXml += `    <measure number="${m}">\n`;
+    measuresXml += `    <measure number="${m}"${measureTicks < nominalTicks ? ' implicit="yes"' : ''}>\n`;
 
-    if (m === 1 || keyChanged || clefChanged) {
+    if (m === 1 || keyChanged || clefChanged || meterChanged) {
       measuresXml += `      <attributes>\n`;
       if (m === 1) {
         measuresXml += `        <divisions>${DIVISIONS}</divisions>\n`;
@@ -432,12 +434,15 @@ export function trainingPieceToMusicXml(piece: TrainingPiece): string {
           `          <fifths>${keyFifths}</fifths>\n` +
           `        </key>\n`;
       }
-      if (m === 1) {
+      if (meterChanged) {
         measuresXml +=
           `        <time>\n` +
           `          <beats>${timeBeats}</beats>\n` +
           `          <beat-type>${timeBeatType}</beat-type>\n` +
-          `        </time>\n` +
+          `        </time>\n`;
+      }
+      if (m === 1) {
+        measuresXml +=
           `        <staves>2</staves>\n` +
           `        <clef number="1">\n` +
           `          <sign>G</sign>\n` +
@@ -497,11 +502,11 @@ export function trainingPieceToMusicXml(piece: TrainingPiece): string {
 
         if (spillsOver) {
           const leftover = snappedDur - remainingInMeasure;
-          if (leftover >= 6) {
+          if (leftover >= 3) {
             nextCarryTies.push({
               midi,
               hand,
-              remainingTicks: Math.min(measureTicks, leftover),
+              remainingTicks: leftover,
               accidental,
             });
           }
@@ -528,7 +533,8 @@ export function trainingPieceToMusicXml(piece: TrainingPiece): string {
 
       for (const n of rawInMeasure) {
         if (n.hand !== hand) continue;
-        const startTick = (n.beat - 1) * ticksPerScoreBeat;
+        const startTick = (piece.measureTimeline ? n.startBeat - timing.startBeat : n.beat - 1)
+          * ticksPerScoreBeat;
         const durTicks = n.durationBeats * ticksPerScoreBeat;
         pushNote(startTick, durTicks, n.midi, false, n.accidental);
       }

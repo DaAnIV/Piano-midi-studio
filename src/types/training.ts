@@ -37,6 +37,14 @@ export type ScoreEdit =
   | { kind: 'tempo'; bpm: number }
   | { kind: 'restore' };
 
+export interface ScoreMeasure {
+  /** Cumulative offset in units of the score's initial meter denominator. */
+  startBeat: number;
+  endBeat: number;
+  beats: number;
+  beatType: number;
+}
+
 export interface TrainingPiece {
   id: string;
   title: string;
@@ -50,6 +58,7 @@ export interface TrainingPiece {
   timeSignatureBeatType: number;
   bpm: number;
   totalMeasures: number;
+  measureTimeline?: ScoreMeasure[];
   notes: ScoreNote[];
   analysisNotes: string;
   createdAt: number;

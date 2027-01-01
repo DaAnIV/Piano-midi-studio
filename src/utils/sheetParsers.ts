@@ -1,3 +1,4 @@
+import { buildScoreTimeline } from './scoreTimeline';
 import { unzipSync, strFromU8 } from 'fflate';
 import type {
   AccidentalKind,
@@ -111,6 +112,7 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
   let maxMeasureCount = 1;
   const notes: ScoreNote[] = [];
   const keyChangesMap = new Map<number, number>();
+  const drafts: Parameters<typeof buildScoreTimeline>[0][number][] = [];
 
   // Process up to 2 piano parts (either 1 grand-staff part with staff 1 & 2, or 2 separate hand parts)
   const activeParts = parts.slice(0, 2);
@@ -122,12 +124,18 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
     let divisions = 1;
     let currentTimeBeats = timeBeats;
     let currentTimeBeatType = timeBeatType;
-    let measureGlobalBeatOffset = 0;
+    const openTies = new Map<string, ScoreNote>();
 
     measures.forEach((measureEl, mIdx) => {
       const measureNum = mIdx + 1;
       let cursorTicks = 0;
       let lastNoteStartTicks = 0;
+      let playedQuarters = 0;
+      let fullRest = false;
+      if (partIndex > 0 && drafts[mIdx]) {
+        currentTimeBeats = drafts[mIdx].beats;
+        currentTimeBeatType = drafts[mIdx].beatType;
+      }
 
       // Read attributes (divisions, key, time)
       const attrEl = measureEl.querySelector(':scope > attributes');
@@ -187,6 +195,8 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
 
       // Quarter-note beat scaling factor for beatType (e.g., 4 -> 1.0, 8 -> 0.5)
       const ticksPerBeat = divisions * (4 / currentTimeBeatType);
+      const ticksPerScoreBeat = divisions * (4 / timeBeatType);
+      const nominalTicks = currentTimeBeats * ticksPerBeat;
 
       const children = Array.from(measureEl.children);
       for (const child of children) {
@@ -199,6 +209,7 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
         if (tag === 'forward') {
           const dur = parseFloat(child.querySelector('duration')?.textContent ?? '0');
           if (Number.isFinite(dur)) cursorTicks += dur;
+          playedQuarters = Math.max(playedQuarters, cursorTicks / divisions);
           continue;
         }
         if (tag !== 'note') continue;
@@ -207,9 +218,11 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
         if (child.querySelector('grace')) continue;
 
         const isChord = Boolean(child.querySelector('chord'));
-        const isRest = Boolean(child.querySelector('rest'));
+        const rest = child.querySelector('rest');
+        const fullBarRest = rest?.getAttribute('measure') === 'yes';
         const durTicks = parseFloat(child.querySelector('duration')?.textContent ?? '0');
-        const safeDurTicks = Number.isFinite(durTicks) && durTicks > 0 ? durTicks : ticksPerBeat;
+        const safeDurTicks = Number.isFinite(durTicks) && durTicks > 0
+          ? durTicks : fullBarRest ? nominalTicks : ticksPerBeat;
 
         const noteStartTicks = isChord ? lastNoteStartTicks : cursorTicks;
         if (!isChord) {
@@ -217,14 +230,11 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
           cursorTicks += safeDurTicks;
         }
 
-        if (isRest) continue;
-
-        // Skip tied stop notes so pianist isn't forced to re-strike held notes
-        const tieElements = Array.from(child.querySelectorAll('tie'));
-        const isTieStopOnly =
-          tieElements.some((t) => t.getAttribute('type') === 'stop') &&
-          !tieElements.some((t) => t.getAttribute('type') === 'start');
-        if (isTieStopOnly) continue;
+        playedQuarters = Math.max(playedQuarters, (noteStartTicks + safeDurTicks) / divisions);
+        if (rest) {
+          fullRest ||= fullBarRest;
+          continue;
+        }
 
         const pitchEl = child.querySelector('pitch');
         if (!pitchEl) continue;
@@ -254,30 +264,46 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
                 ? 'natural'
                 : null;
 
-        const beatInMeasure = clamp(
-          roundBeat(1 + noteStartTicks / Math.max(0.001, ticksPerBeat)),
-          1,
-          currentTimeBeats + 0.9375
-        );
-        const durationBeats = clamp(
-          roundBeat(safeDurTicks / Math.max(0.001, ticksPerBeat)),
-          0.125,
-          currentTimeBeats * 2
-        );
+        const ties = Array.from(child.querySelectorAll('tie, tied'));
+        const tieStart = ties.some((tie) => tie.getAttribute('type') === 'start');
+        const tieStop = ties.some((tie) => tie.getAttribute('type') === 'stop');
+        const voice = child.querySelector('voice')?.textContent ?? '1';
+        const tieId = `${staffText ?? hand}:${voice}:${midi}`;
+        const durationBeats = safeDurTicks / ticksPerScoreBeat;
+        const prior = tieStop ? openTies.get(tieId) : undefined;
+        if (prior) {
+          prior.durationBeats += durationBeats;
+          if (!tieStart) openTies.delete(tieId);
+          continue;
+        }
 
-        notes.push({
+        const note: ScoreNote = {
           id: `mxml-p${partIndex}-m${measureNum}-${notes.length}`,
           midi,
           measure: measureNum,
-          beat: beatInMeasure,
-          startBeat: roundBeat(measureGlobalBeatOffset + (beatInMeasure - 1)),
+          beat: 1 + noteStartTicks / ticksPerBeat,
+          startBeat: noteStartTicks / ticksPerScoreBeat,
           durationBeats,
           hand,
           accidental,
-        });
+        };
+        notes.push(note);
+        if (tieStart) openTies.set(tieId, note);
       }
 
-      measureGlobalBeatOffset += currentTimeBeats;
+      const previous = drafts[mIdx];
+      if (previous) {
+        previous.playedQuarters = Math.max(previous.playedQuarters, playedQuarters);
+        previous.fullRest ||= fullRest;
+      } else {
+        drafts[mIdx] = {
+          beats: currentTimeBeats,
+          beatType: currentTimeBeatType,
+          playedQuarters,
+          implicit: measureEl.getAttribute('implicit') === 'yes',
+          fullRest,
+        };
+      }
     });
   });
 
@@ -285,6 +311,8 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
     throw new Error('No pitched notes were found inside this MusicXML file.');
   }
 
+  const measureTimeline = buildScoreTimeline(drafts, timeBeatType);
+  for (const note of notes) note.startBeat += measureTimeline[note.measure - 1].startBeat;
   notes.sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
 
   const rhCount = notes.filter((n) => n.hand === 'rh').length;
@@ -304,6 +332,7 @@ export function parseMusicXmlText(xmlText: string, fileName: string): TrainingPi
     keyChanges: keyChanges.length > 0 ? keyChanges : undefined,
     timeSignatureBeats: timeBeats,
     timeSignatureBeatType: timeBeatType,
+    measureTimeline,
     bpm,
     totalMeasures: Math.max(
       maxMeasureCount,

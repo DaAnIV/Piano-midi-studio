@@ -1,6 +1,7 @@
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { TrainingPiece } from '../types/training';
+import { measureAtBeat } from '../utils/scoreTimeline';
 import { searchScoreLibrary } from '../utils/scoreLibrary';
 import { getRawMusicXml } from '../utils/musicXmlCache';
 import { trainingPieceToMusicXml } from '../utils/musicXmlSerializer';
@@ -104,7 +105,7 @@ export function ScoreLibrary({ scores, getResumeBeat, open, archive, activePiece
             <ul className="divide-y divide-slate-200 dark:divide-slate-800">
               {results.map((score) => {
                 const resume = getResumeBeat(score.id);
-                const measure = Math.min(score.totalMeasures, Math.floor(resume / score.timeSignatureBeats) + 1);
+                const measure = measureAtBeat(score, resume);
                 return (
                   <li key={score.id} aria-current={activePieceId === score.id ? 'true' : undefined} className="flex flex-wrap items-center justify-between gap-2 py-2">
                     <div className="min-w-44">
