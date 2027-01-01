@@ -110,7 +110,9 @@ export interface MidiOutSoundPreset {
 
 export type StudioView = 'play' | 'train' | 'settings';
 
-export type SettingsTab = 'connections' | 'sound' | 'pedals';
+export type MidiActivity = Record<MidiSource | 'out', boolean>;
+
+export type SettingsTab = 'general' | 'connections' | 'sound' | 'pedals';
 
 export type ThemeMode = 'dark' | 'light';
 

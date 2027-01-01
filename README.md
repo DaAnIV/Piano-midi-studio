@@ -72,7 +72,7 @@ On real devices, test USB and Bluetooth separately. Check that each key register
 
 ## Google Sync
 
-Open **Settings → Data → Google Sync** to connect. The first connection lets you include data already saved on the device. Google Sync shares general preferences, saved MIDI and pedal profiles, and the score library with its original MXL, MusicXML, and MIDI files. Apply a saved profile explicitly on each device. Recordings, history, practice positions, and standalone reference sheets stay on the device.
+Open **Settings → General → Data → Google Sync** to connect. The first connection lets you include data already saved on the device. Google Sync shares general preferences, saved MIDI and pedal profiles, and the score library with its original MXL, MusicXML, and MIDI files. Apply a saved profile explicitly on each device. Recordings, history, practice positions, and standalone reference sheets stay on the device.
 
 Offline edits remain on the device and sync when Google authorization and the network are available. Use **Reconnect** after your web access token or Google's seven-day testing authorization expires. **Disconnect** returns to the device-only workspace. It keeps your saved Drive data and pending account edits available when you reconnect. You can remove the project's app data from Google Drive's **Settings → Manage apps**.
 

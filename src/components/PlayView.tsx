@@ -1,10 +1,11 @@
 import type { ComponentProps } from 'react';
 import { Maximize2, Minimize2, VolumeX } from 'lucide-react';
 import { usePerformanceMode } from '../hooks/usePerformanceMode';
-import type { SampleEngineStatus, SoundPresetId, StudioSettings } from '../types/midi';
+import type { MidiActivity, SampleEngineStatus, SoundPresetId, StudioSettings } from '../types/midi';
 import { DEVICE_SOUND_PRESETS, getMidiSoundName } from '../utils/midiProtocol';
 import { CompactPedalMeters } from './CompactPedalMeters';
 import { LiveChord } from './LiveChord';
+import { MidiActivityIndicators } from './MidiActivityIndicators';
 import { ModeSelectorBar } from './ModeSelectorBar';
 import { PianoRoll } from './PianoRoll';
 import { PlayMetronome } from './PlayMetronome';
@@ -19,6 +20,7 @@ interface PlayViewProps {
   pianoName: string | null;
   pedalDeviceName: string | null;
   outputName: string | null;
+  ledState: MidiActivity;
   keyboard: ComponentProps<typeof PianoRoll>;
   liveNotes: ComponentProps<typeof LiveChord>;
   pedals: ComponentProps<typeof CompactPedalMeters>;
@@ -38,7 +40,7 @@ interface PlayViewProps {
 const action = 'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-3 text-sm font-semibold hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-sky-600 dark:border-[#2a3347] dark:hover:bg-slate-800';
 
 export function PlayView({
-  settings, audioState, sampleStatus, sampleProgress, connected, pianoName, pedalDeviceName, outputName,
+  settings, audioState, sampleStatus, sampleProgress, connected, pianoName, pedalDeviceName, outputName, ledState,
   keyboard, liveNotes, pedals, recorder, onStartRecord, onPanic, onOpenConnections, onOpenSound,
   onEnableAudio, onUnlockAudio, onClickBeat, onSelectSound, onChangeMode, onUpdateSettings,
 }: PlayViewProps) {
@@ -57,14 +59,17 @@ export function PlayView({
     >
       <header className={`grid gap-2 rounded-xl border border-slate-200 bg-white p-2.5 sm:p-3 dark:border-[#232b3d] dark:bg-[#11151e] ${full ? 'sticky top-0 z-20' : ''}`}>
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={onOpenConnections}
-            className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-2 px-2 text-left text-sm font-semibold [overflow-wrap:anywhere] hover:underline"
-          >
-            <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${connectedDevice ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-            <span>{connectedDevice ?? 'Connect MIDI'}</span>
-          </button>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <button
+              type="button"
+              onClick={onOpenConnections}
+              className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-2 px-2 text-left text-sm font-semibold [overflow-wrap:anywhere] hover:underline"
+            >
+              <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${connectedDevice ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+              <span>{connectedDevice ?? 'Connect MIDI'}</span>
+            </button>
+            <MidiActivityIndicators activity={ledState} />
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             {full && (
               <button type="button" className={`${action} text-rose-700 dark:text-rose-300`} onClick={onPanic}>

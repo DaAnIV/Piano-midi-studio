@@ -1,8 +1,9 @@
 import { TimingCalibration, type TimingCalibrationProps } from './TimingCalibration';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Cable, Gauge, Monitor, Moon, Sun, Volume2 } from 'lucide-react';
+import { ArrowLeft, Cable, Gauge, Monitor, Moon, Settings2, Sun, Volume2 } from 'lucide-react';
 import type {
   DeviceProfile,
+  MidiActivity,
   MidiLogEntry,
   MidiPortInfo,
   PedalConfig,
@@ -21,10 +22,10 @@ import type {
 import { hasCustomPedalRouting, shouldSendMidiThru } from '../services/midiManager';
 import { DualPedalEngine } from './DualPedalEngine';
 import { MidiConnectionsPanel } from './MidiConnectionsPanel';
-import { MidiDeviceSetup } from './MidiDeviceSetup';
 import { MidiDiagnostics } from './MidiDiagnostics';
 import { MidiMonitor } from './MidiMonitor';
 import { OpenSourceLicenses } from './OpenSourceLicenses';
+import { PlaybackOutput } from './PlaybackOutput';
 import { SoundControls } from './SoundControls';
 import type { StorageBackupProps } from './StorageBackupPanel';
 import { sharedPreferences } from '../services/googleSync/model';
@@ -49,7 +50,7 @@ interface SettingsViewProps {
     outputId: string;
   };
   preferredPorts: PreferredMidiPorts;
-  ledState: { keys: boolean; pedal: boolean; out: boolean };
+  ledState: MidiActivity;
   keyboardActivity: { portId: string; deliveryMs: number | null } | null;
   onTestNote: (destination: 'device' | 'wired' | 'bluetooth') => boolean;
   activePianoName: string | null;
@@ -101,12 +102,14 @@ const SETTINGS_TABS: Array<{
   label: string;
   Icon: typeof Cable;
 }> = [
+  { id: 'general', label: 'General', Icon: Settings2 },
   { id: 'connections', label: 'Connections', Icon: Cable },
   { id: 'sound', label: 'Sound', Icon: Volume2 },
   { id: 'pedals', label: 'Pedals', Icon: Gauge },
 ];
 
 const PANEL_ID_TO_TAB: Record<string, SettingsTab> = {
+  'settings-panel-general': 'general',
   'settings-panel-connections': 'connections',
   'settings-panel-sound': 'sound',
   'settings-panel-pedals': 'pedals',
@@ -169,11 +172,29 @@ export function SettingsView({
   onResetAllSettings,
 }: SettingsViewProps) {
   const tabRefs = useRef<Record<SettingsTab, HTMLButtonElement | null>>({
+    general: null,
     connections: null,
     sound: null,
     pedals: null,
   });
   const panelsWrapperRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocus = useRef<{ tab: SettingsTab; id: string } | null>(null);
+
+  function openSection(tab: SettingsTab, id: string) {
+    if (tab === activeTab) {
+      document.getElementById(id)?.focus();
+      return;
+    }
+    pendingFocus.current = { tab, id };
+    onChangeTab(tab);
+  }
+
+  useEffect(() => {
+    if (pendingFocus.current?.tab === activeTab) {
+      document.getElementById(pendingFocus.current.id)?.focus();
+      pendingFocus.current = null;
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     const wrapper = panelsWrapperRef.current;
@@ -291,7 +312,6 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* Sub-Tabs Bar: Connections · Sound · Pedals (WAI-ARIA roving tabIndex + forced-colors shape indicator) */}
       <div
         role="tablist"
         aria-label="Settings sections"
@@ -309,22 +329,18 @@ export function SettingsView({
               role="tab"
               id={`settings-tab-${id}`}
               aria-selected={isSelected}
+              aria-controls={`settings-panel-${id}`}
               tabIndex={isSelected ? 0 : -1}
               onClick={() => onChangeTab(id)}
               onKeyDown={(e) => handleTabKeyDown(e, index)}
-              className={`relative inline-flex min-h-[44px] flex-1 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 sm:text-sm aria-selected:after:pointer-events-none aria-selected:after:absolute aria-selected:after:inset-x-3 aria-selected:after:bottom-1 aria-selected:after:border-b-2 aria-selected:after:border-current ${
+              className={`relative inline-flex min-h-[44px] flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl px-1.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 sm:gap-2 sm:px-3 sm:text-sm aria-selected:after:pointer-events-none aria-selected:after:absolute aria-selected:after:inset-x-3 aria-selected:after:bottom-1 aria-selected:after:border-b-2 aria-selected:after:border-current ${
                 isSelected
                   ? 'bg-white text-sky-700 shadow-xs ring-1 ring-slate-200 dark:bg-[#182032] dark:text-sky-200 dark:shadow-none dark:ring-sky-500/40'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <Icon className="hidden h-4 w-4 shrink-0 sm:block" aria-hidden="true" />
               <span>{label}</span>
-              {id === 'pedals' && (
-                <span className="hidden font-mono text-[11px] opacity-75 sm:inline">
-                  ({pedals.length})
-                </span>
-              )}
             </button>
           );
         })}
@@ -332,6 +348,64 @@ export function SettingsView({
 
       {/* Tab Panels: kept mounted with hidden="until-found" so inactive settings remain searchable */}
       <div ref={panelsWrapperRef}>
+        <div
+          id="settings-panel-general"
+          role="tabpanel"
+          aria-labelledby="settings-tab-general"
+          {...(activeTab !== 'general' ? hiddenUntilFoundProps : {})}
+        >
+          <div className="grid min-w-0 gap-5">
+            <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+              <section aria-labelledby="appearance-heading" className="rounded-xl border border-slate-200 bg-white p-3 dark:border-[#232b3d] dark:bg-[#11151e]">
+                <h2 id="appearance-heading" className="mb-2 text-sm font-semibold">Appearance</h2>
+                <SegmentedRadioGroup
+                  label="Color theme"
+                  options={themeOptions.map(({ id, label, title, Icon }) => ({
+                    id, title, label: <><Icon className="size-3.5 shrink-0" aria-hidden="true" />{label}</>,
+                  }))}
+                  value={themePreference}
+                  onChange={onSelectThemePreference}
+                />
+                <div className="mt-3 grid gap-2">
+                  <SegmentedRadioGroup
+                    label="Keyboard layout"
+                    value={settings.keyboardZoom}
+                    options={[
+                      { id: 'full', label: 'Full' },
+                      { id: 'touch', label: 'Touch' },
+                    ]}
+                    onChange={(keyboardZoom) => onUpdateSettings({ keyboardZoom })}
+                  />
+                  <label className="flex min-h-11 items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={settings.showWaterfall}
+                      onChange={(event) => onUpdateSettings({ showWaterfall: event.target.checked })}
+                    />
+                    Show note waterfall
+                  </label>
+                </div>
+              </section>
+              <section aria-labelledby="practice-settings-heading" className="rounded-xl border border-slate-200 bg-white p-3 dark:border-[#232b3d] dark:bg-[#11151e]">
+                <h2 id="practice-settings-heading" className="text-sm font-semibold">Practice</h2>
+                <button type="button" onClick={onOpenTraining} className="min-h-11 text-sm font-medium text-sky-700 underline dark:text-sky-300">
+                  Open Train controls
+                </button>
+              </section>
+            </div>
+            <SettingsData
+              backup={backup}
+              syncPreferences={sharedPreferences(settings, themePreference)}
+              deviceProfiles={deviceProfiles}
+              activeProfileDeviceName={activeProfileDeviceName}
+              onLoadDeviceProfile={onLoadDeviceProfile}
+              onDeleteDeviceProfile={onDeleteDeviceProfile}
+              onResetAllSettings={onResetAllSettings}
+            />
+            <OpenSourceLicenses />
+          </div>
+        </div>
+
         <div
           id="settings-panel-connections"
           role="tabpanel"
@@ -359,24 +433,11 @@ export function SettingsView({
               onConnectUsb={() => void connect('USB')}
               onUpdatePortRouting={onUpdatePortRouting}
               onOpenPedalSettings={() => onChangeTab('pedals')}
-              onOpenData={() => document.getElementById('settings-data')?.focus()}
+              onOpenData={() => openSection('general', 'settings-data')}
+              onOpenSound={() => openSection('sound', 'playback-output-heading')}
+              onOpenPlay={onBackToPlay}
+              keyboardVerified={keyboardVerified}
               connectionFeedback={connectionFeedback}
-              setup={
-                <MidiDeviceSetup
-                  hasSavedProfile={Boolean(activeProfileDeviceName || deviceProfiles.length)}
-                  inputs={midiInputs}
-                  keyboardInputId={selectedPorts.keyboardInputId}
-                  keyboardName={activePianoName}
-                  keyboardVerified={keyboardVerified}
-                  wiredOutputName={wiredOutput?.name ?? null}
-                  bluetoothOutputName={bluetoothOutput}
-                  liveMode={settings.liveMode}
-                  onChangeLiveMode={(liveMode) => onUpdateSettings({ liveMode })}
-                  onSelectInput={(keyboardInputId) => onUpdatePortRouting({ keyboardInputId })}
-                  onOpenPlay={onBackToPlay}
-                  onTestNote={onTestNote}
-                />
-              }
             />
 
             <details className="rounded-xl border border-slate-200 bg-white p-3 dark:border-[#232b3d] dark:bg-[#11151e]">
@@ -407,16 +468,23 @@ export function SettingsView({
         </div>
 
         <div
+          className="space-y-4"
           id="settings-panel-sound"
           role="tabpanel"
           aria-labelledby="settings-tab-sound"
           {...(activeTab !== 'sound' ? hiddenUntilFoundProps : {})}
         >
-          <SoundControls
-            sampleStatus={sampleStatus}
-            sampleProgress={sampleProgress}
+          <PlaybackOutput
             settings={settings}
             activeMidiOutName={activeMidiOutName}
+            midiOutputs={midiOutputs}
+            outputId={selectedPorts.outputId}
+            preferredOutputName={preferredPorts.outputName}
+            wiredOutputName={wiredOutput?.name ?? null}
+            bluetoothOutputName={bluetoothOutput}
+            onSelectOutput={(outputId) => onUpdatePortRouting({ outputId })}
+            onOpenConnections={() => openSection('connections', 'settings-tab-connections')}
+            onTestNote={onTestNote}
             isAutoSamePianoThruActive={shouldSendMidiThru({
               liveMode: 'hw-thru',
               fromHardwarePiano: true,
@@ -430,10 +498,16 @@ export function SettingsView({
               midiOutProgram: settings.midiOutProgram,
             })}
             onUpdateSettings={onUpdateSettings}
-            onSelectSoundPreset={onSelectSoundPreset}
             onSelectMidiOutProgram={onSelectMidiOutProgram}
-            onAuditionDeviceAudio={onAuditionDeviceAudio}
             onAuditionMidiOut={onAuditionMidiOut}
+          />
+          <SoundControls
+            sampleStatus={sampleStatus}
+            sampleProgress={sampleProgress}
+            settings={settings}
+            onUpdateSettings={onUpdateSettings}
+            onSelectSoundPreset={onSelectSoundPreset}
+            onAuditionDeviceAudio={onAuditionDeviceAudio}
           />
           {activeTab === 'sound' && (
             <TimingCalibration
@@ -477,35 +551,6 @@ export function SettingsView({
         </div>
       </div>
 
-      <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-        <section aria-labelledby="appearance-heading" className="rounded-xl border border-slate-200 bg-white p-3 dark:border-[#232b3d] dark:bg-[#11151e]">
-          <h2 id="appearance-heading" className="mb-2 text-sm font-semibold">Appearance</h2>
-          <SegmentedRadioGroup
-            label="Color theme"
-            options={themeOptions.map(({ id, label, title, Icon }) => ({
-              id, title, label: <><Icon className="size-3.5 shrink-0" aria-hidden="true" />{label}</>,
-            }))}
-            value={themePreference}
-            onChange={onSelectThemePreference}
-          />
-        </section>
-        <section aria-labelledby="practice-settings-heading" className="rounded-xl border border-slate-200 bg-white p-3 dark:border-[#232b3d] dark:bg-[#11151e]">
-          <h2 id="practice-settings-heading" className="text-sm font-semibold">Practice</h2>
-          <button type="button" onClick={onOpenTraining} className="min-h-11 text-sm font-medium text-sky-700 underline dark:text-sky-300">
-            Open Train controls
-          </button>
-        </section>
-      </div>
-      <SettingsData
-        backup={backup}
-        syncPreferences={sharedPreferences(settings, themePreference)}
-        deviceProfiles={deviceProfiles}
-        activeProfileDeviceName={activeProfileDeviceName}
-        onLoadDeviceProfile={onLoadDeviceProfile}
-        onDeleteDeviceProfile={onDeleteDeviceProfile}
-        onResetAllSettings={onResetAllSettings}
-      />
-      <OpenSourceLicenses />
     </div>
   );
 }

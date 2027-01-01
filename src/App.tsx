@@ -151,16 +151,15 @@ function liveModeToPlaybackTarget(mode: LivePlayMode): 'piano' | 'device' | 'bot
 
 function parseHashState(): { view: StudioView; tab: SettingsTab } {
   if (typeof window === 'undefined') {
-    return { view: 'play', tab: 'connections' };
+    return { view: 'play', tab: 'general' };
   }
   const hash = window.location.hash;
-  if (hash === '#train') return { view: 'train', tab: 'connections' };
+  if (hash === '#train') return { view: 'train', tab: 'general' };
   if (hash === '#settings-sound') return { view: 'settings', tab: 'sound' };
   if (hash === '#settings-pedals') return { view: 'settings', tab: 'pedals' };
-  if (hash === '#settings-connections' || hash === '#settings') {
-    return { view: 'settings', tab: 'connections' };
-  }
-  return { view: 'play', tab: 'connections' };
+  if (hash === '#settings-connections') return { view: 'settings', tab: 'connections' };
+  if (hash === '#settings-general' || hash === '#settings') return { view: 'settings', tab: 'general' };
+  return { view: 'play', tab: 'general' };
 }
 
 export default function App() {
@@ -1166,7 +1165,7 @@ export default function App() {
   // Audition MIDI Out instrument directly inside Sound Settings
   const handleAuditionMidiOut = useCallback(() => {
     if (!activeMidiOutName) {
-      showToast('Connect a Bluetooth or USB MIDI Output in Connections to audition');
+      showToast('Connect a MIDI device in Connections and check the MIDI output in Sound');
       return;
     }
 
@@ -1367,6 +1366,7 @@ export default function App() {
             pianoName={activePianoName}
             pedalDeviceName={externalPedalDeviceName}
             outputName={activeMidiOutName}
+            ledState={midi.ledState}
             onPanic={handlePanic}
             onOpenConnections={() => navigateTo('settings', 'connections')}
             onOpenSound={() => navigateTo('settings', 'sound')}

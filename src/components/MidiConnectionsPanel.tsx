@@ -1,7 +1,8 @@
 import { Bluetooth, Usb } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { MidiActivityIndicators } from './MidiActivityIndicators';
 import { isIosShell } from '../platform/capacitorEnvironment';
 import type {
+  MidiActivity,
   MidiPortInfo,
   PedalSourceMode,
   PreferredMidiPorts,
@@ -19,7 +20,7 @@ interface MidiConnectionsPanelProps {
     outputId: string;
   };
   preferredPorts: PreferredMidiPorts;
-  ledState: { keys: boolean; pedal: boolean; out: boolean };
+  ledState: MidiActivity;
   activePianoName: string | null;
   externalPedalDeviceName: string | null;
   pedalSourceMode: PedalSourceMode;
@@ -32,7 +33,9 @@ interface MidiConnectionsPanelProps {
   ) => void;
   onOpenPedalSettings: () => void;
   onOpenData: () => void;
-  setup: ReactNode;
+  onOpenSound: () => void;
+  onOpenPlay: () => void;
+  keyboardVerified: boolean;
   connectionFeedback: string;
 }
 
@@ -54,7 +57,9 @@ export function MidiConnectionsPanel({
   onUpdatePortRouting,
   onOpenPedalSettings,
   onOpenData,
-  setup,
+  onOpenSound,
+  onOpenPlay,
+  keyboardVerified,
   connectionFeedback,
 }: MidiConnectionsPanelProps) {
   const useSystemBluetoothPicker = isIosShell();
@@ -95,48 +100,7 @@ export function MidiConnectionsPanel({
           </p>
         </div>
 
-        {/* Live MIDI Stream Telemetry */}
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-xs text-slate-500 dark:text-slate-400">
-          <div className="inline-flex items-center gap-2">
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 rounded-full transition-colors ${
-                ledState.keys
-                  ? 'bg-sky-500 shadow-[0_0_8px_#38bdf8] dark:bg-sky-400'
-                  : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            />
-            <span className={ledState.keys ? 'text-sky-700 dark:text-sky-300' : undefined}>
-              KEYS IN
-            </span>
-          </div>
-          <div className="inline-flex items-center gap-2">
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 rounded-full transition-colors ${
-                ledState.pedal
-                  ? 'bg-violet-500 shadow-[0_0_8px_#a78bfa] dark:bg-violet-400'
-                  : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            />
-            <span className={ledState.pedal ? 'text-violet-700 dark:text-violet-300' : undefined}>
-              PEDAL IN
-            </span>
-          </div>
-          <div className="inline-flex items-center gap-2">
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 rounded-full transition-colors ${
-                ledState.out
-                  ? 'bg-amber-500 shadow-[0_0_8px_#f59e0b] dark:bg-amber-400'
-                  : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            />
-            <span className={ledState.out ? 'text-amber-700 dark:text-amber-300' : undefined}>
-              MIDI OUT
-            </span>
-          </div>
-        </div>
+        <MidiActivityIndicators activity={ledState} />
       </div>
 
       {/* Connect Actions */}
@@ -203,23 +167,15 @@ export function MidiConnectionsPanel({
       </div>
 
       <p role="status" className="px-4 text-sm empty:hidden sm:px-5">{connectionFeedback}</p>
-      {setup}
-      <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 px-4 pt-2 sm:px-5">
-        <button type="button" onClick={onOpenData} className="min-h-11 text-sm font-medium underline">Device profiles</button>
-      </div>
-
-      <details className="border-t border-slate-200 p-4 sm:p-5 dark:border-[#1f2636]">
-        <summary className="cursor-pointer text-sm font-semibold">Advanced MIDI routing</summary>
-        <p className="my-2 text-sm text-slate-700 dark:text-slate-300">
-          Inputs receive notes or pedal messages. The output sends MIDI messages to an instrument. Device Audio plays through this device.
-        </p>
-        <div className="grid min-w-0 gap-4 sm:grid-cols-3">
+      <section className="grid gap-3 px-4 py-4 sm:px-5">
+        <h3 className="text-sm font-semibold">MIDI inputs</h3>
+        <div className="grid min-w-0 gap-4 sm:grid-cols-2">
           <div>
             <label
               htmlFor="kb-port"
               className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              Keyboard Input (USB)
+              USB MIDI keyboard
             </label>
             <select
               id="kb-port"
@@ -227,7 +183,7 @@ export function MidiConnectionsPanel({
               onChange={(e) => onUpdatePortRouting({ keyboardInputId: e.target.value })}
               className="min-h-11 min-w-0 w-full max-w-full truncate rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
             >
-              <option value="">None (using Bluetooth BLE)</option>
+              <option value="">No USB keyboard selected</option>
               {midiInputs.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -279,33 +235,20 @@ export function MidiConnectionsPanel({
               )
             )}
           </div>
-
-          <div>
-            <label
-              htmlFor="midi-out-port"
-              className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
-            >
-              Hardware MIDI Output
-            </label>
-            <select
-              id="midi-out-port"
-              value={selectedPorts.outputId}
-              onChange={(e) => onUpdatePortRouting({ outputId: e.target.value })}
-              className="min-h-11 min-w-0 w-full max-w-full truncate rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-sky-500 focus:outline-none dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
-            >
-              <option value="">None (BLE output used if connected)</option>
-              {midiOutputs.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            {preferredPorts.outputName && !selectedPorts.outputId && (
-              <p className="mt-1 break-words text-[11px] text-slate-600 dark:text-slate-400">Saved: {preferredPorts.outputName}</p>
-            )}
-          </div>
         </div>
-      </details>
+        <p role="status" className="text-sm">
+          {keyboardVerified
+            ? 'Keyboard input verified'
+            : activePianoName
+              ? 'Press a key to check your MIDI input.'
+              : 'Connect a MIDI keyboard to verify its input.'}
+        </p>
+        <div className="flex min-w-0 flex-wrap gap-x-4">
+          <button type="button" onClick={onOpenPlay} className="min-h-11 text-sm font-medium underline">Open Play keyboard</button>
+          <button type="button" onClick={onOpenSound} className="min-h-11 text-sm font-medium underline">Sound output and tests</button>
+          <button type="button" onClick={onOpenData} className="min-h-11 text-sm font-medium underline">Device profiles</button>
+        </div>
+      </section>
     </section>
   );
 }

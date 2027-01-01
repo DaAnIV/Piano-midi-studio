@@ -9,6 +9,7 @@ declare global {
   interface Window {
     sendStudioTestMidi(data: number[]): void;
     studioTestOutput: number[][];
+    studioSecondTestOutput: number[][];
   }
 }
 
@@ -60,8 +61,8 @@ async function importScore(page: Page) {
   await expect(page.getByRole('button', { name: 'Jump to measure 1', exact: true })).toBeVisible();
 }
 
-async function mockMidi(page: Page, withOutput = false) {
-  await page.addInitScript((includeOutput) => {
+async function mockMidi(page: Page, withOutput = false, withSecondOutput = false) {
+  await page.addInitScript(({ includeOutput, includeSecondOutput }) => {
     const input = {
       id: 'isolated-keyboard', name: 'Isolated browser piano', state: 'connected',
       onmidimessage: null as ((event: { data: Uint8Array; timeStamp: number }) => void) | null,
@@ -74,14 +75,21 @@ async function mockMidi(page: Page, withOutput = false) {
       id: 'isolated-piano-output', name: input.name, state: 'connected',
       send(data: number[]) { window.studioTestOutput.push([...data]); },
     };
+    window.studioSecondTestOutput = [];
+    const secondOutput = {
+      id: 'isolated-synth-output', name: 'Isolated browser synth', state: 'connected',
+      send(data: number[]) { window.studioSecondTestOutput.push([...data]); },
+    };
+    const outputs = new Map(includeOutput ? [[output.id, output]] : []);
+    if (includeSecondOutput) outputs.set(secondOutput.id, secondOutput);
     Object.defineProperty(navigator, 'requestMIDIAccess', {
       value: async () => ({
         inputs: new Map([[input.id, input]]),
-        outputs: includeOutput ? new Map([[output.id, output]]) : new Map(),
+        outputs,
         onstatechange: null,
       }),
     });
-  }, withOutput);
+  }, { includeOutput: withOutput, includeSecondOutput: withSecondOutput });
 }
 
 async function persistedTakes(page: Page) {
@@ -121,6 +129,95 @@ async function recordTake(page: Page) {
   });
   await page.getByRole('button', { name: 'Stop Rec', exact: true }).click();
 }
+
+test('Settings groups account preferences, connections, and playback', async ({ page }) => {
+  await mockMidi(page, true, true);
+  await page.goto('./#settings');
+  const tabs = page.getByRole('tablist', { name: 'Settings sections' });
+  const general = tabs.getByRole('tab', { name: 'General', exact: true });
+  await expect(general).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('group', { name: 'Color theme' })).toBeVisible();
+  await expect(page.getByText('Google Sync', { exact: true })).toBeVisible();
+  await general.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(tabs.getByRole('tab', { name: 'Connections' })).toBeFocused();
+  await expect(page).toHaveURL(/#settings-connections$/);
+  await page.getByRole('button', { name: 'Device profiles', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Data' })).toBeFocused();
+  await expect(page).toHaveURL(/#settings-general$/);
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'MIDI inputs' })).toBeVisible();
+  await page.goForward();
+  await expect(general).toHaveAttribute('aria-selected', 'true');
+
+  await page.goto('./#settings-sound');
+  await expect(page.getByText(/^No MIDI output connected/)).toBeVisible();
+  await page.getByRole('button', { name: 'Test device audio' }).click();
+  await expect(page.getByText(/^Test note sent to Device Audio/)).toBeVisible();
+  await page.getByRole('button', { name: 'Open Connections' }).click();
+  await expect(tabs.getByRole('tab', { name: 'Connections' })).toBeFocused();
+  await page.getByRole('button', { name: 'Connect USB MIDI', exact: true }).click();
+  await page.getByRole('button', { name: 'Sound output and tests' }).click();
+  await expect(page.getByRole('heading', { name: 'Playback and output' })).toBeFocused();
+
+  const output = page.getByLabel('Hardware MIDI output', { exact: true });
+  await output.selectOption('isolated-synth-output');
+  await expect(page.getByText('Active MIDI output: Isolated browser synth')).toBeVisible();
+  await page.getByRole('button', { name: 'Test selected MIDI output' }).click();
+  await expect(page.getByText(/^Test note sent to Isolated browser synth/)).toBeVisible();
+  await expect.poll(() => page.evaluate(() =>
+    window.studioSecondTestOutput.some(([type, note, velocity]) => type === 0x90 && note === 60 && velocity === 88)
+  )).toBe(true);
+
+  await page.reload();
+  await expect(tabs.getByRole('tab', { name: 'Sound' })).toHaveAttribute('aria-selected', 'true');
+  await tabs.getByRole('tab', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: /^(Connect|Refresh) USB MIDI/ }).click();
+  await page.getByRole('button', { name: 'Sound output and tests' }).click();
+  await expect(output).toHaveValue('isolated-synth-output');
+  await page.goto('./#settings-pedals');
+  await expect(tabs.getByRole('tab', { name: 'Pedals' })).toHaveAttribute('aria-selected', 'true');
+});
+
+test('Play shows and clears live MIDI activity in and out of full screen', async ({ page }, testInfo) => {
+  await mockMidi(page, true, true);
+  await page.goto('./#settings-connections');
+  await page.getByRole('button', { name: 'Connect USB MIDI', exact: true }).click();
+  await page.getByRole('button', { name: 'Sound output and tests' }).click();
+  await page.getByLabel('Hardware MIDI output', { exact: true }).selectOption('isolated-synth-output');
+  await page.getByText('MIDI Out Thru', { exact: true }).click();
+  await expect(page.getByRole('radio', { name: 'MIDI Out Thru', exact: true })).toBeChecked();
+  await page.getByRole('button', { name: 'Back to Play' }).click();
+
+  const activity = page.getByRole('group', { name: 'MIDI activity' });
+  const keys = activity.getByText('Keys In', { exact: true });
+  const pedal = activity.getByText('Pedal In', { exact: true });
+  const out = activity.getByText('MIDI Out', { exact: true });
+  await expect(activity).toBeVisible();
+  await expect(out).toHaveAttribute('data-active', 'false');
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await page.evaluate(() => window.sendStudioTestMidi([0x90, 62, 90]));
+  await expect(keys).toHaveAttribute('data-active', 'true');
+  await expect(out).toHaveAttribute('data-active', 'true');
+  await expect(pedal).toHaveAttribute('data-active', 'false');
+  await page.clock.runFor(150);
+  await expect(keys).toHaveAttribute('data-active', 'false');
+  await expect(out).toHaveAttribute('data-active', 'false');
+
+  await page.evaluate(() => {
+    window.sendStudioTestMidi([0x80, 62, 0]);
+    window.sendStudioTestMidi([0xb0, 64, 127]);
+  });
+  await expect(pedal).toHaveAttribute('data-active', 'true');
+  await page.clock.runFor(150);
+  await expect(pedal).toHaveAttribute('data-active', 'false');
+  await page.clock.resume();
+  await page.getByRole('button', { name: 'Full Screen', exact: true }).click();
+  if (testInfo.project.name === 'phone') await page.setViewportSize({ width: 844, height: 390 });
+  await expect(page.getByRole('dialog', { name: 'Performance' }).getByRole('group', { name: 'MIDI activity' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Exit Full Screen' })).toBeVisible();
+});
 
 test('restores Local Control on suspend and keeps it on in MIDI Out Thru', async ({ page }) => {
   await mockMidi(page, true);
@@ -467,7 +564,7 @@ test('Google Sync retries a committed upload and restores a score in another bro
   }
 
   await mockGoogle(page.context());
-  await page.goto('./#settings-connections');
+  await page.goto('./#settings-general');
   await page.getByText('Google Sync', { exact: true }).click();
   test.skip(await page.getByText('Google Sync hasn’t been configured for this build.').isVisible(), 'Needs a build with a web OAuth client ID.');
   await page.goto('./#train');
@@ -478,7 +575,7 @@ test('Google Sync retries a committed upload and restores a score in another bro
   await expect(form.getByRole('radio', { name: 'Practice source practice.mxl' })).toBeChecked();
   await form.getByRole('button', { name: 'Save piece' }).click();
   await expect(form).toBeHidden();
-  await page.goto('./#settings-connections');
+  await page.goto('./#settings-general');
   const syncPanel = page.locator('details').filter({ has: page.getByText('Google Sync', { exact: true }) });
   if (!(await page.getByRole('button', { name: 'Connect Google account' }).isVisible())) {
     await page.getByText('Google Sync', { exact: true }).click();
@@ -496,7 +593,7 @@ test('Google Sync retries a committed upload and restores a score in another bro
   try {
     await mockGoogle(other);
     const receiving = await other.newPage();
-    await receiving.goto('./#settings-connections');
+    await receiving.goto('./#settings-general');
     await receiving.getByText('Google Sync', { exact: true }).click();
     await receiving.getByRole('checkbox', { name: /include existing/i }).uncheck();
     await receiving.getByRole('button', { name: 'Connect Google account' }).click();
@@ -517,7 +614,7 @@ test('Google Sync retries a committed upload and restores a score in another bro
     await receiving.getByRole('button', { name: 'Jump to measure 1', exact: true }).waitFor();
     await receiving.reload();
     await expect(receiving.getByLabel('Select practice piece').locator('option:checked')).toHaveText(/Browser practice fixture/);
-    await receiving.goto('./#settings-connections');
+    await receiving.goto('./#settings-general');
     await receiving.getByText('Google Sync', { exact: true }).click();
     await expect(receiving.getByRole('button', { name: 'Reconnect' })).toBeEnabled();
     await receiving.getByRole('button', { name: 'Disconnect' }).click();
