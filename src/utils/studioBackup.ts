@@ -141,7 +141,11 @@ const profile: Validator = (value) => matches(value, {
     source: oneOf('piano', 'external'), autoDetected: flag,
     calibration: (range) => object(range) && midi(range.rest) && midi(range.pressed) && range.rest !== range.pressed,
   })),
-}, { pedalDeviceName: text });
+}, {
+  pedalDeviceName: text,
+  timingOffsets: (value) => object(value) && Object.entries(value).every(([key, offset]) =>
+    ['usb', 'bluetooth', 'virtual'].includes(key) && finite(offset) && Math.abs(offset) <= 250),
+});
 
 function validCollection(value: unknown, validator: Validator): boolean {
   if (!Array.isArray(value) || !value.every(validator)) return false;

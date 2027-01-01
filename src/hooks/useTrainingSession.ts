@@ -1,3 +1,4 @@
+import { compensatedInputTimestamp } from '../utils/latencyCalibration';
 import { useScoreLibraryStorage } from './useScoreLibraryStorage';
 import { activeLibraryVersion, libraryScore, metadataForScore } from '../utils/scoreLibraryMetadata';
 import type { ScoreLibraryEntry, ScoreLibraryMetadata } from '../types/scoreLibrary';
@@ -41,6 +42,7 @@ const TEMPO_TIMING_WINDOW_MS = 340;
 
 interface UseTrainingSessionOptions {
   deletions: DeletionQueue;
+  inputTimingGraceMs?: number;
   onPlayAccompanimentNote: (midi: number, velocity: number, durationMs: number, releaseAt?: () => number) => void;
   onRetimingAccompaniment: () => void;
   onPlayMetronomeClick?: (isAccent: boolean) => void;
@@ -112,6 +114,7 @@ function computePracticeScope(piece: TrainingPiece, settings: PracticeSettings) 
 
 export function useTrainingSession({
   deletions: { entries, stage },
+  inputTimingGraceMs = 0,
   onPlayAccompanimentNote,
   onRetimingAccompaniment,
   onPlayMetronomeClick,
@@ -233,6 +236,8 @@ export function useTrainingSession({
     playheadRef.current = playheadBeat;
   }, [playheadBeat]);
   const practiceClockRef = useRef<PracticeClock | null>(null);
+  const timingGrace = useRef(inputTimingGraceMs);
+  timingGrace.current = inputTimingGraceMs;
   const tempoStartBeatRef = useRef(0);
   const playedAccompIdsRef = useRef<Set<string>>(new Set());
   const playedListenIdsRef = useRef<Set<string>>(new Set());
@@ -434,7 +439,7 @@ export function useTrainingSession({
       const status = updated[note.id];
       if (status && status !== 'pending' && status !== 'active') continue;
       const target = clock.deadline(note.startBeat);
-      if (now > target + TEMPO_TIMING_WINDOW_MS) {
+      if (now > target + TEMPO_TIMING_WINDOW_MS + timingGrace.current) {
         updated[note.id] = 'missed';
         changed = true;
         errors.push({
@@ -594,7 +599,7 @@ export function useTrainingSession({
 
         // Give the final target its full late window before grading or wrapping.
         if (currentBeat >= endBeat + 0.5 && !attemptRef.current?.targets.some(
-          (note) => frameNow <= clock.deadline(note.startBeat) + TEMPO_TIMING_WINDOW_MS
+          (note) => frameNow <= clock.deadline(note.startBeat) + TEMPO_TIMING_WINDOW_MS + timingGrace.current
         )) {
           if (settingsRef.current.loopEnabled) {
             prepareNextPass();
@@ -989,7 +994,7 @@ export function useTrainingSession({
 
   // Unified real-time MIDI / Touch key grading callback
   const handlePlayedNote = useCallback(
-    (midi: number, timestamp = performance.now()) => {
+    (midi: number, timestamp = performance.now(), timingOffset = 0) => {
       if (!isPracticingRef.current || pausedAtRef.current !== null) return;
       const s = settingsRef.current;
       const p = pieceRef.current;
@@ -1131,7 +1136,7 @@ export function useTrainingSession({
       }
 
       // === TEMPO MODE ===
-      const now = timestamp;
+      const now = compensatedInputTimestamp(timestamp, timingOffset);
       const clock = practiceClockRef.current;
       if (!clock || now < clock.deadline(tempoStartBeatRef.current) - TEMPO_TIMING_WINDOW_MS) {
         // Still in count-in before beat 1

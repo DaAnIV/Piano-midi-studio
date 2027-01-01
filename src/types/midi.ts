@@ -149,6 +149,7 @@ export interface DeviceProfile {
   id: string;
   deviceName: string;
   pedalDeviceName?: string;
+  timingOffsets?: Partial<Record<'usb' | 'bluetooth' | 'virtual', number>>;
   updatedAt: number;
   settings: StudioSettings;
   pedals: PedalConfig[];

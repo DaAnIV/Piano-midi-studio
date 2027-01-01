@@ -1,3 +1,4 @@
+import { TimingCalibration, type TimingCalibrationProps } from './TimingCalibration';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Cable, Gauge, Monitor, Moon, Sun, Volume2 } from 'lucide-react';
 import type {
@@ -30,6 +31,7 @@ import { SettingsData } from './SettingsData';
 import { SegmentedRadioGroup } from './SegmentedRadioGroup';
 
 interface SettingsViewProps {
+  timingCalibration: TimingCalibrationProps;
   backup: StorageBackupProps;
   activeTab: SettingsTab;
   themePreference: ThemePreference;
@@ -109,6 +111,7 @@ const PANEL_ID_TO_TAB: Record<string, SettingsTab> = {
 };
 
 export function SettingsView({
+  timingCalibration,
   backup,
   activeTab,
   themePreference,
@@ -363,6 +366,7 @@ export function SettingsView({
                 liveMode={settings.liveMode}
                 pedalSourceMode={settings.pedalSourceMode}
                 deliveryMs={keyboardVerified ? keyboardActivity?.deliveryMs ?? null : null}
+                inputCorrectionMs={timingCalibration.device?.offset}
               />
               <MidiMonitor logs={logs} onClearLogs={onClearLogs} />
             </details>
@@ -398,6 +402,12 @@ export function SettingsView({
             onAuditionDeviceAudio={onAuditionDeviceAudio}
             onAuditionMidiOut={onAuditionMidiOut}
           />
+          {activeTab === 'sound' && (
+            <TimingCalibration
+              key={`${timingCalibration.device?.name}:${timingCalibration.device?.transport}:${timingCalibration.device?.portId}`}
+              {...timingCalibration}
+            />
+          )}
         </div>
 
         <div

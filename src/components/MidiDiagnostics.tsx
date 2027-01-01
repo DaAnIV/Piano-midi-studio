@@ -10,9 +10,10 @@ interface MidiDiagnosticsProps {
   liveMode: StudioSettings['liveMode'];
   pedalSourceMode: PedalSourceMode;
   deliveryMs: number | null;
+  inputCorrectionMs?: number;
 }
 
-export function MidiDiagnostics({ inputs, outputs, selection, bluetoothName, liveMode, pedalSourceMode, deliveryMs }: MidiDiagnosticsProps) {
+export function MidiDiagnostics({ inputs, outputs, selection, bluetoothName, liveMode, pedalSourceMode, deliveryMs, inputCorrectionMs }: MidiDiagnosticsProps) {
   const [redact, setRedact] = useState(true);
   const [preview, setPreview] = useState(false);
   const label = (port: MidiPortInfo | undefined, anonymous: string) =>
@@ -47,6 +48,7 @@ export function MidiDiagnostics({ inputs, outputs, selection, bluetoothName, liv
     },
     timing: {
       latestKeyboardEventDeliveryMs: deliveryMs === null ? 'unavailable' : Number(deliveryMs.toFixed(2)),
+      keyboardCorrectionMs: inputCorrectionMs ?? 'unavailable',
       endToEndAudioLatency: 'unavailable',
     },
   }, null, 2);

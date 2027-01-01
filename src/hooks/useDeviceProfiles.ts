@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeviceProfile, PedalConfig, StudioSettings } from '../types/midi';
 import { DEFAULT_PEDALS, isLegacyDefaultTwoPedals } from './useDualPedals';
+import { clampLatencyOffset } from '../utils/latencyCalibration';
 import type { PendingDeletion } from './useDeletionQueue';
 
 const STORAGE_PROFILES_KEY = 'concert_midi_studio_profiles_v1';
@@ -100,11 +101,27 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
 
       setProfileMap((prev) => ({
         ...prev,
-        [id]: entry,
+        [id]: { ...entry, timingOffsets: prev[id]?.timingOffsets },
       }));
     },
     []
   );
+
+  const setTimingOffset = useCallback((deviceName: string, transport: 'usb' | 'bluetooth' | 'virtual', offset?: number) => {
+    const id = normalizeDeviceProfileId(deviceName);
+    const current = profileMapRef.current;
+    const profile = current[id];
+    if (!profile || hiddenRef.current.has(id)) return false;
+    const timingOffsets = { ...profile.timingOffsets };
+    if (offset === undefined) delete timingOffsets[transport];
+    else timingOffsets[transport] = clampLatencyOffset(offset);
+    const next = { ...current, [id]: { ...profile, timingOffsets, updatedAt: Date.now() } };
+    try { localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(next)); }
+    catch { return false; }
+    profileMapRef.current = next;
+    setProfileMap(next);
+    return true;
+  }, []);
 
   const discardProfile = useCallback((id: string, updatedAt: number) => {
     const current = profileMapRef.current;
@@ -141,6 +158,7 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
     getProfileByName,
     getProfileById,
     saveProfile,
+    setTimingOffset,
     discardProfile,
     importProfiles,
   };

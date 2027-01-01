@@ -1,3 +1,4 @@
+import { LATENCY_TAP_EVENT, type LatencyDevice, type LatencyTap } from './utils/latencyCalibration';
 import { STAND_MIDI_NOTE, type StandMidiNote } from './utils/standFollow';
 import { STAND_MIDI_CONTROL, type StandMidiControl } from './utils/standPageTurns';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -13,7 +14,7 @@ const TrainingView = lazy(() =>
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
-import { useDeviceProfiles } from './hooks/useDeviceProfiles';
+import { normalizeDeviceProfileId, useDeviceProfiles } from './hooks/useDeviceProfiles';
 import { useStudioDeviceProfile } from './hooks/useStudioDeviceProfile';
 import {
   doesPedalMatchIncoming,
@@ -352,14 +353,27 @@ export default function App() {
   });
 
   // Derive real connected piano (keyboard + built-in pedal) & separate external pedal interface names
-  const usbKeyboardName =
-    midi.midiInputs.find((i) => i.id === midi.selectedPorts.keyboardInputId)?.name ?? null;
+  const usbKeyboardPort = midi.midiInputs.find(port => port.id === midi.selectedPorts.keyboardInputId);
+  const usbKeyboardName = usbKeyboardPort?.name ?? null;
   const usbPedalName =
     midi.midiInputs.find((i) => i.id === midi.selectedPorts.pedalInputId)?.name ?? null;
   const activePianoName =
     (midi.bleConnected ? midi.bleDeviceName ?? 'Bluetooth MIDI' : null) ?? usbKeyboardName;
   const externalPedalDeviceName = usbPedalName;
   const activeProfileDeviceName = activePianoName ?? externalPedalDeviceName;
+  const calibrationPort = midi.bleConnected
+    ? { name: midi.bleDeviceName ?? 'Bluetooth MIDI', transport: 'bluetooth' as const, portId: null }
+    : usbKeyboardPort
+      ? { name: usbKeyboardPort.name, transport: usbKeyboardPort.transport ?? 'usb', portId: usbKeyboardPort.id }
+      : null;
+  const timingDevice: LatencyDevice | null = calibrationPort ? {
+    ...calibrationPort,
+    offset: deviceProfiles.profiles.find(profile => profile.id === normalizeDeviceProfileId(calibrationPort.name))
+      ?.timingOffsets?.[calibrationPort.transport],
+  } : null;
+  const usbTimingOffset = usbKeyboardPort ? deviceProfiles.profiles.find(profile =>
+    profile.id === normalizeDeviceProfileId(usbKeyboardPort.name))?.timingOffsets?.[usbKeyboardPort.transport ?? 'usb'] : undefined;
+
 
   const { loadProfile: handleLoadDeviceProfile, preserveProfilesOnReset } = useStudioDeviceProfile({
     pianoName: activePianoName,
@@ -376,7 +390,7 @@ export default function App() {
 
   // Forward-declared ref for recorder event capture & training grader
   const recordEventRef = useRef<(status: number, d1: number, d2: number, timestamp?: number) => void>(() => {});
-  const trainingNoteHandlerRef = useRef<(midi: number, timestamp?: number) => void>(() => {});
+  const trainingNoteHandlerRef = useRef<(midi: number, timestamp?: number, timingOffset?: number) => void>(() => {});
   const activeHardwareNoteMapRef = useRef<Map<string, number>>(new Map());
   const activeTrainingDeviceNotesRef = useRef<Set<number>>(new Set());
   const activeTrainingMidiOutNotesRef = useRef<Set<number>>(new Set());
@@ -545,6 +559,7 @@ export default function App() {
   // 5b. Dedicated Piano Training & Error Tracking Hook
   const training = useTrainingSession({
     deletions: deletionQueue,
+    inputTimingGraceMs: Math.max(0, timingDevice?.offset ?? 0, usbTimingOffset ?? 0),
     onPlayAccompanimentNote: handlePlayAccompanimentNote,
     onRetimingAccompaniment: retimeAccompaniment,
     onPlayMetronomeClick: audio.playMetronomeClick,
@@ -600,7 +615,7 @@ export default function App() {
     visualNoteOff, visualNoteOn, visualSetDamper, visualSetSostenuto]);
 
   const dispatchNote = useCallback(
-    (note: number, velocity: number, skipRecord = false, fromHardwarePiano = false, timestamp?: number) => {
+    (note: number, velocity: number, skipRecord = false, fromHardwarePiano = false, timestamp?: number, timingOffset = 0) => {
       const clampedNote = Math.max(21, Math.min(108, note));
       const mode = settingsRef.current.liveMode;
       const useHandoff = shouldUseSamePianoHandoff({
@@ -637,7 +652,7 @@ export default function App() {
         if (!skipRecord) {
           recordEventRef.current(0x90, clampedNote, velocity, timestamp);
           if (activeViewRef.current === 'train') {
-            trainingNoteHandlerRef.current(clampedNote, timestamp);
+            trainingNoteHandlerRef.current(clampedNote, timestamp, timingOffset);
           }
         }
       } else {
@@ -839,7 +854,15 @@ export default function App() {
               detail: { key: noteKey, pitch: transposed, pressed: true, timestamp: packet.timestamp },
             }));
           }
-          dispatchNote(transposed, shapedVel, false, isFromPianoPort, packet.timestamp);
+          if (activeViewRef.current === 'settings' && isFromPianoPort) {
+            document.dispatchEvent(new CustomEvent<LatencyTap>(LATENCY_TAP_EVENT, {
+              detail: { portId: packet.portId, timestamp: packet.timestamp },
+            }));
+          }
+          const timingOffset = !isFromPianoPort ? 0
+            : packet.portId.startsWith('ble:') ? (timingDevice?.offset ?? 0)
+            : packet.portId === usbKeyboardPort?.id ? (usbTimingOffset ?? 0) : 0;
+          dispatchNote(transposed, shapedVel, false, isFromPianoPort, packet.timestamp, timingOffset);
           midi.appendLog(source, describeMidiMessage([status, transposed, shapedVel]));
         } else {
           const latched =
@@ -956,7 +979,7 @@ export default function App() {
         }
       }
     };
-  }, [dispatchNote, dispatchPedalFunction, dualPedals, midi, showToast, updateSettings]);
+  }, [dispatchNote, dispatchPedalFunction, dualPedals, midi, showToast, timingDevice, updateSettings, usbKeyboardPort?.id, usbTimingOffset]);
 
   const handleVirtualPedalChange = useCallback(
     (id: PedalId, rawValue: number) => {
@@ -1505,6 +1528,12 @@ export default function App() {
             }
           >
             <SettingsView
+              timingCalibration={{
+                device: timingDevice,
+                enableAudio: audio.ensureAudioReady,
+                click: audio.playMetronomeClick,
+                save: (device, offset) => deviceProfiles.setTimingOffset(device.name, device.transport, offset),
+              }}
               backup={{
                 data: {
                   takes: recorder.takes, scores: training.backupScores,
