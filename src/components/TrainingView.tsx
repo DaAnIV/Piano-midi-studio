@@ -45,12 +45,17 @@ import { MusicStand, type MusicStandProps } from './MusicStand';
 import type { TurnDirection } from '../utils/standPageTurns';
 import { measureTiming } from '../utils/scoreTimeline';
 import { useStandFollow } from '../hooks/useStandFollow';
+import { useStandInk, type StandInkStore } from '../hooks/useStandInk';
+import { referenceDocumentId } from '../types/standInk';
+import { StandInkControls } from './StandInkControls';
+import { StandInkLayer } from './StandInkLayer';
 import { PianoRoll } from './PianoRoll';
 import { TrainingReportPanel } from './TrainingReportPanel';
 
 type StandDocument = 'score' | 'reference';
 
 interface TrainingViewProps {
+  annotationStorage: StandInkStore;
   hasStandMidi: boolean;
   hasStandKeyboard: boolean;
   standMetronome: NonNullable<MusicStandProps['metronome']>;
@@ -124,6 +129,7 @@ const noGradeStatuses: Record<string, NoteGradeStatus> = {};
 const noGradeTargets = new Set<string>();
 
 export function TrainingView({
+  annotationStorage,
   hasStandMidi,
   hasStandKeyboard,
   standMetronome,
@@ -190,6 +196,8 @@ export function TrainingView({
   const [standZoom, setStandZoom] = useState(1);
   const [standNextAvailable, setStandNextAvailable] = useState(false);
   const [autoFollow, setAutoFollow] = useState(false);
+  const [referenceInkId, setReferenceInkId] = useState('');
+  const ink = useStandInk(annotationStorage, stand === 'reference' ? referenceInkId : activePiece.id);
   const [showKeyboard, setShowKeyboard] = useState(true);
   const standReader = useRef<StandScoreReader | null>(null);
   const standTrigger = useRef<HTMLButtonElement>(null);
@@ -198,7 +206,7 @@ export function TrainingView({
   const standTransport = useRef({ isPracticing, isPlayingPiece, activeMeasure, navigation });
   standTransport.current = { isPracticing, isPlayingPiece, activeMeasure, navigation };
   const canFollow = stand === 'score' && hasStandKeyboard && activePiece.notes.length > 0;
-  const following = canFollow && autoFollow;
+  const following = canFollow && autoFollow && !ink.editing;
   const standFollow = useStandFollow({
     enabled: following,
     piece: activePiece,
@@ -271,6 +279,7 @@ export function TrainingView({
     }
     setStand(null);
     setAutoFollow(false);
+    ink.setEditing(false);
     requestAnimationFrame(() => standTrigger.current?.focus());
   }
 
@@ -424,6 +433,7 @@ export function TrainingView({
     setShowReferenceSheet(false);
     setReferenceSheetUrl(null);
     setReferenceSheetLabel('');
+    setReferenceInkId('');
     destroyActivePdfDoc();
   };
 
@@ -536,8 +546,12 @@ export function TrainingView({
         const loaded = await loadPdfDocument(file);
         let page1;
         try {
-          page1 = await renderPdfPageHighRes(loaded.handle.doc, 1);
+          const [rendered, annotationId] = await Promise.all([
+            renderPdfPageHighRes(loaded.handle.doc, 1), referenceDocumentId(file),
+          ]);
+          page1 = rendered;
           await saveCopy(file);
+          setReferenceInkId(annotationId);
         } catch (error) {
           void loaded.handle.destroy();
           throw error;
@@ -566,8 +580,9 @@ export function TrainingView({
       ) {
         setIsLoadingFile(true);
         setLoadStatus('Opening sheet image on reference stand…');
-        const dataUrl = await readFileAsDataUrl(file);
+        const [dataUrl, annotationId] = await Promise.all([readFileAsDataUrl(file), referenceDocumentId(file)]);
         await saveCopy(file);
+        setReferenceInkId(annotationId);
         destroyActivePdfDoc();
         setReferenceSheetUrl(dataUrl);
         setReferenceSheetLabel(file.name);
@@ -651,6 +666,7 @@ export function TrainingView({
   const staff = (
       <GrandStaffView
         reading={standSheet}
+        standInk={standSheet ? ink : undefined}
         piece={activePiece}
         compactPractice={compactPractice}
         theme={theme}
@@ -713,6 +729,7 @@ export function TrainingView({
     const previous = readingReference ? pdfPageNumber > 1 : standMeasure > 1;
     const next = readingReference ? pdfPageNumber < pdfPageCount : standNextAvailable;
     const turn = (direction: TurnDirection) => {
+      if (ink.drawing.current) return;
       if ((direction < 0 && !previous) || (direction > 0 && !next)) return;
       if (readingReference) {
         if (!isTurningPdfPage) void handleTurnPdfPage(pdfPageNumber + direction);
@@ -726,17 +743,22 @@ export function TrainingView({
         position={readingReference ? `Page ${pdfPageNumber} of ${pdfPageCount}` : `Measure ${standMeasure} of ${activePiece.totalMeasures}`}
         referencePage={readingReference ? pdfPageNumber : undefined}
         zoom={standZoom}
-        onZoom={setStandZoom}
+        onZoom={zoom => { if (!ink.drawing.current) setStandZoom(zoom); }}
         canTurn={{ previous: previous && !isTurningPdfPage, next: next && !isTurningPdfPage }}
         hasTurns={hasTurns}
         hasMidiInput={hasStandMidi}
         onTurn={turn}
-        onExit={() => leaveStand()}
+
+        onExit={() => { if (!ink.drawing.current) leaveStand(); }}
+        drawMode={ink.editing}
+        onToggleInk={ink.toggleEditing}
+        drawing={ink.drawing}
         follow={{
           enabled: following,
-          available: canFollow,
+          available: canFollow && !ink.editing,
           onToggle: setAutoFollow,
-          status: readingReference ? 'Auto Follow requires a score with notes.'
+          status: ink.editing ? 'Auto Follow is paused during annotation editing.'
+            : readingReference ? 'Auto Follow requires a score with notes.'
             : !hasStandKeyboard ? 'Connect a MIDI keyboard to follow your playing.'
             : !activePiece.notes.length ? 'There are no notes to follow in this score.'
             : !following ? ''
@@ -745,11 +767,17 @@ export function TrainingView({
             : standFollow.status === 'following' ? 'Following MIDI' : 'Play from the selected measure.',
         }}
         metronome={readingReference ? undefined : standMetronome}
-        secondaryActions={readingReference && (
-          <button type="button" className="min-h-11 text-left underline" onClick={() => leaveStand(true)}>
-            Use beside current score
-          </button>
-        )}
+        secondaryActions={
+          <>
+            <StandInkControls ink={ink} missing={readingReference ? 0 : ink.strokes.filter(stroke =>
+              stroke.anchor.kind === 'measure' && stroke.anchor.number > activePiece.totalMeasures).length} />
+            {readingReference && (
+              <button type="button" className="min-h-11 text-left underline" onClick={() => leaveStand(true)}>
+                Use beside current score
+              </button>
+            )}
+          </>
+        }
       >
         {readingReference ? (
           <div aria-label="Original uploaded sheet reference view" className="h-full">
@@ -757,11 +785,13 @@ export function TrainingView({
             {isTurningPdfPage && <span role="status" className="sr-only">Rendering page…</span>}
             {uploadError && <p role="alert" className="text-rose-700 dark:text-rose-300">{uploadError}</p>}
             {referenceSheetUrl && (
-              <img src={referenceSheetUrl} alt={referenceSheetLabel}
-                style={{ width: `${standZoom * 100}%` }}
-                className="mx-auto block max-w-none select-none object-contain"
-                draggable={false}
-              />
+              <div className="relative mx-auto" style={{ width: `${standZoom * 100}%` }}>
+                <img src={referenceSheetUrl} alt={referenceSheetLabel}
+                  className="block w-full select-none object-contain"
+                  draggable={false}
+                />
+                <StandInkLayer key={pdfPageNumber} ink={ink} anchor={{ kind: 'page', number: pdfPageNumber }} />
+              </div>
             )}
           </div>
         ) : staff}

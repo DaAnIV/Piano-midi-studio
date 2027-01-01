@@ -29,7 +29,8 @@ import type { MidiInputPacket } from './platform/midiProvider';
 import { isIosShell } from './platform/capacitorEnvironment';
 import { MidiVoiceOwners } from './services/midiVoiceOwners';
 import { StorageWarning } from './components/StorageWarning';
-import type { useStoredCollection } from './hooks/useStoredCollection';
+import type { StandStroke } from './types/standInk';
+import { useStoredCollection } from './hooks/useStoredCollection';
 import { useRecorder } from './hooks/useRecorder';
 import { useTrainingSession } from './hooks/useTrainingSession';
 import { useVisualKeyboard } from './hooks/useVisualKeyboard';
@@ -325,6 +326,8 @@ export default function App() {
   const dualPedals = useDualPedals(showToast);
 
   // 3. Per-Device Saved Profiles Hook
+  const annotationStorage = useStoredCollection<StandStroke>('stand_annotations_v1', 'concert_midi_studio_stand_annotations_v1');
+  const editAnnotations = annotationStorage.edit;
   const deletionQueue = useDeletionQueue(showToast);
   const deviceProfiles = useDeviceProfiles(deletionQueue.entries);
 
@@ -782,7 +785,9 @@ export default function App() {
           discardTake(entry.id, finish);
           break;
         case 'score':
-          discardPiece(entry.id, finish);
+          discardPiece(entry.id, () => {
+            void editAnnotations(strokes => strokes.filter(stroke => stroke.documentId !== entry.id), finish);
+          });
           break;
         case 'history':
           discardRuns(entry.runIds, finish);
@@ -793,7 +798,7 @@ export default function App() {
           break;
       }
     });
-  }, [discardPiece, discardProfile, discardRuns, discardTake, expireDeletions, showToast]);
+  }, [discardPiece, discardProfile, discardRuns, discardTake, editAnnotations, expireDeletions, showToast]);
 
   useEffect(() => {
     recordEventRef.current = recorder.recordEventIfActive;
@@ -1277,15 +1282,18 @@ export default function App() {
             recorder.storage.error && 'recordings',
             training.pieceStorage.error && 'scores',
             training.historyStorage.error && 'practice history',
+            annotationStorage.error && 'stand annotations',
           ].filter((label): label is string => Boolean(label))}
           retry={() => {
             if (recorder.storage.error) void recorder.storage.retry();
             if (training.pieceStorage.error) void training.pieceStorage.retry();
             if (training.historyStorage.error) void training.historyStorage.retry();
+            if (annotationStorage.error) void annotationStorage.retry();
           }}
           takes={recorder.takes}
           scores={training.pieceStorage.items}
           history={training.historyStorage.items}
+          annotations={annotationStorage.items}
         />
         {activeView === 'play' ? (
           <PlayView
@@ -1373,6 +1381,7 @@ export default function App() {
             }
           >
             <TrainingView
+              annotationStorage={annotationStorage}
               hasStandMidi={midi.bleConnected || midi.midiInputs.length > 0}
               hasStandKeyboard={Boolean(midi.bleConnected || midi.selectedPorts.keyboardInputId)}
               standMetronome={{
@@ -1471,13 +1480,14 @@ export default function App() {
               backup={{
                 data: {
                   takes: recorder.takes, scores: training.backupScores,
-                  history: training.history, profiles: deviceProfiles.profiles,
+                  history: training.history, profiles: deviceProfiles.profiles, annotations: annotationStorage.items,
                 },
                 existing: {
                   takes: recorder.storage.items,
                   scores: [...training.pieceStorage.items, ...training.pieces.filter((piece) => piece.sourceType === 'builtin')],
                   history: training.historyStorage.items,
                   profiles: deviceProfiles.storedProfiles,
+                  annotations: annotationStorage.items,
                 },
                 restore: async (data, originals) => {
                   const { restoreStudioBackup } = await import('./utils/studioBackup');
@@ -1486,6 +1496,7 @@ export default function App() {
                     scores: (scores) => restoreCollection(training.pieceStorage, scores),
                     history: (history) => restoreCollection(training.historyStorage, history),
                     profiles: deviceProfiles.importProfiles,
+                    annotations: (strokes) => restoreCollection(annotationStorage, strokes),
                   });
                 },
               }}

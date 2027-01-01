@@ -1,3 +1,5 @@
+import { StandInkLayer } from './StandInkLayer';
+import type { StandInk } from '../hooks/useStandInk';
 import { PracticeToolbar } from './PracticeToolbar';
 import type { RefObject } from 'react';
 import type { TurnDirection } from '../utils/standPageTurns';
@@ -59,6 +61,7 @@ export interface StandScoreReader {
 }
 
 interface GrandStaffViewProps {
+  standInk?: StandInk;
   reading?: {
     zoom: number;
     reader: RefObject<StandScoreReader | null>;
@@ -218,6 +221,7 @@ function styleVexFlowNoteGroup(
 }
 
 export function GrandStaffView({
+  standInk,
   reading,
   piece,
   compactPractice,
@@ -1936,13 +1940,26 @@ export function GrandStaffView({
           className={`relative ${layoutMode === 'strip' ? 'w-max min-w-full' : 'w-full'} ${
             pickingSectionStep ? 'cursor-crosshair' : !isEditMode ? 'cursor-pointer' : ''
           }`}
-          onClick={handleOsmdClick}
+          onClick={standInk?.editing ? undefined : handleOsmdClick}
         >
           {/* OSMD Target Mount */}
           <div
             ref={osmdHostRef}
             className={`osmd-engraved-host select-none ${isLoadingScore ? 'opacity-0' : 'opacity-100 transition-opacity duration-150'}`}
           />
+
+          {standInk?.visible && !isLoadingScore && measureBoxes
+            .filter(box => standInk.editing || standInk.strokes.some(stroke =>
+              stroke.anchor.kind === 'measure' && stroke.anchor.number === box.measureNum))
+            .map(box => (
+              <div
+                key={box.measureNum}
+                className={`absolute ${standInk.editing ? '' : 'pointer-events-none'}`}
+                style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
+              >
+                <StandInkLayer ink={standInk} anchor={{ kind: 'measure', number: box.measureNum }} />
+              </div>
+            ))}
 
           {/* 1. Active A–B Section Highlight Bands */}
           {!isLoadingScore &&

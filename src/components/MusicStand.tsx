@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { keepScreenAwake, platformCapabilities } from '../platform/capacitorEnvironment';
 import { startMetronome } from '../utils/metronome';
 import { isStandPedalMatch, STAND_MIDI_CONTROL, type StandMidiControl, type StandPedalBinding, type TurnDirection } from '../utils/standPageTurns';
@@ -28,6 +28,9 @@ export interface MusicStandProps {
   hasMidiInput: boolean;
   onTurn: (direction: TurnDirection) => void;
   onExit: () => void;
+  drawMode?: boolean;
+  onToggleInk?: () => void;
+  drawing?: RefObject<boolean>;
   follow?: { enabled: boolean; available: boolean; onToggle: (value: boolean) => void; status: string };
   secondaryActions?: ReactNode;
   metronome?: { bpm: number; meter: number; enableAudio: () => void; click: Parameters<typeof startMetronome>[2] };
@@ -36,7 +39,7 @@ export interface MusicStandProps {
 
 export function MusicStand({
   title, position, referencePage, zoom, onZoom, canTurn, hasTurns, hasMidiInput, onTurn, onExit,
-  follow, secondaryActions, metronome, children,
+  drawMode, onToggleInk, drawing, follow, secondaryActions, metronome, children,
 }: MusicStandProps) {
   const root = useRef<HTMLElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
@@ -116,7 +119,7 @@ export function MusicStand({
   useEffect(() => {
     function key(event: KeyboardEvent) {
       const target = event.target;
-      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
+      if (drawing?.current || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
           (target instanceof Element && target.closest('input, select, textarea, [contenteditable=true], dialog'))) return;
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -140,7 +143,7 @@ export function MusicStand({
     }
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
-  }, [chrome, expanded, hasTurns, onExit, onTurn]);
+  }, [chrome, drawing, expanded, hasTurns, onExit, onTurn]);
 
   useEffect(() => {
     if (!keepAwake) return;
@@ -262,7 +265,7 @@ export function MusicStand({
         className="studio-scroll min-h-0 min-w-0 flex-1 overflow-auto px-2 py-16 [touch-action:pan-y_pinch-zoom] sm:px-4"
         onBlur={reveal}
         onPointerDown={(event) => {
-          if (event.pointerType !== 'touch') return;
+          if (drawing?.current || event.pointerType !== 'touch') return;
           pointers.current.add(event.pointerId);
           swipe.current = pointers.current.size === 1
             ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null;
@@ -271,7 +274,7 @@ export function MusicStand({
           pointers.current.delete(event.pointerId);
           const start = swipe.current;
           swipe.current = null;
-          if (!start || start.id !== event.pointerId) return;
+          if (drawing?.current || !start || start.id !== event.pointerId) return;
           const x = event.clientX - start.x;
           const y = event.clientY - start.y;
           if (Math.abs(x) >= 45 && Math.abs(x) > Math.abs(y) * 1.5 &&
@@ -308,6 +311,11 @@ export function MusicStand({
           </label>
         )}
         {follow?.enabled && follow.status && <span role="status" className="text-xs">{follow.status}</span>}
+        {onToggleInk && (
+          <button type="button" className={control} aria-pressed={drawMode} onClick={onToggleInk}>
+            {drawMode ? 'Done editing' : 'Edit annotations'}
+          </button>
+        )}
         <details className="relative">
           <summary className={`${control} cursor-pointer py-2.5`}>Stand options</summary>
           <div className="absolute right-0 bottom-full z-30 grid max-h-[42dvh] w-60 gap-2 overflow-auto rounded-lg border border-slate-300 bg-white p-3 text-sm shadow-md dark:border-slate-600 dark:bg-[#11151e]">

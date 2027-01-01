@@ -19,6 +19,7 @@ const collections = [
   ['scores', 'Scores'],
   ['history', 'Practice runs'],
   ['profiles', 'Device profiles'],
+  ['annotations', 'Stand annotations'],
 ] as const;
 
 function megabytes(bytes: number) {
@@ -84,7 +85,7 @@ export function StorageBackupPanel({ data, existing, restore }: StorageBackupPro
   }
 
   const additions = backup ? additionsForBackup(existing, backup, profilesOnly) : null;
-  const hasAdditions = additions && collections.some(([key]) => additions[key].length > 0);
+  const hasAdditions = additions && collections.some(([key]) => (additions[key]?.length ?? 0) > 0);
 
   async function restoreData() {
     if (!backup || !additions || !hasAdditions) return;
@@ -166,8 +167,8 @@ export function StorageBackupPanel({ data, existing, restore }: StorageBackupPro
                 {collections.filter(([key]) => !profilesOnly || key === 'profiles').map(([key, label]) => (
                   <tr key={key} className="border-t border-slate-200 dark:border-slate-700">
                     <th scope="row" className="py-1.5 font-medium">{label}</th>
-                    <td>{additions[key].length}</td>
-                    <td>{backup[key].length - additions[key].length}</td>
+                    <td>{(additions[key]?.length ?? 0)}</td>
+                    <td>{(backup[key]?.length ?? 0) - (additions[key]?.length ?? 0)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,3 +1,4 @@
+import type { StandStroke } from '../types/standInk';
 import type { RecordingTake } from '../types/midi';
 import type { PracticeRunRecord, TrainingPiece } from '../types/training';
 
@@ -7,11 +8,12 @@ interface StorageWarningProps {
   takes: RecordingTake[];
   scores: TrainingPiece[];
   history: PracticeRunRecord[];
+  annotations?: StandStroke[];
 }
 
-async function downloadRecovery({ takes, scores, history }: StorageWarningProps) {
+async function downloadRecovery({ takes, scores, history, annotations }: StorageWarningProps) {
   const { createStudioBackup, downloadStudioBackup } = await import('../utils/studioBackup');
-  const backup = await createStudioBackup({ takes, scores, history, profiles: [] }, 'library');
+  const backup = await createStudioBackup({ takes, scores, history, profiles: [], annotations }, 'library');
   downloadStudioBackup(backup, 'concert-midi-studio-recovery.json');
 }
 
