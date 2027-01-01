@@ -110,10 +110,54 @@ jobs:
           name: concert-midi-studio-android-debug-${{ github.sha }}
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+      - name: Sign and verify the Android release APK
+        id: sign-release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_CERT_SHA256: 41f3d033e995a8d9cd289355efad6b55a77aa258f136a0b4f32f1c77f14e0364
+        run: |
+          set -u
+          if [[ -z "$ANDROID_RELEASE_KEYSTORE_BASE64" && -z "$ANDROID_RELEASE_KEYSTORE_PASSWORD" ]]; then
+            echo '::warning::Android release APK was not published. Configure both Android release signing secrets.'
+            exit 0
+          fi
+          if [[ -z "$ANDROID_RELEASE_KEYSTORE_BASE64" || -z "$ANDROID_RELEASE_KEYSTORE_PASSWORD" ]]; then
+            echo '::error::Android release signing requires both repository secrets.'
+            exit 1
+          fi
+
+          umask 077
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/android-signing.XXXXXX")"
+          trap 'rm -rf "$signing_dir"' EXIT
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$signing_dir/release.p12"
+          unset ANDROID_RELEASE_KEYSTORE_BASE64
+
+          tools_dir="$ANDROID_HOME/build-tools/35.0.0"
+          unsigned_apk="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          signed_apk="$RUNNER_TEMP/app-release.apk"
+          "$tools_dir/zipalign" -P 16 -f 4 "$unsigned_apk" "$signing_dir/aligned.apk"
+          "$tools_dir/apksigner" sign --ks "$signing_dir/release.p12" --ks-type PKCS12 \
+            --ks-key-alias concert-midi-studio-release --ks-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD --out "$signed_apk" "$signing_dir/aligned.apk"
+          unset ANDROID_RELEASE_KEYSTORE_PASSWORD
+
+          "$tools_dir/zipalign" -c -P 16 4 "$signed_apk"
+          certificates="$("$tools_dir/apksigner" verify --verbose --print-certs "$signed_apk")"
+          printf '%s\n' "$certificates"
+          certificate_sha256="$(awk -F ': ' '/^Signer #1 certificate SHA-256 digest:/ { print $2 }' <<< "$certificates")"
+          if [[ "$certificate_sha256" != "$RELEASE_CERT_SHA256" ]]; then
+            echo '::error::The Android release certificate does not match the dedicated app signing key.'
+            exit 1
+          fi
+          echo 'signed=true' >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
+        if: steps.sign-release.outputs.signed == 'true'
         with:
-          name: concert-midi-studio-android-release-unsigned-${{ github.sha }}
-          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          name: concert-midi-studio-android-release-signed-${{ github.sha }}
+          path: ${{ runner.temp }}/app-release.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: always()

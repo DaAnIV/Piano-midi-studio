@@ -54,12 +54,14 @@ The [validation workflow](.github/workflows/mobile-build.yml) builds the web bun
 | Artifact name prefix | Package |
 | --- | --- |
 | `concert-midi-studio-android-debug` | Debug APK for an Android tablet or emulator |
-| `concert-midi-studio-android-release-unsigned` | Release APK for Android devices, ready for signing |
+| `concert-midi-studio-android-release-signed` | Signed release APK for Android devices |
 | `concert-midi-studio-ios-simulator` | Debug `App.app` ZIP for iOS Simulator |
 | `concert-midi-studio-ios-simulator-release` | Release `App.app` ZIP for iOS Simulator |
 | `concert-midi-studio-ios-device-release-unsigned` | Release `.xcarchive` ZIP for iPhone and iPad, ready for signing and export in Xcode |
 
-The device Release builds require signing before installation on physical hardware. The debug APK and both Simulator ZIPs can be installed directly on their respective test targets.
+The Android APKs and both Simulator ZIPs can be installed directly on their respective test targets. Sign and export the iOS device archive in Xcode before installing it on an iPhone or iPad.
+
+Android release signing runs on `main` when the repository has Actions secrets `ANDROID_RELEASE_KEYSTORE_BASE64` (the Base64-encoded PKCS#12 keystore) and `ANDROID_RELEASE_KEYSTORE_PASSWORD` (the keystore and key password). CI uses alias `concert-midi-studio-release` and checks the certificate fingerprint before uploading the APK. Keep a secure backup of the dedicated key and password so future releases can update existing installs.
 
 For local builds, install the pinned Node and Bun versions from the workflow, then run `bun install --frozen-lockfile` and `bun run build` from the repository root.
 
