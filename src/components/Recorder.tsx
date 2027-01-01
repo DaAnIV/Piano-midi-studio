@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -36,6 +36,7 @@ interface RecorderProps {
   onDeleteTake: (id: string) => void;
   onRenameTake: (id: string, name: string) => void;
   onDownloadMidi: (take: RecordingTake) => void;
+  onRenderWav: (take: RecordingTake, signal: AbortSignal, progress: (value: number) => void) => Promise<Blob>;
 }
 
 export function RecordToggle({
@@ -85,12 +86,44 @@ export function Recorder({
   onDeleteTake,
   onRenameTake,
   onDownloadMidi,
+  onRenderWav,
 }: RecorderProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
 
   const selectedTake =
     takes.find((t) => t.id === selectedTakeId) ?? takes[0] ?? null;
+
+  const exportController = useRef<AbortController | null>(null);
+  const [wavStatus, setWavStatus] = useState('');
+  const [wavProgress, setWavProgress] = useState<number | null>(null);
+
+  useEffect(() => () => exportController.current?.abort(), []);
+
+  async function exportWav(take: RecordingTake) {
+    if (exportController.current) return;
+    const controller = new AbortController();
+    exportController.current = controller;
+    setWavStatus('');
+    setWavProgress(0);
+    try {
+      const wav = await onRenderWav(take, controller.signal, setWavProgress);
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(wav);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${take.name.replace(/[^\p{L}\p{N}._ -]+/gu, '-').trim() || 'Studio take'}.wav`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setWavStatus('WAV downloaded.');
+    } catch (error) {
+      setWavStatus(controller.signal.aborted ? 'WAV export canceled.'
+        : error instanceof Error ? error.message : 'Could not render this take as WAV.');
+    } finally {
+      exportController.current = null;
+      setWavProgress(null);
+    }
+  }
 
   const scrubTargetTake = activePlaybackTake ?? selectedTake;
   const scrubDurationMs = isPlaying
@@ -287,6 +320,27 @@ export function Recorder({
         </details>
       )}
 
+      {(selectedTake || wavProgress !== null || wavStatus) && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          {wavProgress === null && selectedTake && (
+            <button type="button" onClick={() => void exportWav(selectedTake)}
+              className="min-h-11 rounded-lg border border-slate-300 px-3 font-semibold dark:border-slate-600">
+              Download WAV
+            </button>
+          )}
+          {wavProgress !== null && (
+            <>
+              <progress aria-label="Rendering WAV" className="max-w-40" value={wavProgress} max={100} />
+              <button type="button" onClick={() => exportController.current?.abort()}
+                className="min-h-11 rounded-lg border border-slate-300 px-3 dark:border-slate-600">
+                Cancel WAV export
+              </button>
+            </>
+          )}
+          <p role="status" className="empty:hidden">{wavStatus}</p>
+        </div>
+      )}
+
       {/* Inline Collapsible Saved Takes Drawer (native details keeps take names searchable) */}
       <details className="group mt-3.5 border-t border-slate-200 pt-3 dark:border-[#1f2636]">
         <summary className="flex min-h-[38px] cursor-pointer list-none items-center justify-between text-xs font-semibold text-slate-700 hover:text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 dark:text-slate-300 dark:hover:text-white [&::-webkit-details-marker]:hidden">
@@ -298,7 +352,7 @@ export function Recorder({
             Saved Takes ({takes.length})
           </span>
           <span className="font-mono text-[11px] font-normal text-slate-500 dark:text-slate-400">
-            Local · .mid export
+            Local · MIDI and WAV export
           </span>
         </summary>
         <button

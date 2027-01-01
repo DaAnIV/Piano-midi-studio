@@ -4,6 +4,7 @@ import type {
   KeyboardVisualState,
   SampleEngineStatus,
   StudioSettings,
+  RecordingTake,
 } from '../types/midi';
 
 export function useAudioEngine(settings: StudioSettings) {
@@ -121,6 +122,15 @@ export function useAudioEngine(settings: StudioSettings) {
     referenceTransportRef.current = null;
   }, []);
 
+  const renderRecordingWav = useCallback(async (
+    take: RecordingTake, signal: AbortSignal, progress: (value: number) => void,
+  ) => {
+    const { renderTakeWav } = await import('../audio/renderTakeWav');
+    const source = engineRef.current ?? new ConcertGrandEngine();
+    if (!engineRef.current) source.applySettings(settings);
+    return renderTakeWav(take, source, signal, progress);
+  }, [settings]);
+
   const playMetronomeClick = useCallback((isAccent = false, deadline?: number) => {
     return engineRef.current?.playMetronomeClick(isAccent, deadline);
   }, []);
@@ -152,6 +162,7 @@ export function useAudioEngine(settings: StudioSettings) {
     cancelRecordingAudio,
     scheduleReferenceAudio,
     cancelReferenceAudio,
+    renderRecordingWav,
     playMetronomeClick,
     getDamperTauSeconds,
   };

@@ -89,11 +89,13 @@ interface ActiveVoice {
   extraNodes: AudioNode[];
   stopNodes: Array<{ stop: (when?: number) => void }>;
   cleanupTimer: number | null;
+  cleanupAt?: number;
   startedAt: number;
 }
 
 export class ConcertGrandEngine {
-  private ctx: AudioContext | null = null;
+  private ctx: AudioContext | OfflineAudioContext | null = null;
+  private offline = false;
   private masterGain: GainNode | null = null;
   private dryGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
@@ -157,7 +159,14 @@ export class ConcertGrandEngine {
     const ctx = this.ctx;
     if (!ctx) return;
     const when = ctx.currentTime + Math.max(0, (deadline - performance.now()) / 1000);
-    const [status, key, value] = message;
+    this.scheduleTransportAtTime(message, when);
+  }
+
+  public scheduleTransportAtTime(message: number[], when: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const [rawStatus, key, value] = message;
+    const status = rawStatus & 0xf0;
     if (status === 0x90 && value > 0) this.triggerVoice(ctx, key, value, when);
     else if (status === 0x80 || status === 0x90) this.noteOff(key, when);
     else if (status === 0xb0 && key === 64) this.setDamper(value, when);
@@ -165,9 +174,41 @@ export class ConcertGrandEngine {
     else if (status === 0xb0 && key === 67) this.setSoft(value, when);
   }
 
+  /** Builds an isolated graph without starting sample downloads or changing the live output. */
+  public createOfflineTransport(context: OfflineAudioContext): ConcertGrandEngine {
+    const engine = new ConcertGrandEngine();
+    engine.offline = true;
+    engine.ctx = context;
+    engine.sampleBuffers = new Map(this.sampleBuffers);
+    engine.applySettings({
+      soundPreset: this.soundPreset, volume: this.volume, reverb: this.reverbMix,
+      brightness: this.brightness, tuningHz: this.tuningHz,
+      halfDamperEnabled: this.halfDamperEnabled, halfDamperCurve: this.halfDamperCurve,
+    });
+    engine.attachOutputGraph(context);
+    return engine;
+  }
+
+  public pruneRenderedVoices(): void {
+    if (!this.offline || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    for (const voice of this.voices.slice()) {
+      if (voice.cleanupAt !== undefined && voice.cleanupAt <= now) this.killVoiceImmediate(voice);
+    }
+  }
+
+  public releaseTransportAtTime(when: number): void {
+    for (const note of new Set(this.voices.map(voice => voice.note))) this.noteOff(note, when);
+    this.setSostenuto(0, when);
+    this.setDamper(0, when);
+    this.setSoft(0, when);
+  }
+
   public cancelTransport(): void {
     for (const voice of this.voices.slice()) this.killVoiceImmediate(voice);
-    for (const source of this.pedalResonances) source.stop();
+    for (const source of this.pedalResonances) {
+      try { source.stop(); } catch { /* The source has finished. */ }
+    }
     this.pedalResonances.clear();
   }
 
@@ -182,8 +223,59 @@ export class ConcertGrandEngine {
     }
   }
 
+  private attachOutputGraph(ctx: BaseAudioContext): void {
+    const safeVol = Number.isFinite(this.volume) ? Math.max(0, Math.min(1, this.volume)) : 0.86;
+    const safeReverb = Number.isFinite(this.reverbMix)
+      ? Math.max(0, Math.min(1, this.reverbMix))
+      : 0.24;
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = safeVol;
+
+    const pianoBus = ctx.createGain();
+    pianoBus.gain.value = 1.0;
+
+    const dryGain = ctx.createGain();
+    dryGain.gain.value = 1.0 - safeReverb * 0.4;
+
+    const wetGain = ctx.createGain();
+    wetGain.gain.value = safeReverb * 0.72;
+
+    pianoBus.connect(dryGain);
+    dryGain.connect(masterGain);
+
+    try {
+      const convolver = ctx.createConvolver();
+      convolver.buffer = this.createConcertHallImpulse(ctx, 2.5, 2.8);
+      pianoBus.connect(convolver);
+      convolver.connect(wetGain);
+      wetGain.connect(masterGain);
+    } catch {
+      // Keep the dry signal when the browser cannot create the reverb path.
+    }
+
+    try {
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -10;
+      compressor.knee.value = 12;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.16;
+      masterGain.connect(compressor);
+      compressor.connect(ctx.destination);
+    } catch {
+      masterGain.connect(ctx.destination);
+    }
+
+    this.pianoBus = pianoBus;
+    this.dryGain = dryGain;
+    this.wetGain = wetGain;
+    this.masterGain = masterGain;
+
+  }
+
   public ensureContext(): AudioContext | null {
-    if (typeof window === 'undefined') return null;
+    if (this.offline || typeof window === 'undefined') return null;
 
     this.setPlaybackAudioSession();
 
@@ -209,53 +301,7 @@ export class ConcertGrandEngine {
       }
       this.ctx = ctx;
 
-      const safeVol = Number.isFinite(this.volume) ? Math.max(0, Math.min(1, this.volume)) : 0.86;
-      const safeReverb = Number.isFinite(this.reverbMix)
-        ? Math.max(0, Math.min(1, this.reverbMix))
-        : 0.24;
-
-      const masterGain = ctx.createGain();
-      masterGain.gain.value = safeVol;
-
-      const pianoBus = ctx.createGain();
-      pianoBus.gain.value = 1.0;
-
-      const dryGain = ctx.createGain();
-      dryGain.gain.value = 1.0 - safeReverb * 0.4;
-
-      const wetGain = ctx.createGain();
-      wetGain.gain.value = safeReverb * 0.72;
-
-      pianoBus.connect(dryGain);
-      dryGain.connect(masterGain);
-
-      try {
-        const convolver = ctx.createConvolver();
-        convolver.buffer = this.createConcertHallImpulse(ctx, 2.5, 2.8);
-        pianoBus.connect(convolver);
-        convolver.connect(wetGain);
-        wetGain.connect(masterGain);
-      } catch {
-        // Keep the dry signal when the browser cannot create the reverb path.
-      }
-
-      try {
-        const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = -10;
-        compressor.knee.value = 12;
-        compressor.ratio.value = 4;
-        compressor.attack.value = 0.003;
-        compressor.release.value = 0.16;
-        masterGain.connect(compressor);
-        compressor.connect(ctx.destination);
-      } catch {
-        masterGain.connect(ctx.destination);
-      }
-
-      this.pianoBus = pianoBus;
-      this.dryGain = dryGain;
-      this.wetGain = wetGain;
-      this.masterGain = masterGain;
+      this.attachOutputGraph(ctx);
 
       ctx.onstatechange = () => {
         this.onAudioStateChange?.(ctx.state);
@@ -267,8 +313,8 @@ export class ConcertGrandEngine {
       }
     }
 
-    if (this.ctx.state !== 'running') {
-      const ctxRef = this.ctx;
+    const ctxRef = this.ctx as AudioContext;
+    if (ctxRef.state !== 'running') {
       void ctxRef
         .resume()
         .then(() => {
@@ -278,10 +324,10 @@ export class ConcertGrandEngine {
           this.onAudioStateChange?.(ctxRef.state);
         });
     } else {
-      this.onAudioStateChange?.(this.ctx.state);
+      this.onAudioStateChange?.(ctxRef.state);
     }
 
-    return this.ctx;
+    return ctxRef;
   }
 
   /**
@@ -460,7 +506,7 @@ export class ConcertGrandEngine {
     this.triggerVoice(ctx, note, velocity);
   }
 
-  private triggerVoice(ctx: AudioContext, note: number, velocity: number, now = ctx.currentTime): void {
+  private triggerVoice(ctx: BaseAudioContext, note: number, velocity: number, now = ctx.currentTime): void {
     if (!this.pianoBus) return;
 
     // Retrigger management: gently damp older voices on the same pitch so repeated notes stay clean
@@ -473,7 +519,17 @@ export class ConcertGrandEngine {
     // Voice polyphony cap (64 voices)
     if (this.voices.length >= 64) {
       const oldest = this.voices.find((v) => !v.physicallyHeld && !v.sostenutoCaptured) ?? this.voices[0];
-      if (oldest) this.killVoiceImmediate(oldest);
+      if (oldest) {
+        if (this.offline && now > ctx.currentTime) {
+          oldest.gainNode.gain.setTargetAtTime(0.00005, now, 0.005);
+          for (const node of oldest.stopNodes) {
+            try { node.stop(now + 0.02); } catch { /* The source has finished. */ }
+          }
+          this.voices.splice(this.voices.indexOf(oldest), 1);
+        } else {
+          this.killVoiceImmediate(oldest);
+        }
+      }
     }
 
     const preset = this.soundPreset;
@@ -716,11 +772,11 @@ export class ConcertGrandEngine {
     };
 
     // Safety auto-cleanup for extremely long silent tails (18s)
-    voice.cleanupTimer = window.setTimeout(() => {
-      if (!voice.physicallyHeld && !voice.sostenutoCaptured) {
-        this.killVoiceImmediate(voice);
-      }
-    }, 18000 + Math.max(0, (now - ctx.currentTime) * 1000));
+    if (!this.offline) {
+      voice.cleanupTimer = window.setTimeout(() => {
+        if (!voice.physicallyHeld && !voice.sostenutoCaptured) this.killVoiceImmediate(voice);
+      }, 18000 + Math.max(0, (now - ctx.currentTime) * 1000));
+    }
 
     this.voices.push(voice);
     this.emitVisualState();
@@ -891,6 +947,7 @@ export class ConcertGrandEngine {
             window.clearTimeout(v.cleanupTimer);
             v.cleanupTimer = window.setTimeout(() => this.killVoiceImmediate(v), 12000 + Math.max(0, (when - ctx.currentTime) * 1000));
           }
+          if (this.offline) v.cleanupAt = undefined;
           v.dampingPhase = 'none';
           v.damperHeld = true;
         }
@@ -930,9 +987,13 @@ export class ConcertGrandEngine {
       window.clearTimeout(voice.cleanupTimer);
     }
     const stopDelayMs = Math.min(9000, Math.max(180, tauSeconds * 2400));
-    voice.cleanupTimer = window.setTimeout(() => {
-      this.killVoiceImmediate(voice);
-    }, stopDelayMs + Math.max(0, (when - ctx.currentTime) * 1000));
+    if (this.offline) {
+      voice.cleanupAt = when + stopDelayMs / 1000;
+    } else {
+      voice.cleanupTimer = window.setTimeout(() => {
+        this.killVoiceImmediate(voice);
+      }, stopDelayMs + Math.max(0, (when - ctx.currentTime) * 1000));
+    }
   }
 
   private killVoiceImmediate(voice: ActiveVoice): void {
@@ -1058,7 +1119,7 @@ export class ConcertGrandEngine {
     noise.start(now);
   }
 
-  private createConcertHallImpulse(ctx: AudioContext, durationSec: number, decay: number): AudioBuffer {
+  private createConcertHallImpulse(ctx: BaseAudioContext, durationSec: number, decay: number): AudioBuffer {
     const length = Math.floor(ctx.sampleRate * durationSec);
     const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
     const step = Math.exp((-decay * 2.2) / Math.max(1, length));

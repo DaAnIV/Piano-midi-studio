@@ -1401,6 +1401,7 @@ export default function App() {
               onDeleteTake: recorder.deleteTake,
               onRenameTake: recorder.renameTake,
               onDownloadMidi: recorder.downloadTakeMidi,
+              onRenderWav: audio.renderRecordingWav,
             }}
           />
         ) : activeView === 'train' ? (
