@@ -97,7 +97,6 @@ export class ConcertGrandEngine {
   private masterGain: GainNode | null = null;
   private dryGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
-  private convolver: ConvolverNode | null = null;
   private pianoBus: GainNode | null = null;
 
   private sampleBuffers = new Map<number, AudioBuffer>();
@@ -167,7 +166,7 @@ export class ConcertGrandEngine {
   }
 
   public cancelTransport(): void {
-    for (const voice of [...this.voices]) this.killVoiceImmediate(voice);
+    for (const voice of this.voices.slice()) this.killVoiceImmediate(voice);
     for (const source of this.pedalResonances) source.stop();
     this.pedalResonances.clear();
   }
@@ -194,7 +193,6 @@ export class ConcertGrandEngine {
       this.masterGain = null;
       this.dryGain = null;
       this.wetGain = null;
-      this.convolver = null;
     }
 
     if (!this.ctx) {
@@ -237,9 +235,8 @@ export class ConcertGrandEngine {
         pianoBus.connect(convolver);
         convolver.connect(wetGain);
         wetGain.connect(masterGain);
-        this.convolver = convolver;
       } catch {
-        this.convolver = null;
+        // Keep the dry signal when the browser cannot create the reverb path.
       }
 
       try {
@@ -737,7 +734,7 @@ export class ConcertGrandEngine {
     const ctx = this.ctx;
     if (!ctx) return;
 
-    for (const voice of [...this.voices]) {
+    for (const voice of this.voices.slice()) {
       if (voice.note !== note || !voice.physicallyHeld) continue;
       voice.physicallyHeld = false;
 
@@ -794,7 +791,7 @@ export class ConcertGrandEngine {
         }
       }
     } else if (wasOn && !isOn) {
-      for (const v of [...this.voices]) {
+      for (const v of this.voices.slice()) {
         if (v.sostenutoCaptured) {
           v.sostenutoCaptured = false;
           if (!v.physicallyHeld) {
@@ -841,7 +838,7 @@ export class ConcertGrandEngine {
     this.damperValue = 0;
     this.sostenutoValue = 0;
     this.softValue = 0;
-    for (const v of [...this.voices]) {
+    for (const v of this.voices.slice()) {
       this.dampVoice(v, 0.035, 'dry');
     }
     this.emitVisualState();
@@ -878,7 +875,7 @@ export class ConcertGrandEngine {
     }
     const now = when;
 
-    for (const v of [...this.voices]) {
+    for (const v of this.voices.slice()) {
       if (v.physicallyHeld || v.sostenutoCaptured) continue;
       if (!v.damperHeld && v.dampingPhase === 'dry') continue;
 

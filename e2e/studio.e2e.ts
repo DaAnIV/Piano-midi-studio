@@ -1,0 +1,178 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+import { Buffer } from 'node:buffer';
+import { writeFile } from 'node:fs/promises';
+
+declare global {
+  interface Window {
+    sendStudioTestMidi(data: number[]): void;
+  }
+}
+
+test.beforeEach(async ({ context, baseURL }) => {
+  const origin = new URL(baseURL ?? '').origin;
+  await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+});
+
+const musicXml = `<?xml version="1.0"?>
+<score-partwise version="4.0">
+  <work><work-title>Browser practice fixture</work-title></work>
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes>
+      <divisions>1</divisions><key><fifths>0</fifths></key>
+      <time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>
+      <clef number="1"><sign>G</sign><line>2</line></clef>
+      <clef number="2"><sign>F</sign><line>4</line></clef>
+    </attributes>
+    <direction><sound tempo="120"/></direction>
+    <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+    <backup><duration>4</duration></backup>
+    <note><pitch><step>G</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+  </measure></part>
+</score-partwise>`;
+
+async function importScore(page: Page) {
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'Browser practice fixture.musicxml',
+    mimeType: 'application/xml',
+    buffer: Buffer.from(musicXml),
+  });
+  await expect(page.getByLabel('Select practice piece').locator('option:checked')).toHaveText(/Browser practice fixture/);
+  await expect(page.getByRole('button', { name: 'Jump to measure 1', exact: true })).toBeVisible();
+}
+
+async function mockMidi(page: Page) {
+  await page.addInitScript(() => {
+    const input = {
+      id: 'isolated-keyboard', name: 'Isolated browser piano', state: 'connected',
+      onmidimessage: null as ((event: { data: Uint8Array; timeStamp: number }) => void) | null,
+    };
+    Object.defineProperty(window, 'sendStudioTestMidi', {
+      value: (data: number[]) => input.onmidimessage?.({ data: Uint8Array.from(data), timeStamp: performance.now() }),
+    });
+    Object.defineProperty(navigator, 'requestMIDIAccess', {
+      value: async () => ({ inputs: new Map([[input.id, input]]), outputs: new Map(), onstatechange: null }),
+    });
+  });
+}
+
+async function persistedTakeCount(page: Page) {
+  return page.evaluate(() => new Promise<number>((resolve, reject) => {
+    const open = indexedDB.open('concert_midi_studio_data_v1');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const database = open.result;
+      if (!database.objectStoreNames.contains('kv')) {
+        database.close();
+        resolve(0);
+        return;
+      }
+      const request = database.transaction('kv').objectStore('kv').get('takes_v1');
+      request.onerror = () => { database.close(); reject(request.error); };
+      request.onsuccess = () => {
+        database.close();
+        resolve(Array.isArray(request.result) ? request.result.length : 0);
+      };
+    };
+  }));
+}
+
+test('records mock MIDI, reloads the take, and exports it on a Pages subpath', async ({ page }) => {
+  await mockMidi(page);
+  await page.goto('./#settings-connections');
+  await page.getByRole('button', { name: 'Connect USB MIDI', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Refresh USB MIDI/ })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Play', exact: true }).click();
+  await page.getByRole('button', { name: 'Record', exact: true }).click();
+  await page.evaluate(() => {
+    window.sendStudioTestMidi([0x90, 62, 90]);
+    window.sendStudioTestMidi([0x80, 62, 0]);
+  });
+  await page.getByRole('button', { name: 'Stop Rec', exact: true }).click();
+  await expect(page.getByText('Saved Takes (1)', { exact: false })).toBeVisible();
+  await expect.poll(() => persistedTakeCount(page)).toBe(1);
+  await page.reload();
+  await page.getByText('Saved Takes (1)', { exact: false }).click();
+  await expect(page.getByText(/2 events/)).toBeVisible();
+  const downloadReady = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download Studio Take 1 as MIDI', exact: true }).click();
+  const download = await downloadReady;
+  expect(download.suggestedFilename()).toBe('Studio Take 1.mid');
+});
+
+for (const mode of ['Wait', 'Tempo'] as const) {
+  for (const [hand, keys] of [
+    ['Both Hands', ['KeyQ', 'KeyB']],
+    ['Right Only', ['KeyQ']],
+    ['Left Only', ['KeyB']],
+  ] as const) {
+    test(`imports and grades ${mode} practice with ${hand}`, async ({ page }) => {
+      await page.clock.install();
+      await page.goto('./#train');
+      await importScore(page);
+      await page.getByRole('button', { name: hand, exact: true }).click();
+      await page.getByRole('button', { name: `${mode} Mode`, exact: true }).click();
+      await page.getByRole('button', { name: 'Start Practice', exact: true }).click();
+      if (mode === 'Tempo') await page.clock.runFor(2010);
+      for (const key of keys) await page.keyboard.down(key);
+      for (const key of keys) await page.keyboard.up(key);
+      if (mode === 'Tempo') await page.clock.runFor(2500);
+      const attempted = page.getByRole('progressbar', { name: 'Attempted targets' });
+      await expect(attempted).toHaveAttribute('value', String(keys.length));
+      await expect(attempted).toHaveAttribute('max', String(keys.length));
+      await expect(page.getByText('Attempted Accuracy', { exact: true }).locator('..')).toContainText('100%');
+      await page.reload();
+      await expect(page.getByRole('heading', { name: 'Practice History (1)' })).toBeVisible();
+    });
+  }
+}
+
+test('queued recordings survive a startup database error and retry', async ({ page }) => {
+  await page.addInitScript(() => {
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (...args) {
+      if (args[0] === 'concert_midi_studio_data_v1' && !sessionStorage.getItem('allow-storage')) {
+        throw new DOMException('Simulated blocked storage', 'SecurityError');
+      }
+      return open.apply(this, args);
+    };
+  });
+  await page.goto('./#play');
+  await expect(page.getByRole('button', { name: 'Retry storage' })).toBeVisible();
+  await page.getByRole('button', { name: 'Record', exact: true }).click();
+  await page.keyboard.press('KeyQ');
+  await page.getByRole('button', { name: 'Stop Rec', exact: true }).click();
+  await page.evaluate(() => sessionStorage.setItem('allow-storage', '1'));
+  await page.getByRole('button', { name: 'Retry storage' }).click();
+  await expect(page.getByRole('button', { name: 'Retry storage' })).toBeHidden();
+  await expect.poll(() => persistedTakeCount(page)).toBe(1);
+  await page.reload();
+  await expect(page.getByText('Saved Takes (1)', { exact: false })).toBeVisible();
+});
+
+test('keyboard navigation and an accessibility scan cover the primary controls', async ({ page }, testInfo) => {
+  await page.goto('./#play');
+  await expect(page.getByRole('region', { name: 'Performance' })).toBeVisible();
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect(page.locator('html')).toHaveClass(colorScheme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
+    const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    const scan = testInfo.outputPath(`accessibility-${colorScheme}.json`);
+    await writeFile(scan, JSON.stringify(axe.violations, null, 2));
+    await testInfo.attach(`accessibility-${colorScheme}`, { contentType: 'application/json', path: scan });
+    expect(axe.violations).toEqual([]);
+  }
+  await page.getByText('Advanced play controls', { exact: true }).focus();
+  await page.keyboard.press('Space');
+  const mode = page.getByRole('radio', { name: 'Device Audio', exact: true });
+  await expect(mode).toBeChecked();
+  await mode.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('radio', { name: 'MIDI Out Thru', exact: true })).toBeChecked();
+  await page.goto('./#settings-sound');
+  const sound = page.getByRole('tab', { name: 'Sound', exact: true });
+  await sound.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('tab', { name: /^Pedals(?: \(\d+\))?$/ })).toBeFocused();
+});

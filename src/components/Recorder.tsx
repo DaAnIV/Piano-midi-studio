@@ -297,7 +297,7 @@ export function Recorder({
             />
             Saved Takes ({takes.length})
           </span>
-          <span className="font-mono text-[11px] font-normal text-slate-500">
+          <span className="font-mono text-[11px] font-normal text-slate-500 dark:text-slate-400">
             Local · .mid export
           </span>
         </summary>

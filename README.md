@@ -25,22 +25,37 @@ Live app: **https://daaniv.github.io/Piano-midi-studio/**
 
 ## Local Development
 
-Requires [Bun](https://bun.sh/).
+Local development and CI use [Bun 1.5.0](https://bun.sh/) and Node.js 24.15.0.
 
 ```bash
-bun install
+bun install --frozen-lockfile
 bun run dev
 ```
 
 ### Verification & Build
 
 ```bash
-bun run typecheck   # strict TypeScript check
-bun test            # unit tests (MIDI/BLE, SMF, MusicXML, damper physics, routing, chord grouping)
-bun run build       # typecheck + static Vite bundle in ./dist
-bun run preview     # preview ./dist locally
+git diff --check                            # whitespace check
+bun run lint                                # Oxlint correctness rules
+bun run typecheck                           # strict TypeScript check
+bun test --coverage                         # unit tests and coverage by module
+bun run build                               # static Vite bundle and gzip sizes
+npx --no-install playwright install chromium
+bun run test:browser                        # phone, tablet, and desktop Chromium
+bun run preview                             # preview ./dist locally
 ```
+
+Browser tests serve the existing production build under `/Piano-midi-studio/`. Each test uses its own browser context. The suite covers mocked MIDI, recovery after blocked storage, both practice modes, all hand filters, keyboard navigation, and automated accessibility scans. The [validation workflow](.github/workflows/mobile-build.yml) checks the tested Play controls in both themes and uploads axe results and failure traces.
+
+### Native builds
+
+The [validation workflow](.github/workflows/mobile-build.yml) builds the web bundle once and uses it for the browser tests, Android debug APK, and iOS Simulator ZIP. Artifacts include the tested commit SHA. Both native targets build without distribution credentials.
+
+- **Android** Install the downloaded debug APK on an emulator or tablet with `adb install -r app-debug.apk`. The [Android build instructions](.review/reports/Mobile-validation.md#build-the-android-prototype) list the SDK versions and local commands.
+- **iOS Simulator** Unzip the artifact, start an iPad Simulator, then run `xcrun simctl install booted App.app` and `xcrun simctl launch booted io.github.daaniv.concertmidistudio`. The [iOS build and device checklist](.review/reports/Mobile-validation.md#build-the-ios-prototype) covers the pinned Xcode version, unsigned Simulator builds, and physical-device checks.
+
+Use the [manual device checklist](.review/reports/Mobile-validation.md#device-checklist) for touch, Pencil, USB, Bluetooth, continuous pedals, disconnects, and audio timing. Verify keyboard focus and screen-reader output on an actual browser and device.
 
 ## Deployment
 
-Pushes to `main` automatically run `.github/workflows/deploy.yml`, which executes `bun install --frozen-lockfile`, `bun run typecheck`, `bun test`, and `bun run build`, then deploys `./dist` to GitHub Pages.
+Pushes to `main` run the [Pages workflow](.github/workflows/deploy.yml). It runs the frozen install, typecheck, unit tests, and static build before publishing `dist/`. Pull requests run the separate read-only validation workflow.

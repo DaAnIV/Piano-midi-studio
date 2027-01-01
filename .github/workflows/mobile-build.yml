@@ -1,4 +1,4 @@
-name: Build mobile studio assets
+name: Validate and build Concert MIDI Studio
 
 on:
   pull_request:
@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: '24.15.0'
@@ -21,8 +23,16 @@ jobs:
         with:
           bun-version: '1.5.0'
       - run: bun install --frozen-lockfile
+      - name: Check whitespace in the change
+        env:
+          CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          revision="${CHECK_BASE:-HEAD^}"
+          if ! git cat-file -e "$revision^{commit}" 2>/dev/null; then revision=HEAD^; fi
+          git diff --check "$revision" HEAD
+      - run: bun run lint
       - run: bun run typecheck
-      - run: bun test
+      - run: bun test --coverage
       - run: bun run build
       - run: test -f dist/index.html
       - uses: actions/upload-artifact@v7
@@ -30,6 +40,31 @@ jobs:
           name: studio-web-${{ github.sha }}
           path: dist/
           if-no-files-found: error
+
+  browser:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.15.0'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: studio-web-${{ github.sha }}
+          path: dist/
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: bun run test:browser
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: studio-browser-results-${{ github.sha }}
+          path: test-results/
+          if-no-files-found: ignore
 
   android:
     needs: web

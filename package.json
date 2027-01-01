@@ -8,8 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit",
+    "lint": "oxlint -D correctness src e2e vite.config.ts capacitor.config.ts playwright.config.ts",
     "test": "bun test",
+    "test:browser": "playwright test",
     "clean": "rm -rf dist"
   },
   "dependencies": {
@@ -26,13 +27,16 @@
     "react-dom": "^19.0.1"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@capacitor/cli": "8.6.0",
+    "@playwright/test": "1.66.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
     "fake-indexeddb": "^6.2.9",
+    "oxlint": "1.100.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
     "vite": "^8.3.0"

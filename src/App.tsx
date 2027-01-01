@@ -1495,7 +1495,7 @@ export default function App() {
           </Suspense>
         )}
 
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4 text-xs text-slate-500 dark:border-[#1a2030]">
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4 text-xs text-slate-600 dark:border-[#1a2030] dark:text-slate-400">
           <span>Concert MIDI Studio · Settings saved locally in browser</span>
           <span>Web Bluetooth MIDI · Web MIDI API · Device Audio &amp; MIDI Out</span>
         </footer>

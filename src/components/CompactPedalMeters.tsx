@@ -191,7 +191,7 @@ export function CompactPedalMeters({
         })}
       </div>
 
-      <p className="mt-3 hidden text-[11px] text-slate-500 sm:block">
+      <p className="mt-3 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
         Shortcuts:{' '}
         {pedals.map((pedal, index) => {
           const accent = getPedalAccent(pedal.fn);

@@ -52,7 +52,7 @@ export function useKeyboardShortcuts({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || isInputFocused()) return;
+      if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || isInputFocused()) return;
 
       if (e.code === 'AltLeft' || e.code === 'AltRight') {
         heldPedals.add(3);
@@ -63,6 +63,8 @@ export function useKeyboardShortcuts({
       if (e.altKey) return;
 
       if (e.code === 'Space') {
+        // Native controls need Space for activation. Letter keys still play after a button click.
+        if (document.activeElement?.closest('button, summary, a[href], [role="button"], [role="tab"]')) return;
         e.preventDefault();
         heldPedals.add(1);
         onPedalChange(1, 127);
