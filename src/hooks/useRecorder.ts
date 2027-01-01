@@ -51,9 +51,10 @@ export function useRecorder({
   useEffect(() => {
     let cancelled = false;
     void loadPersistedJson<RecordingTake[]>(IDB_TAKES_KEY, STORAGE_TAKES_KEY, []).then(
-      (stored) => {
+      ({ status, value: stored }) => {
         if (cancelled) return;
-        hydratedRef.current = true;
+        hydratedRef.current = status === 'committed' || status === 'missing';
+        if (!hydratedRef.current) onNotifyRef.current?.('Unable to load saved recordings');
         if (Array.isArray(stored) && stored.length > 0) {
           setTakes(stored);
         }
@@ -67,8 +68,8 @@ export function useRecorder({
   // Persist takes to IndexedDB whenever they change after hydration
   useEffect(() => {
     if (!hydratedRef.current) return;
-    void savePersistedJson(IDB_TAKES_KEY, takes, () => {
-      onNotifyRef.current?.('Unable to save recording — browser storage is full or blocked');
+    void savePersistedJson(IDB_TAKES_KEY, takes).then((status) => {
+      if (status !== 'committed') onNotifyRef.current?.('Unable to save recording — browser storage is full or blocked');
     });
   }, [takes]);
 

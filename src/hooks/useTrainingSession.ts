@@ -151,9 +151,10 @@ export function useTrainingSession({
   useEffect(() => {
     let cancelled = false;
     void loadPersistedJson<TrainingPiece[]>(IDB_PIECES_KEY, STORAGE_PIECES_KEY, []).then(
-      (stored) => {
+      ({ status, value: stored }) => {
         if (cancelled) return;
-        piecesHydratedRef.current = true;
+        piecesHydratedRef.current = status === 'committed' || status === 'missing';
+        if (!piecesHydratedRef.current) onNotifyRef.current('Unable to load saved sheet library');
         if (Array.isArray(stored) && stored.length > 0) {
           setUserPieces(stored);
           setSelectedPieceId((curr) =>
@@ -163,9 +164,10 @@ export function useTrainingSession({
       }
     );
     void loadPersistedJson<PracticeRunRecord[]>(IDB_HISTORY_KEY, STORAGE_HISTORY_KEY, []).then(
-      (stored) => {
+      ({ status, value: stored }) => {
         if (cancelled) return;
-        historyHydratedRef.current = true;
+        historyHydratedRef.current = status === 'committed' || status === 'missing';
+        if (!historyHydratedRef.current) onNotifyRef.current('Unable to load saved practice history');
         if (Array.isArray(stored) && stored.length > 0) {
           setHistory(stored);
         }
@@ -261,15 +263,17 @@ export function useTrainingSession({
   // Persist user pieces to IndexedDB
   useEffect(() => {
     if (!piecesHydratedRef.current) return;
-    void savePersistedJson(IDB_PIECES_KEY, userPieces.slice(0, 24), () => {
-      onNotifyRef.current('Unable to save sheet library — browser storage is full or blocked');
+    void savePersistedJson(IDB_PIECES_KEY, userPieces.slice(0, 24)).then((status) => {
+      if (status !== 'committed') onNotifyRef.current('Unable to save sheet library — browser storage is full or blocked');
     });
   }, [userPieces]);
 
   // Persist practice history to IndexedDB
   useEffect(() => {
     if (!historyHydratedRef.current) return;
-    void savePersistedJson(IDB_HISTORY_KEY, history.slice(0, 50));
+    void savePersistedJson(IDB_HISTORY_KEY, history.slice(0, 50)).then((status) => {
+      if (status !== 'committed') onNotifyRef.current('Unable to save practice history — browser storage is full or blocked');
+    });
   }, [history]);
 
   // Cleanup timers and rAF on unmount

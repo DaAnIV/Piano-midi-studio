@@ -46,6 +46,13 @@ const THIRD_PARTY_LICENSES: LicenseItem[] = [
       'Licensed under the Apache License, Version 2.0. Distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.',
   },
   {
+    name: 'idb-keyval',
+    license: 'Apache License 2.0',
+    copyright: 'Copyright 2016, Jake Archibald',
+    summary: 'Stores recordings, scores, and practice history locally in IndexedDB.',
+    notice: 'Licensed under the Apache License, Version 2.0.',
+  },
+  {
     name: 'fflate · Lucide Icons · React',
     license: 'MIT / ISC Licenses',
     copyright: 'fflate (Copyright (c) 2023 Arjun Barrett) · Lucide Contributors · Meta Platforms, Inc.',

@@ -309,10 +309,14 @@ export function TrainingView({
         setLoadStatus('Extracting compressed MusicXML (.mxl)…');
         const buffer = await file.arrayBuffer();
         const { piece, rawXml } = await parseMxlFileWithRaw(buffer, file.name);
-        await saveRawMusicXml(piece.id, rawXml);
+        const storage = await saveRawMusicXml(piece.id, rawXml);
         onAddPiece(piece);
         handleCloseReferenceSheet();
-        onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
+        if (storage === 'committed') {
+          onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
+        } else {
+          setUploadError('Original MusicXML is available this session only. Keep your source file.');
+        }
         return;
       }
 
@@ -322,10 +326,14 @@ export function TrainingView({
         setLoadStatus('Parsing MusicXML score…');
         const text = await file.text();
         const piece = parseMusicXmlText(text, file.name);
-        await saveRawMusicXml(piece.id, text);
+        const storage = await saveRawMusicXml(piece.id, text);
         onAddPiece(piece);
         handleCloseReferenceSheet();
-        onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
+        if (storage === 'committed') {
+          onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
+        } else {
+          setUploadError('Original MusicXML is available this session only. Keep your source file.');
+        }
         return;
       }
 

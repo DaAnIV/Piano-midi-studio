@@ -1,117 +1,69 @@
-/**
- * Lightweight client-side IndexedDB key-value store for large browser-persisted data
- * (recorded MIDI takes with continuous pedal streams, imported scores, and practice history).
- * Automatically migrates legacy localStorage keys and frees localStorage quota.
- */
+import { createStore, get, set, update } from 'idb-keyval';
 
-const DB_NAME = 'concert_midi_studio_data_v1';
-const STORE_NAME = 'kv';
+const store = createStore('concert_midi_studio_data_v1', 'kv');
+const pending = new Map<string, unknown>();
 
-const memoryFallback = new Map<string, unknown>();
-let dbPromise: Promise<IDBDatabase | null> | null = null;
+export type StorageWrite = 'committed' | 'memory-only' | 'failed';
 
-function openDb(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === 'undefined') {
-    return Promise.resolve(null);
+export type StorageRead<T> =
+  | { status: 'committed' | 'missing' | 'memory-only'; value: T }
+  | { status: 'failed'; value: T; error: unknown };
+
+export async function savePersistedJson<T>(key: string, value: T): Promise<StorageWrite> {
+  pending.set(key, value);
+  try {
+    await set(key, value, store);
+    if (pending.get(key) === value) pending.delete(key);
+    return 'committed';
+  } catch {
+    return 'memory-only';
   }
-  if (!dbPromise) {
-    dbPromise = new Promise((resolve) => {
-      try {
-        const request = indexedDB.open(DB_NAME, 1);
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
-            db.createObjectStore(STORE_NAME);
-          }
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
-  }
-  return dbPromise;
-}
-
-export async function savePersistedJson<T>(
-  idbKey: string,
-  value: T,
-  onError?: () => void
-): Promise<void> {
-  memoryFallback.set(idbKey, value);
-  const db = await openDb();
-  if (!db) return;
-
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(value, idbKey);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => {
-        onError?.();
-        resolve();
-      };
-      tx.onabort = () => {
-        onError?.();
-        resolve();
-      };
-    } catch {
-      onError?.();
-      resolve();
-    }
-  });
 }
 
 export async function loadPersistedJson<T>(
-  idbKey: string,
-  legacyLocalStorageKey: string,
+  key: string,
+  legacyKey: string,
   fallback: T
-): Promise<T> {
-  const db = await openDb();
-
-  if (db) {
-    const idbValue = await new Promise<{ found: boolean; value: T | undefined }>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readonly');
-        const req = tx.objectStore(STORE_NAME).get(idbKey);
-        req.onsuccess = () => {
-          if (req.result !== undefined) {
-            resolve({ found: true, value: req.result as T });
-          } else {
-            resolve({ found: false, value: undefined });
-          }
-        };
-        req.onerror = () => resolve({ found: false, value: undefined });
-      } catch {
-        resolve({ found: false, value: undefined });
-      }
-    });
-
-    if (idbValue.found && idbValue.value !== undefined) {
-      memoryFallback.set(idbKey, idbValue.value);
-      return idbValue.value;
-    }
-  } else if (memoryFallback.has(idbKey)) {
-    return memoryFallback.get(idbKey) as T;
-  }
-
-  // One-time migration from legacy localStorage key if present
-  if (typeof localStorage !== 'undefined') {
+): Promise<StorageRead<T>> {
+  let stored: T | undefined;
+  try {
+    stored = await get<T>(key, store);
+  } catch (error) {
+    let value = fallback;
     try {
-      const raw = localStorage.getItem(legacyLocalStorageKey);
-      if (raw !== null) {
-        const parsed = JSON.parse(raw) as T;
-        await savePersistedJson(idbKey, parsed);
-        if (db) {
-          localStorage.removeItem(legacyLocalStorageKey);
-        }
-        return parsed;
-      }
+      const raw = localStorage.getItem(legacyKey);
+      if (raw !== null) value = JSON.parse(raw) as T;
     } catch {
-      // Ignore corrupt or blocked localStorage
+      // The database failure is already reported below.
     }
+    return { status: 'failed', value: (pending.get(key) as T | undefined) ?? value, error };
   }
 
-  return fallback;
+  if (pending.has(key)) return { status: 'memory-only', value: pending.get(key) as T };
+  if (stored !== undefined) return { status: 'committed', value: stored };
+
+  let raw: string | null;
+  let legacy: T;
+  try {
+    raw = localStorage.getItem(legacyKey);
+    if (raw === null) return { status: 'missing', value: fallback };
+    legacy = JSON.parse(raw) as T;
+  } catch (error) {
+    return { status: 'failed', value: fallback, error };
+  }
+
+  // Another tab may have populated the key between the initial read and this write.
+  let migrated = legacy;
+  try {
+    await update<T>(key, (current) => (migrated = current === undefined ? legacy : current), store);
+  } catch {
+    return { status: 'memory-only', value: legacy };
+  }
+
+  try {
+    if (localStorage.getItem(legacyKey) === raw) localStorage.removeItem(legacyKey);
+  } catch {
+    // The durable copy is available even if cleanup is blocked.
+  }
+  return { status: 'committed', value: migrated };
 }

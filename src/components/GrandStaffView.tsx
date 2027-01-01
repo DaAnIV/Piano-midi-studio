@@ -852,7 +852,13 @@ export function GrandStaffView({
         let xmlToLoad: string | null = null;
         let usedRawXml = false;
         if (piece.hasRawMusicXml) {
-          xmlToLoad = await getRawMusicXml(piece.id);
+          try {
+            xmlToLoad = await getRawMusicXml(piece.id);
+          } catch {
+            if (renderGenerationRef.current === myGen) {
+              setRenderNotice('Original MusicXML is unavailable — showing the parsed score.');
+            }
+          }
           usedRawXml = Boolean(xmlToLoad);
         }
         if (!xmlToLoad) {
