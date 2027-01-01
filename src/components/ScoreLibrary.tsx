@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ScoreFileAttachment, ScoreFileFormat, ScoreLibraryEntry, ScoreLibraryMetadata } from '../types/scoreLibrary';
 import type { PracticeRunRecord, TrainingPiece } from '../types/training';
 import { measureAtBeat } from '../utils/scoreTimeline';
@@ -28,8 +28,8 @@ export interface ScoreLibraryControls {
 const blankMetadata: ScoreLibraryMetadata = {
   title: '', composer: '', arranger: '', edition: '', description: '', tags: [], sourceUrl: '',
 };
-const fields: readonly [keyof Omit<ScoreLibraryMetadata, 'tags'>, string][] = [
-  ['title', 'Title'], ['composer', 'Composer'], ['arranger', 'Arranger'],
+const fields: readonly [keyof Omit<ScoreLibraryMetadata, 'title' | 'tags'>, string][] = [
+  ['composer', 'Composer'], ['arranger', 'Arranger'],
   ['edition', 'Edition'], ['sourceUrl', 'MuseScore URL'], ['description', 'Description'],
 ];
 const action = 'min-h-11 rounded-lg border border-slate-300 px-3 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50 dark:border-slate-600 dark:hover:bg-[#1a2234]';
@@ -69,6 +69,14 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
   const [deleteCandidate, setDeleteCandidate] = useState<ScoreLibraryEntry | null>(null);
   const listFocus = useRef<HTMLButtonElement | null>(null);
   const editorFocus = useRef<HTMLButtonElement | null>(null);
+  const editorHeading = useRef<HTMLHeadingElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const editorId = useId();
+  useEffect(() => {
+    if (!editor) return;
+    editorHeading.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
+    editorHeading.current?.focus({ preventScroll: true });
+  }, [editor]);
   const results = useMemo(() => {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return library.entries.filter(entry => {
@@ -222,29 +230,64 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
       </summary>
       <div className="grid min-w-0 gap-3 border-t border-slate-200 p-3 dark:border-[#2a3347]">
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={action} disabled={!library.ready || busy} onClick={event => begin('new', event.currentTarget)}>Add piece</button>
+          <button type="button" className={action} aria-expanded={editor === 'new'} disabled={!library.ready || busy} onClick={event => begin('new', event.currentTarget)}>Add piece</button>
           <p role="status" className="text-sm">{status || (!library.ready ? 'Opening the score library…' : library.saving ? 'Saving scores…' : '')}</p>
         </div>
         {editor ? (
-          <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void save(); }}>
-            <h2 className="text-base font-semibold">{editor === 'new' ? 'Add piece' : editor === 'metadata' ? 'Edit details' : replacement ? 'Replace file' : 'Add files'}</h2>
+          <form aria-labelledby={editorId} className="grid min-w-0 gap-4 rounded-xl border border-slate-300 p-3 sm:p-4 dark:border-slate-600"
+            onSubmit={event => { event.preventDefault(); void save(); }}>
+            <h2 id={editorId} ref={editorHeading} tabIndex={-1} className="scroll-mt-32 text-xl font-semibold">
+              {editor === 'new' ? 'Add a piece' : editor === 'metadata' ? 'Edit details' : replacement ? 'Replace file' : 'Add files'}
+            </h2>
+            {editor !== 'files' && (
+              <label className="grid min-w-0 gap-1 text-sm font-medium">
+                Piece title
+                <input className={fieldClass} type="text" required value={draft.title}
+                  onChange={event => setDraft({ ...draft, title: event.target.value })} />
+              </label>
+            )}
             {editor !== 'metadata' && (
               <>
-                <label className="grid min-w-0 gap-1 text-sm">
-                  {editor === 'new' ? 'Practice files' : replacement ? 'Replacement file' : 'Additional files'}
-                  <input type="file" accept=".mxl,.musicxml,.xml,.mid,.midi" multiple={!replacement}
-                    className="max-w-full py-2" onChange={event => {
+                <div className="grid min-w-0 gap-2 rounded-lg bg-slate-50 p-3 text-sm dark:bg-[#0d1017]">
+                  <h3 className="font-medium">
+                    {editor === 'new' ? 'Score files' : replacement ? 'Replacement file' : 'Additional files'}
+                  </h3>
+                  <p id={`${editorId}-formats`} className="wrap-anywhere text-slate-600 dark:text-slate-300">
+                    {editor === 'new'
+                      ? 'Choose an MXL, MusicXML, or MIDI file for practice. You can also attach a MIDI file for reference playback.'
+                      : 'Supported formats are MXL, MusicXML, and MIDI.'}
+                  </p>
+                  <input ref={filePicker} type="file" hidden
+                    accept=".mxl,.musicxml,.xml,.mid,.midi" multiple={!replacement} disabled={busy}
+                    onChange={event => {
                       const files = Array.from(event.currentTarget.files ?? []);
                       event.currentTarget.value = '';
                       void loadFiles(files);
                     }} />
-                </label>
+                  <button type="button" aria-describedby={`${editorId}-formats`} disabled={busy}
+                    className="min-h-11 w-fit cursor-pointer rounded-lg border border-sky-700 bg-sky-700 px-4 text-sm font-semibold text-white
+                      hover:bg-sky-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 disabled:opacity-50"
+                    onClick={() => filePicker.current?.click()}>
+                    {replacement ? 'Choose file' : 'Choose files'}
+                  </button>
+                </div>
                 {staged.length > 0 && <ul className="grid gap-2">
                   {staged.map(file => <li key={file.attachment.id} className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-                    {editor === 'new' && <input type="radio" name="primary-practice-file" aria-label={`Practice source ${file.attachment.name}`}
-                      checked={primaryId === file.attachment.id} onChange={() => setPrimaryId(file.attachment.id)} />}
-                    <span className="min-w-0 flex-1 wrap-anywhere">{file.attachment.name} · {formats[file.attachment.format]}</span>
-                    <button type="button" className={action} onClick={() => {
+                    {editor === 'new' ? (
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                        <input type="radio" name="primary-practice-file" aria-label={`Practice source ${file.attachment.name}`}
+                          disabled={busy} checked={primaryId === file.attachment.id} onChange={() => setPrimaryId(file.attachment.id)} />
+                        <span className="min-w-0 wrap-anywhere">
+                          {file.attachment.name} · {formats[file.attachment.format]}
+                          <span className="block text-xs text-slate-600 dark:text-slate-300">
+                            {primaryId === file.attachment.id ? 'Practice score' : file.attachment.format === 'midi' ? 'Reference playback' : 'Attachment'}
+                          </span>
+                        </span>
+                      </label>
+                    ) : (
+                      <span className="min-w-0 flex-1 wrap-anywhere">{file.attachment.name} · {formats[file.attachment.format]}</span>
+                    )}
+                    <button type="button" className={action} disabled={busy} onClick={() => {
                       const remaining = staged.filter(item => item !== file);
                       setStaged(remaining);
                       if (primaryId === file.attachment.id) setPrimaryId(remaining[0]?.attachment.id ?? '');
@@ -260,7 +303,7 @@ export function ScoreLibrary({ activePieceId, ...library }: ScoreLibraryControls
                   {key === 'description' ? (
                     <textarea className={fieldClass} value={draft[key]} onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
                   ) : (
-                    <input className={fieldClass} type={key === 'sourceUrl' ? 'url' : 'text'} required={key === 'title'}
+                    <input className={fieldClass} type={key === 'sourceUrl' ? 'url' : 'text'}
                       value={draft[key]} onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
                   )}
                 </label>)}

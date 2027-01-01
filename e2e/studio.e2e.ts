@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { strToU8, zipSync } from 'fflate';
 import { Buffer } from 'node:buffer';
 import { writeFile } from 'node:fs/promises';
 
@@ -99,6 +100,47 @@ test('records mock MIDI, reloads the take, and exports it on a Pages subpath', a
   await page.getByRole('button', { name: 'Download Studio Take 1 as MIDI', exact: true }).click();
   const download = await downloadReady;
   expect(download.suggestedFilename()).toBe('Studio Take 1.mid');
+});
+
+test('Add a piece opens a keyboard-accessible picker for MXL and MIDI', async ({ page }) => {
+  await page.goto('./#train');
+  await page.getByText('Score library', { exact: true }).click();
+  const add = page.getByRole('button', { name: 'Add piece', exact: true });
+  await add.click();
+
+  const form = page.getByRole('form', { name: 'Add a piece' });
+  await expect(form.getByRole('heading', { name: 'Add a piece' })).toBeFocused();
+  const title = form.getByLabel('Piece title');
+  await expect(title).toBeInViewport();
+  const picker = form.getByRole('button', { name: 'Choose files', exact: true });
+  await expect(picker).toBeInViewport();
+  const chooserReady = page.waitForEvent('filechooser');
+  await picker.press('Space');
+  const chooser = await chooserReady;
+  expect(chooser.isMultiple()).toBe(true);
+  await chooser.setFiles([
+    {
+      name: 'practice.mxl',
+      mimeType: 'application/vnd.recordare.musicxml',
+      buffer: Buffer.from(zipSync({
+        'META-INF/container.xml': strToU8('<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>'),
+        'score.xml': strToU8(musicXml),
+      })),
+    },
+    {
+      name: 'reference.mid',
+      mimeType: 'audio/midi',
+      buffer: Buffer.from('4d546864000000060000000101e04d54726b0000000d00903c408360803c0000ff2f00', 'hex'),
+    },
+  ]);
+  await expect(title).toHaveValue('Browser practice fixture');
+  await expect(form.getByRole('radio', { name: 'Practice source practice.mxl' })).toBeChecked();
+  await expect(form.getByText('Reference playback', { exact: true })).toBeVisible();
+  await title.fill('My library piece');
+  await form.getByRole('button', { name: 'Save piece' }).click();
+  await expect(form).toBeHidden();
+  await expect(add).toBeFocused();
+  await expect(page.getByLabel('Select practice piece').locator('option:checked')).toHaveText(/^My library piece \(/);
 });
 
 for (const mode of ['Wait', 'Tempo'] as const) {
