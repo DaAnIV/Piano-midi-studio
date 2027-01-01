@@ -1,4 +1,3 @@
-import { getRawMusicXml } from '../utils/musicXmlCache';
 import type { RecordingTake } from '../types/midi';
 import type { PracticeRunRecord, TrainingPiece } from '../types/training';
 
@@ -11,21 +10,9 @@ interface StorageWarningProps {
 }
 
 async function downloadRecovery({ takes, scores, history }: StorageWarningProps) {
-  const originals = await Promise.all(scores.filter((score) => score.hasRawMusicXml).map(async (score) => {
-    try {
-      const xml = await getRawMusicXml(score.id);
-      return xml === null ? [] : [[score.id, xml]];
-    } catch {
-      return [];
-    }
-  }));
-  const data = { takes, scores, history, musicXml: Object.fromEntries(originals.flat()) };
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'concert-midi-studio-recovery.json';
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const { createStudioBackup, downloadStudioBackup } = await import('../utils/studioBackup');
+  const backup = await createStudioBackup({ takes, scores, history, profiles: [] }, 'library');
+  downloadStudioBackup(backup, 'concert-midi-studio-recovery.json');
 }
 
 export function StorageWarning(props: StorageWarningProps) {

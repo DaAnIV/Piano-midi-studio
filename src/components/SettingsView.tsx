@@ -22,8 +22,10 @@ import { MidiConnectionsPanel } from './MidiConnectionsPanel';
 import { MidiMonitor } from './MidiMonitor';
 import { OpenSourceLicenses } from './OpenSourceLicenses';
 import { SoundControls } from './SoundControls';
+import { StorageBackupPanel, type StorageBackupProps } from './StorageBackupPanel';
 
 interface SettingsViewProps {
+  backup: StorageBackupProps;
   activeTab: SettingsTab;
   themePreference: ThemePreference;
   systemTheme: ThemeMode;
@@ -98,6 +100,7 @@ const PANEL_ID_TO_TAB: Record<string, SettingsTab> = {
 };
 
 export function SettingsView({
+  backup,
   activeTab,
   themePreference,
   systemTheme,
@@ -429,7 +432,7 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* Open-Source Licenses & Third-Party Notices */}
+      <StorageBackupPanel {...backup} />
       <OpenSourceLicenses />
     </div>
   );

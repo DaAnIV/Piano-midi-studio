@@ -140,7 +140,7 @@ export function useTrainingSession({
   onNotify,
 }: UseTrainingSessionOptions) {
   const pieceStorage = useStoredCollection<TrainingPiece>(IDB_PIECES_KEY, STORAGE_PIECES_KEY);
-  const historyStorage = useStoredCollection<PracticeRunRecord>(IDB_HISTORY_KEY, STORAGE_HISTORY_KEY, 50);
+  const historyStorage = useStoredCollection<PracticeRunRecord>(IDB_HISTORY_KEY, STORAGE_HISTORY_KEY);
   const { items: storedPieces, edit: setUserPieces, hydrated: piecesHydrated } = pieceStorage;
   const removedScores = useMemo(() => new Set(entries.filter((entry) => entry.kind === 'score').map((entry) => entry.id)), [entries]);
   const libraryScores = useMemo(() => storedPieces.filter((piece) => !removedScores.has(piece.id)), [removedScores, storedPieces]);
@@ -1660,6 +1660,8 @@ export function useTrainingSession({
   return {
     pieceStorage,
     historyStorage,
+    backupScores: libraryScores,
+    history,
     libraryScores: workingLibrary,
     archiveScore,
     openLibraryScore,

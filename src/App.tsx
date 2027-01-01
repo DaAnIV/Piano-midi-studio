@@ -27,6 +27,7 @@ import type { RecordedMidiEvent } from './types/midi';
 import type { MidiInputPacket } from './platform/midiProvider';
 import { MidiVoiceOwners } from './services/midiVoiceOwners';
 import { StorageWarning } from './components/StorageWarning';
+import type { useStoredCollection } from './hooks/useStoredCollection';
 import { useRecorder } from './hooks/useRecorder';
 import { useTrainingSession } from './hooks/useTrainingSession';
 import { useVisualKeyboard } from './hooks/useVisualKeyboard';
@@ -124,6 +125,15 @@ function hydrateStudioSettings(
       echoKeyboardToSamePiano,
     }),
   };
+}
+
+async function restoreCollection<T extends { id: string }>(
+  store: ReturnType<typeof useStoredCollection<T>>,
+  incoming: T[]
+): Promise<boolean> {
+  if (!store.hydrated) return false;
+  const { missingBackupRecords } = await import('./utils/studioBackup');
+  return await store.edit((previous) => [...previous, ...missingBackupRecords(previous, incoming)]) === 'committed';
 }
 
 function liveModeToPlaybackTarget(mode: LivePlayMode): 'piano' | 'device' | 'both' {
@@ -1637,6 +1647,27 @@ export default function App() {
             }
           >
             <SettingsView
+              backup={{
+                data: {
+                  takes: recorder.takes, scores: training.backupScores,
+                  history: training.history, profiles: deviceProfiles.profiles,
+                },
+                existing: {
+                  takes: recorder.storage.items,
+                  scores: [...training.pieceStorage.items, ...training.pieces.filter((piece) => piece.sourceType === 'builtin')],
+                  history: training.historyStorage.items,
+                  profiles: deviceProfiles.storedProfiles,
+                },
+                restore: async (data, originals) => {
+                  const { restoreStudioBackup } = await import('./utils/studioBackup');
+                  return restoreStudioBackup(data, originals, {
+                    takes: (takes) => restoreCollection(recorder.storage, takes),
+                    scores: (scores) => restoreCollection(training.pieceStorage, scores),
+                    history: (history) => restoreCollection(training.historyStorage, history),
+                    profiles: deviceProfiles.importProfiles,
+                  });
+                },
+              }}
               activeTab={settingsTab}
               themePreference={themePreference}
               systemTheme={systemTheme}

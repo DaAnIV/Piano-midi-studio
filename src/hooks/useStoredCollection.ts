@@ -26,12 +26,13 @@ export function useStoredCollection<T>(key: string, legacyKey: string, limit = I
     const version = ++writeVersion.current;
     setSaving(true);
     const result = await savePersistedJson(key, snapshot);
-    if (version !== writeVersion.current) return;
+    if (version !== writeVersion.current) return result;
     setSaving(false);
     setError(result === 'committed' ? null : 'save');
     if (result === 'committed') {
       for (const effect of commitEffects.current.splice(0)) effect(snapshot);
     }
+    return result;
   }, [key]);
 
   const edit = useCallback((change: CollectionEdit<T>, afterCommit?: (items: T[]) => void) => {
@@ -39,7 +40,7 @@ export function useStoredCollection<T>(key: string, legacyKey: string, limit = I
     if (!ready.current) edits.current.push(change);
     current.current = change(current.current).slice(0, limit);
     setItems(current.current);
-    if (ready.current) void save(current.current);
+    return ready.current ? save(current.current) : undefined;
   }, [limit, save]);
 
   const load = useCallback(async () => {

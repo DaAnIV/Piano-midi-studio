@@ -121,11 +121,27 @@ export function useDeviceProfiles(pending: PendingDeletion[]) {
     return true;
   }, []);
 
+  const importProfiles = useCallback((incoming: DeviceProfile[]) => {
+    const current = profileMapRef.current;
+    const added = incoming.filter((profile) => !Object.hasOwn(current, profile.id));
+    const next = Object.fromEntries([...Object.entries(current), ...added.map((profile) => [profile.id, profile] as const)]);
+    try {
+      localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(next));
+    } catch {
+      return false;
+    }
+    profileMapRef.current = next;
+    setProfileMap(next);
+    return true;
+  }, []);
+
   return {
     profiles,
+    storedProfiles: Object.values(profileMap),
     getProfileByName,
     getProfileById,
     saveProfile,
     discardProfile,
+    importProfiles,
   };
 }
