@@ -21,6 +21,7 @@ import {
   useDualPedals,
 } from './hooks/useDualPedals';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import type { RecordedMidiEvent } from './types/midi';
 import type { MidiInputPacket } from './platform/midiProvider';
 import { MidiVoiceOwners } from './services/midiVoiceOwners';
 import { StorageWarning } from './components/StorageWarning';
@@ -394,6 +395,7 @@ export default function App() {
 
   // 1b. Zero-audio visual tracker so Piano Roll & keyboard stay live in MIDI Out Thru & Piano Out modes
   const visualKb = useVisualKeyboard(settings.halfDamperEnabled);
+  const recordingVisual = useVisualKeyboard(settings.halfDamperEnabled);
 
   // 2. Dynamic 1–3 Pedal State, Auto-Detection & Presets Hook
   const dualPedals = useDualPedals(showToast);
@@ -713,8 +715,10 @@ export default function App() {
   } = visualKb;
   const { sendHandoffNote, sendThruDamper, sendThruSoft, sendThruSostenuto } = midi;
   const { pedalsRef, setPedalValues, syncGaugeByFunction } = dualPedals;
+  const livePedalMeters = useRef(new Map<PedalFunction, number>());
+  const recordingPedalMeters = useRef(new Set<PedalFunction>());
 
-  const localVoices = useMemo(() => new MidiVoiceOwners(([status, number, value], source) => {
+  const localVoices = useMemo(() => new MidiVoiceOwners(([status, number, value]) => {
     const playLocal = settingsRef.current.liveMode !== 'hw-thru';
     if (status === 0x90) {
       if (playLocal) audioNoteOn(number, value);
@@ -723,18 +727,15 @@ export default function App() {
       audioNoteOff(number);
       visualNoteOff(number);
     } else if (number === 64) {
-      if (source === 'recording') syncGaugeByFunction('sustain', value);
       if (playLocal) audioSetDamper(value);
       else visualSetDamper(value);
     } else if (number === 66) {
-      if (source === 'recording') syncGaugeByFunction('sostenuto', value);
       if (playLocal) audioSetSostenuto(value);
       else visualSetSostenuto(value);
     } else if (number === 67) {
-      if (source === 'recording') syncGaugeByFunction('soft', value);
       if (playLocal) audioSetSoft(value);
     }
-  }), [audioNoteOff, audioNoteOn, audioSetDamper, audioSetSoft, audioSetSostenuto, syncGaugeByFunction,
+  }), [audioNoteOff, audioNoteOn, audioSetDamper, audioSetSoft, audioSetSostenuto,
     visualNoteOff, visualNoteOn, visualSetDamper, visualSetSostenuto]);
 
   const dispatchNote = useCallback(
@@ -831,16 +832,19 @@ export default function App() {
 
       if (fn === 'sustain') {
         const effVal = settingsRef.current.halfDamperEnabled ? v : v >= 64 ? 127 : 0;
+        livePedalMeters.current.set('sustain', effVal);
         localVoices.apply('live', [0xb0, 64, effVal]);
         if (sendThru) sendThruDamper(effVal);
         if (!skipRecord) recordEventRef.current(0xb0, 64, effVal, timestamp);
       } else if (fn === 'sostenuto') {
         const isOn = v >= 64;
         const binVal = isOn ? 127 : 0;
+        livePedalMeters.current.set('sostenuto', binVal);
         localVoices.apply('live', [0xb0, 66, binVal]);
         if (sendThru) sendThruSostenuto(isOn);
         if (!skipRecord) recordEventRef.current(0xb0, 66, binVal, timestamp);
       } else if (fn === 'soft') {
+        livePedalMeters.current.set('soft', v);
         localVoices.apply('live', [0xb0, 67, v]);
         if (sendThru) sendThruSoft(v);
         if (!skipRecord) recordEventRef.current(0xb0, 67, v, timestamp);
@@ -857,33 +861,51 @@ export default function App() {
 
   // 5. Dedicated MIDI Recorder & Playback Hook
   const releaseRecordingVoices = useCallback(() => {
-    localVoices.release('recording');
+    audio.cancelRecordingAudio();
+    recordingVisual.allNotesOff();
     midi.releaseVoices('recording');
-  }, [localVoices, midi.releaseVoices]);
+    for (const fn of recordingPedalMeters.current) {
+      syncGaugeByFunction(fn, livePedalMeters.current.get(fn) ?? 0);
+    }
+    recordingPedalMeters.current.clear();
+  }, [audio.cancelRecordingAudio, recordingVisual.allNotesOff, midi.releaseVoices, syncGaugeByFunction]);
+
+  const playbackMessage = ({ status, data1, data2 }: RecordedMidiEvent): number[] | null => {
+    const command = status & 0xf0;
+    if (command === 0x90 || command === 0x80) {
+      return [command, Math.max(21, Math.min(108, data1)), command === 0x80 ? 0 : data2];
+    }
+    if (command !== 0xb0 || (data1 !== 64 && data1 !== 66 && data1 !== 67)) return null;
+    const binary = data1 === 66 || (data1 === 64 && !settingsRef.current.halfDamperEnabled);
+    return [0xb0, data1, binary ? (data2 >= 64 ? 127 : 0) : data2];
+  };
 
   const recorder = useRecorder({
     waitForNote: settings.waitForNote,
     halfDamper: settings.halfDamperEnabled,
-    onPlaybackNote: (note, velocity) => {
-      const pitch = Math.max(21, Math.min(108, note));
-      localVoices.apply('recording', [velocity > 0 ? 0x90 : 0x80, pitch, velocity]);
-      if (velocity > 0 && settingsRef.current.liveMode !== 'app-audio') {
-        recentlySentMidiOutAtRef.current.set(pitch, performance.now());
-      }
-      if (velocity === 0 || settingsRef.current.liveMode !== 'app-audio') {
-        midi.sendThruNote(pitch, velocity, 'recording');
-      }
+    scheduleEvent: (event, deadline) => {
+      const message = playbackMessage(event);
+      if (!message) return;
+      if (settingsRef.current.liveMode !== 'hw-thru') audio.scheduleRecordingAudio(message, deadline);
+      if (settingsRef.current.liveMode !== 'app-audio') midi.scheduleRecordingMidi(message, deadline);
     },
-    onPlaybackPedal: (fn, value) => {
-      const cc = fn === 'sustain' ? 64 : fn === 'sostenuto' ? 66 : 67;
-      const effective = fn === 'sostenuto' || (fn === 'sustain' && !settingsRef.current.halfDamperEnabled)
-        ? (value >= 64 ? 127 : 0)
-        : value;
-      const message = [0xb0, cc, effective];
-      localVoices.apply('recording', message);
-      if (effective === 0 || settingsRef.current.liveMode !== 'app-audio') {
-        midi.sendRawOut(message, undefined, 'recording');
+    presentEvent: (event) => {
+      const message = playbackMessage(event);
+      if (!message) return;
+      const [status, pitch, value] = message;
+      if (status === 0x90 && value > 0) {
+        recordingVisual.noteOn(pitch);
+        if (settingsRef.current.liveMode !== 'app-audio') recentlySentMidiOutAtRef.current.set(pitch, performance.now());
+      } else if (status === 0x80 || status === 0x90) {
+        recordingVisual.noteOff(pitch);
+      } else {
+        const fn = pitch === 64 ? 'sustain' : pitch === 66 ? 'sostenuto' : 'soft';
+        if (fn === 'sustain') recordingVisual.setDamper(value);
+        if (fn === 'sostenuto') recordingVisual.setSostenuto(value);
+        recordingPedalMeters.current.add(fn);
+        syncGaugeByFunction(fn, value);
       }
+      if (settingsRef.current.liveMode !== 'app-audio') midi.presentRecordingMidi(message);
     },
     onStopAllSound: releaseRecordingVoices,
     onNotify: showToast,
@@ -1069,6 +1091,7 @@ export default function App() {
     training.stopListenPlayback();
     recorder.stopPlayback();
     recorder.resetRecordingPedals();
+    livePedalMeters.current.clear();
     audio.allNotesOff();
     visualKb.allNotesOff();
     dualPedals.resetPedalValues();
@@ -1331,29 +1354,14 @@ export default function App() {
   });
 
   const combinedKeyboardState = useMemo<KeyboardVisualState>(() => {
-    const a = audio.keyboardState;
-    const v = visualKb.keyboardState;
-    if (
-      v.activeNotes.size === 0 &&
-      v.sostenutoNotes.size === 0 &&
-      v.sustainNotes.size === 0
-    ) {
-      return a;
-    }
-    if (
-      a.activeNotes.size === 0 &&
-      a.sostenutoNotes.size === 0 &&
-      a.sustainNotes.size === 0
-    ) {
-      return v;
-    }
+    const keyboards = [audio.keyboardState, visualKb.keyboardState, recordingVisual.keyboardState];
     return {
-      activeNotes: new Set<number>([...a.activeNotes, ...v.activeNotes]),
-      sostenutoNotes: new Set<number>([...a.sostenutoNotes, ...v.sostenutoNotes]),
-      sustainNotes: new Set<number>([...a.sustainNotes, ...v.sustainNotes]),
-      voiceCount: a.voiceCount + v.voiceCount,
+      activeNotes: new Set(keyboards.flatMap((state) => [...state.activeNotes])),
+      sostenutoNotes: new Set(keyboards.flatMap((state) => [...state.sostenutoNotes])),
+      sustainNotes: new Set(keyboards.flatMap((state) => [...state.sustainNotes])),
+      voiceCount: keyboards.reduce((total, state) => total + state.voiceCount, 0),
     };
-  }, [audio.keyboardState, visualKb.keyboardState]);
+  }, [audio.keyboardState, visualKb.keyboardState, recordingVisual.keyboardState]);
 
   const isThreePedalLayout = dualPedals.pedals.length === 3;
 

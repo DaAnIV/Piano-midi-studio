@@ -11,6 +11,7 @@ import { encodeBleMidiPacket, parseBleMidiPacket } from '../utils/midiProtocol';
 
 import { browserMidi, type MidiConnection, type MidiInputPacket, type MidiOutputPort, type MidiProvider } from '../platform/midiProvider';
 import { isNativeShell } from '../platform/capacitorEnvironment';
+import { ScheduledMidiOutput } from './scheduledMidiOutput';
 import { MidiVoiceOwners, type MidiVoiceSource } from './midiVoiceOwners';
 
 const BLE_MIDI_SERVICE_UUID = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
@@ -308,7 +309,7 @@ export class StudioMidiManager {
   private bleDisconnectPending: Promise<void> = Promise.resolve();
   private bleListeners: AbortController | null = null;
 
-  private usbVoices: MidiVoiceOwners | null = null;
+  private usbVoices: ScheduledMidiOutput | null = null;
   private bleVoices: MidiVoiceOwners | null = null;
   private usbOutput: MidiOutputPort | null = null;
   private pendingUsbReleases = new Map<string, number[][]>();
@@ -545,10 +546,10 @@ export class StudioMidiManager {
     });
   }
 
-  private sendUsb(out: MidiOutputPort, message: number[]): boolean {
+  private sendUsb(out: MidiOutputPort, message: number[], timestamp?: number): boolean {
     if (out.state === 'disconnected') return false;
     try {
-      out.send(message);
+      out.send(message, timestamp);
       return true;
     } catch {
       return false;
@@ -559,17 +560,23 @@ export class StudioMidiManager {
     const output = this.midiAccess?.outputs.get(id);
     const next = output?.state === 'connected' ? output : null;
     if (next !== this.usbOutput) {
-      this.usbVoices?.releaseAll();
+      this.usbVoices?.release();
       this.usbOutput = next;
-      this.usbVoices = next ? new MidiVoiceOwners((message) => {
-        if (this.sendUsb(next, message)) return;
+      this.usbVoices = next ? new ScheduledMidiOutput((message, timestamp) => {
+        if (this.sendUsb(next, message, timestamp)) return;
         const pending = this.pendingUsbReleases.get(next.id) ?? [];
         // Only replay releases after reconnecting, never attacks.
         if ((message[0] & 0xf0) === 0x80 || ((message[0] & 0xf0) === 0xb0 && message[2] === 0)) {
           pending.push(message);
           this.pendingUsbReleases.set(next.id, pending);
         }
-      }) : null;
+      }, next.clearScheduled ? () => {
+        try {
+          next.clearScheduled?.();
+        } catch {
+          // The output can close while a queue is being cancelled.
+        }
+      } : undefined) : null;
       if (next) {
         const pending = this.pendingUsbReleases.get(next.id) ?? [];
         const failed = pending.filter((message) => !this.sendUsb(next, message));
@@ -591,11 +598,21 @@ export class StudioMidiManager {
     if (this.bleChar && this.bleDevice) this.sendBluetooth(this.bleChar, this.bleDevice, message);
   }
 
+  public scheduleRecording(message: number[], timestamp: number): void {
+    if (this.suspended || !this.usbOutput?.clearScheduled) return;
+    this.usbVoices?.apply('recording', message, timestamp);
+  }
+
+  public presentRecording(message: number[]): void {
+    if (this.suspended) return;
+    if (!this.usbOutput?.clearScheduled) this.usbVoices?.apply('recording', message);
+    this.bleVoices?.apply('recording', message);
+  }
+
   public releaseVoices(source?: MidiVoiceSource): void {
-    for (const output of [this.usbVoices, this.bleVoices]) {
-      if (source) output?.release(source);
-      else output?.releaseAll();
-    }
+    this.usbVoices?.release(source);
+    if (source) this.bleVoices?.release(source);
+    else this.bleVoices?.releaseAll();
   }
 
   public hasHardwareOutput(): boolean {

@@ -8,6 +8,7 @@ import type {
 
 export function useAudioEngine(settings: StudioSettings) {
   const engineRef = useRef<ConcertGrandEngine | null>(null);
+  const transportRef = useRef<ConcertGrandEngine | null>(null);
   const [sampleStatus, setSampleStatus] = useState<SampleEngineStatus>('synth');
   const [sampleProgress, setSampleProgress] = useState(0);
   const [audioState, setAudioState] = useState<AudioContextState | 'idle'>('idle');
@@ -39,6 +40,8 @@ export function useAudioEngine(settings: StudioSettings) {
     engineRef.current = engine;
 
     return () => {
+      transportRef.current?.cancelTransport();
+      transportRef.current = null;
       engine.allNotesOff();
     };
   }, []);
@@ -97,6 +100,16 @@ export function useAudioEngine(settings: StudioSettings) {
     engineRef.current?.allNotesOff();
   }, []);
 
+  const scheduleRecordingAudio = useCallback((message: number[], deadline: number) => {
+    transportRef.current ??= engineRef.current?.createTransport() ?? null;
+    transportRef.current?.scheduleTransport(message, deadline);
+  }, []);
+
+  const cancelRecordingAudio = useCallback(() => {
+    transportRef.current?.cancelTransport();
+    transportRef.current = null;
+  }, []);
+
   const playMetronomeClick = useCallback((isAccent = false) => {
     engineRef.current?.playMetronomeClick(isAccent);
   }, []);
@@ -124,6 +137,8 @@ export function useAudioEngine(settings: StudioSettings) {
     setSostenuto,
     setSoft,
     allNotesOff,
+    scheduleRecordingAudio,
+    cancelRecordingAudio,
     playMetronomeClick,
     getDamperTauSeconds,
   };

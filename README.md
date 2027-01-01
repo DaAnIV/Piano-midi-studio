@@ -10,7 +10,7 @@ Live app: **https://daaniv.github.io/Piano-midi-studio/**
 - **Dynamic 1–3 Pedal Engine**: Half-damper sustain (CC 64), true sostenuto (CC 66), and una corda soft (CC 67) with guided pedal detection, polarity invert, continuous/switch auto-promotion, and adjustable decay curve.
 - **Concert Grand Web Audio Engine**: Progressive Salamander Grand sample loading with zero-latency synthesized physical-model fallback, stereo soundboard imaging, hall reverb, and vintage electric piano preset.
 - **Multi-Touch 88-Key Piano Roll**: Touch-friendly zoom, octave jump controls, real-time upward-scrolling waterfall roll, polyphonic pointer chords, glissando drag, and QWERTY shortcuts (`Z–M` / `Q–P`, `Space` / `Shift` / `Alt` pedals).
-- **Quick MIDI Recorder**: Wait-for-note armed recording, 16ms lookahead playback scheduler with seekable scrubbing, IndexedDB persistence, and Standard MIDI (`.mid`) export.
+- **Quick MIDI Recorder**: Wait-for-note armed recording, bounded playback lookahead for Web Audio and timestamped Web MIDI with seekable scrubbing, IndexedDB persistence, and Standard MIDI (`.mid`) export.
 - **Interactive Score Training (`#train`)**:
   - Client-side engraving powered by OpenSheetMusicDisplay v3 (Page & Strip views, full-screen music stand, transposition, A–B section looping, inline Quick-Fix note editing).
   - **Wait Mode** (Flow-Through & Strict Wait) and **Tempo Mode** with an audible woodblock metronome and count-in.

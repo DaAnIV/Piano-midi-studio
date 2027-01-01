@@ -48,6 +48,13 @@ export class MidiVoiceOwners {
     this.send(message, source);
   }
 
+  public fork(send: (message: number[], source: MidiVoiceSource) => void): MidiVoiceOwners {
+    const copy = new MidiVoiceOwners(send);
+    for (const [key, owners] of this.notes) copy.notes.set(key, new Set(owners));
+    for (const [key, values] of this.pedals) copy.pedals.set(key, new Map(values));
+    return copy;
+  }
+
   public release(source: MidiVoiceSource): void {
     for (const key of this.notes.keys()) this.apply(source, [0x80 | (key >> 7), key & 127, 0]);
     for (const key of this.pedals.keys()) this.apply(source, [0xb0 | (key >> 7), key & 127, 0]);

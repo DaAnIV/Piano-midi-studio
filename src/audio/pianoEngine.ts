@@ -106,6 +106,7 @@ export class ConcertGrandEngine {
   private loadingStarted = false;
 
   private voices: ActiveVoice[] = [];
+  private pedalResonances = new Set<AudioBufferSourceNode>();
   private nextVoiceId = 1;
   private pendingDeferredNotes = new Map<number, { released: boolean }>();
 
@@ -135,6 +136,40 @@ export class ConcertGrandEngine {
     this.onSampleStatusChange = callbacks?.onSampleStatusChange;
     this.onStateChange = callbacks?.onStateChange;
     this.onAudioStateChange = callbacks?.onAudioStateChange;
+  }
+
+  /** A transport voice bank sharing the output and samples, with its own pedal and note state. */
+  public createTransport(): ConcertGrandEngine | null {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.pianoBus) return null;
+    const engine = new ConcertGrandEngine();
+    engine.ctx = ctx;
+    engine.pianoBus = this.pianoBus;
+    engine.sampleBuffers = this.sampleBuffers;
+    engine.soundPreset = this.soundPreset;
+    engine.brightness = this.brightness;
+    engine.tuningHz = this.tuningHz;
+    engine.halfDamperEnabled = this.halfDamperEnabled;
+    engine.halfDamperCurve = this.halfDamperCurve;
+    return engine;
+  }
+
+  public scheduleTransport(message: number[], deadline: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const when = ctx.currentTime + Math.max(0, (deadline - performance.now()) / 1000);
+    const [status, key, value] = message;
+    if (status === 0x90 && value > 0) this.triggerVoice(ctx, key, value, when);
+    else if (status === 0x80 || status === 0x90) this.noteOff(key, when);
+    else if (status === 0xb0 && key === 64) this.setDamper(value, when);
+    else if (status === 0xb0 && key === 66) this.setSostenuto(value, when);
+    else if (status === 0xb0 && key === 67) this.setSoft(value, when);
+  }
+
+  public cancelTransport(): void {
+    for (const voice of [...this.voices]) this.killVoiceImmediate(voice);
+    for (const source of this.pedalResonances) source.stop();
+    this.pedalResonances.clear();
   }
 
   private setPlaybackAudioSession(): void {
@@ -428,14 +463,13 @@ export class ConcertGrandEngine {
     this.triggerVoice(ctx, note, velocity);
   }
 
-  private triggerVoice(ctx: AudioContext, note: number, velocity: number): void {
+  private triggerVoice(ctx: AudioContext, note: number, velocity: number, now = ctx.currentTime): void {
     if (!this.pianoBus) return;
-    const now = ctx.currentTime;
 
     // Retrigger management: gently damp older voices on the same pitch so repeated notes stay clean
     for (const v of this.voices) {
       if (v.note === note && !v.sostenutoCaptured) {
-        this.dampVoice(v, 0.045, 'dry');
+        this.dampVoice(v, 0.045, 'dry', now);
       }
     }
 
@@ -689,13 +723,13 @@ export class ConcertGrandEngine {
       if (!voice.physicallyHeld && !voice.sostenutoCaptured) {
         this.killVoiceImmediate(voice);
       }
-    }, 18000);
+    }, 18000 + Math.max(0, (now - ctx.currentTime) * 1000));
 
     this.voices.push(voice);
     this.emitVisualState();
   }
 
-  public noteOff(note: number): void {
+  public noteOff(note: number, when = this.ctx?.currentTime ?? 0): void {
     const pending = this.pendingDeferredNotes.get(note);
     if (pending) {
       pending.released = true;
@@ -718,10 +752,10 @@ export class ConcertGrandEngine {
         voice.dampingPhase = 'none';
       } else if (this.halfDamperEnabled && this.damperValue >= 0.15) {
         voice.damperHeld = true;
-        this.dampVoice(voice, tau, 'half');
+        this.dampVoice(voice, tau, 'half', when);
       } else {
         voice.damperHeld = false;
-        this.dampVoice(voice, tau, 'dry');
+        this.dampVoice(voice, tau, 'dry', when);
       }
     }
 
@@ -732,23 +766,23 @@ export class ConcertGrandEngine {
    * Continuous Half-Damper pedal input (0..127).
    * Smoothly re-damps or re-catches ringing sustained strings in real time!
    */
-  public setDamper(ccValue: number): void {
+  public setDamper(ccValue: number, when = this.ctx?.currentTime ?? 0): void {
     const prev = this.damperValue;
     this.damperValue = Math.max(0, Math.min(1, ccValue / 127));
 
     // Subtle mechanical damper lift resonance when pressing quickly
     if (this.damperValue - prev > 0.22 && this.voices.length > 0) {
-      this.triggerDamperResonance(this.damperValue - prev);
+      this.triggerDamperResonance(this.damperValue - prev, when);
     }
 
-    this.reevaluateSustainedVoices();
+    this.reevaluateSustainedVoices(when);
   }
 
   /**
    * True Sostenuto (CC 66): captures ONLY keys physically held down at the
    * moment the pedal transitions from off (<64) to on (>=64).
    */
-  public setSostenuto(ccValue: number): void {
+  public setSostenuto(ccValue: number, when = this.ctx?.currentTime ?? 0): void {
     const wasOn = this.sostenutoValue >= 0.5;
     this.sostenutoValue = Math.max(0, Math.min(1, ccValue / 127));
     const isOn = this.sostenutoValue >= 0.5;
@@ -769,10 +803,10 @@ export class ConcertGrandEngine {
               v.damperHeld = true;
             } else if (this.halfDamperEnabled && this.damperValue >= 0.15) {
               v.damperHeld = true;
-              this.dampVoice(v, tau, 'half');
+              this.dampVoice(v, tau, 'half', when);
             } else {
               v.damperHeld = false;
-              this.dampVoice(v, tau, 'dry');
+              this.dampVoice(v, tau, 'dry', when);
             }
           }
         }
@@ -785,11 +819,11 @@ export class ConcertGrandEngine {
   /**
    * Una Corda Soft pedal (CC 67, 0..127).
    */
-  public setSoft(ccValue: number): void {
+  public setSoft(ccValue: number, when = this.ctx?.currentTime ?? 0): void {
     this.softValue = Math.max(0, Math.min(1, ccValue / 127));
     // Also subtly warm currently ringing voices respecting the active preset ceiling
     if (this.ctx) {
-      const now = this.ctx.currentTime;
+      const now = when;
       const baseHz =
         this.soundPreset === 'mellow-grand'
           ? 2800 + this.brightness * 2200
@@ -836,13 +870,13 @@ export class ConcertGrandEngine {
     };
   }
 
-  private reevaluateSustainedVoices(): void {
+  private reevaluateSustainedVoices(when = this.ctx?.currentTime ?? 0): void {
     const ctx = this.ctx;
     if (!ctx) {
       this.emitVisualState();
       return;
     }
-    const now = ctx.currentTime;
+    const now = when;
 
     for (const v of [...this.voices]) {
       if (v.physicallyHeld || v.sostenutoCaptured) continue;
@@ -858,32 +892,36 @@ export class ConcertGrandEngine {
           v.gainNode.gain.setValueAtTime(currentGain, now);
           if (v.cleanupTimer !== null) {
             window.clearTimeout(v.cleanupTimer);
-            v.cleanupTimer = window.setTimeout(() => this.killVoiceImmediate(v), 12000);
+            v.cleanupTimer = window.setTimeout(() => this.killVoiceImmediate(v), 12000 + Math.max(0, (when - ctx.currentTime) * 1000));
           }
           v.dampingPhase = 'none';
           v.damperHeld = true;
         }
       } else if (this.halfDamperEnabled && this.damperValue >= 0.15) {
         v.damperHeld = true;
-        this.dampVoice(v, tau, 'half');
+        this.dampVoice(v, tau, 'half', when);
       } else {
         v.damperHeld = false;
-        this.dampVoice(v, tau, 'dry');
+        this.dampVoice(v, tau, 'dry', when);
       }
     }
 
     this.emitVisualState();
   }
 
-  private dampVoice(voice: ActiveVoice, tauSeconds: number, phase: 'half' | 'dry'): void {
+  private dampVoice(voice: ActiveVoice, tauSeconds: number, phase: 'half' | 'dry', when = this.ctx?.currentTime ?? 0): void {
     const ctx = this.ctx;
     if (!ctx) return;
-    const now = ctx.currentTime;
+    const now = when;
 
     voice.dampingPhase = phase;
-    const currentGain = Math.max(0.0001, voice.gainNode.gain.value);
-    voice.gainNode.gain.cancelScheduledValues(now);
-    voice.gainNode.gain.setValueAtTime(currentGain, now);
+    if (now > ctx.currentTime && typeof voice.gainNode.gain.cancelAndHoldAtTime === 'function') {
+      voice.gainNode.gain.cancelAndHoldAtTime(now);
+    } else if (now <= ctx.currentTime) {
+      const currentGain = Math.max(0.0001, voice.gainNode.gain.value);
+      voice.gainNode.gain.cancelScheduledValues(now);
+      voice.gainNode.gain.setValueAtTime(currentGain, now);
+    }
     voice.gainNode.gain.setTargetAtTime(0.00005, now, Math.max(0.015, tauSeconds / 3.2));
 
     // Slightly darken high harmonics as felt touches the string during half-damper
@@ -897,7 +935,7 @@ export class ConcertGrandEngine {
     const stopDelayMs = Math.min(9000, Math.max(180, tauSeconds * 2400));
     voice.cleanupTimer = window.setTimeout(() => {
       this.killVoiceImmediate(voice);
-    }, stopDelayMs);
+    }, stopDelayMs + Math.max(0, (when - ctx.currentTime) * 1000));
   }
 
   private killVoiceImmediate(voice: ActiveVoice): void {
@@ -978,10 +1016,10 @@ export class ConcertGrandEngine {
     osc.stop(now + 0.05);
   }
 
-  private triggerDamperResonance(delta: number): void {
+  private triggerDamperResonance(delta: number, when: number): void {
     const ctx = this.ctx;
     if (!ctx || !this.pianoBus) return;
-    const now = ctx.currentTime;
+    const now = when;
 
     const length = Math.floor(ctx.sampleRate * 0.22);
     const buf = ctx.createBuffer(1, length, ctx.sampleRate);
@@ -1005,7 +1043,9 @@ export class ConcertGrandEngine {
     noise.connect(bp);
     bp.connect(gain);
     gain.connect(this.pianoBus);
+    this.pedalResonances.add(noise);
     noise.onended = () => {
+      this.pedalResonances.delete(noise);
       try {
         noise.disconnect();
         bp.disconnect();

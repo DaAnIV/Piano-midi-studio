@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { PedalFunction, RecordedMidiEvent, RecordingTake } from '../types/midi';
+import type { RecordedMidiEvent, RecordingTake } from '../types/midi';
 import { createDemoEtude, exportTakeToSmf } from '../utils/midiProtocol';
 import { isStudioPedal, pedalSnapshot, restoreRecordingState, type StudioPedal } from '../utils/recordingState';
+import { schedulePlayback } from '../utils/playbackScheduler';
 import { useStoredCollection } from './useStoredCollection';
 
 const STORAGE_TAKES_KEY = 'concert_midi_studio_takes_v1';
@@ -10,8 +11,8 @@ const IDB_TAKES_KEY = 'takes_v1';
 interface UseRecorderOptions {
   waitForNote: boolean;
   halfDamper: boolean;
-  onPlaybackNote: (note: number, velocity: number) => void;
-  onPlaybackPedal: (fn: PedalFunction, value: number) => void;
+  scheduleEvent: (event: RecordedMidiEvent, deadline: number) => void;
+  presentEvent: (event: RecordedMidiEvent) => void;
   onStopAllSound: () => void;
   onNotify?: (msg: string) => void;
   onLog?: (source: 'sys', message: string) => void;
@@ -20,8 +21,8 @@ interface UseRecorderOptions {
 export function useRecorder({
   waitForNote,
   halfDamper,
-  onPlaybackNote,
-  onPlaybackPedal,
+  scheduleEvent,
+  presentEvent,
   onStopAllSound,
   onNotify,
   onLog,
@@ -53,10 +54,7 @@ export function useRecorder({
     livePedals.current.clear();
   }, []);
 
-  // Lookahead scheduler state (avoids flooding thousands of setTimeout calls on long takes)
-  const sortedEventsRef = useRef<RecordedMidiEvent[]>([]);
-  const nextEventIdxRef = useRef(0);
-  const schedulerIntervalRef = useRef<number | null>(null);
+  const cancelScheduleRef = useRef<(() => void) | null>(null);
   const playbackRafRef = useRef<number | null>(null);
   const playbackStartPerfRef = useRef(0);
   const activeTakeRef = useRef<RecordingTake | null>(null);
@@ -81,10 +79,8 @@ export function useRecorder({
   }, [recState]);
 
   const clearPlaybackTimers = useCallback(() => {
-    if (schedulerIntervalRef.current !== null) {
-      window.clearInterval(schedulerIntervalRef.current);
-      schedulerIntervalRef.current = null;
-    }
+    cancelScheduleRef.current?.();
+    cancelScheduleRef.current = null;
     if (playbackRafRef.current !== null) {
       cancelAnimationFrame(playbackRafRef.current);
       playbackRafRef.current = null;
@@ -120,8 +116,6 @@ export function useRecorder({
 
   const stopPlayback = useCallback(() => {
     clearPlaybackTimers();
-    sortedEventsRef.current = [];
-    nextEventIdxRef.current = 0;
     setIsPlaying(false);
     setActivePlaybackTake(null);
     activeTakeRef.current = null;
@@ -186,10 +180,7 @@ export function useRecorder({
 
       const clampedOffset = Math.max(0, Math.min(take.durationMs, startOffsetMs));
       const sorted = take.events.toSorted((a, b) => a.t - b.t);
-      sortedEventsRef.current = sorted;
-
       const { next, prelude } = restoreRecordingState(sorted, clampedOffset, halfDamper);
-      nextEventIdxRef.current = next;
 
       activeTakeRef.current = take;
       setActivePlaybackTake(take);
@@ -201,42 +192,29 @@ export function useRecorder({
       playbackStartPerfRef.current = performance.now() - clampedOffset;
       setIsPlaying(true);
 
-      const dispatch = (event: RecordedMidiEvent) => {
-        const command = event.status & 0xf0;
-        if (command === 0x90 || command === 0x80) {
-          onPlaybackNote(event.data1, command === 0x90 ? event.data2 : 0);
-        } else if (command === 0xb0) {
-          if (event.data1 === 64) onPlaybackPedal('sustain', event.data2);
-          else if (event.data1 === 66) onPlaybackPedal('sostenuto', event.data2);
-          else if (event.data1 === 67) onPlaybackPedal('soft', event.data2);
-        }
-      };
-      for (const event of prelude) dispatch(event);
-
-      const dispatchDueEvents = () => {
-        const activeTake = activeTakeRef.current;
-        if (!activeTake) return;
-
-        const elapsed = performance.now() - playbackStartPerfRef.current;
-        const events = sortedEventsRef.current;
-        let idx = nextEventIdxRef.current;
-
-        while (idx < events.length && events[idx].t <= elapsed) {
-          dispatch(events[idx++]);
-        }
-        nextEventIdxRef.current = idx;
-
-        if (elapsed >= activeTake.durationMs + 200) {
+      const origin = playbackStartPerfRef.current;
+      const start = origin + clampedOffset;
+      for (const event of prelude) {
+        scheduleEvent(event, start);
+        presentEvent(event);
+      }
+      const cancel = schedulePlayback({
+        events: sorted,
+        firstEvent: next,
+        origin,
+        finishAt: origin + take.durationMs + 200,
+        schedule: scheduleEvent,
+        present: presentEvent,
+        finish: () => {
           stopPlayback();
           setTransportMs(0);
-        }
-      };
-
-      // Dispatch any events sitting right at clampedOffset immediately
-      dispatchDueEvents();
-      if (!activeTakeRef.current) return;
-
-      schedulerIntervalRef.current = window.setInterval(dispatchDueEvents, 16);
+        },
+      });
+      if (!activeTakeRef.current) {
+        cancel();
+        return;
+      }
+      cancelScheduleRef.current = cancel;
 
       const tick = () => {
         const activeTake = activeTakeRef.current;
@@ -249,7 +227,7 @@ export function useRecorder({
       };
       playbackRafRef.current = requestAnimationFrame(tick);
     },
-    [halfDamper, onPlaybackNote, onPlaybackPedal, stopPlayback, stopRecording]
+    [halfDamper, presentEvent, scheduleEvent, stopPlayback, stopRecording]
   );
 
   const seekTo = useCallback(

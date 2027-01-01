@@ -14,7 +14,8 @@ export interface MidiInputPort extends MidiPortInfo {
 
 export interface MidiOutputPort extends MidiPortInfo {
   state: 'connected' | 'disconnected';
-  send(message: number[]): void;
+  send(message: number[], timestamp?: number): void;
+  clearScheduled?(): void;
 }
 
 export interface MidiConnection {
@@ -61,13 +62,15 @@ function getInput(port: MIDIInput): MidiInputPort {
 function getOutput(port: MIDIOutput): MidiOutputPort {
   let output = outputAdapters.get(port);
   if (!output) {
+    const schedulable = port as MIDIOutput & { clear?: () => void };
     output = {
       id: port.id,
       name: port.name || 'USB MIDI Output',
       manufacturer: port.manufacturer || '',
       type: 'output',
       get state() { return port.state; },
-      send: (message) => port.send(message),
+      send: (message, timestamp) => port.send(message, timestamp),
+      clearScheduled: typeof schedulable.clear === 'function' ? () => schedulable.clear?.() : undefined,
     };
     outputAdapters.set(port, output);
   }

@@ -385,6 +385,22 @@ export function useWebMidi({
     sendRawOut([0xb0, 123, 0], 'Panic: All Notes Off + Pedals Reset');
   }, [sendBatchOut, sendRawOut]);
 
+  const scheduleRecordingMidi = useCallback((message: number[], timestamp: number) => {
+    const manager = managerRef.current;
+    if (!manager?.hasHardwareOutput()) return;
+    if (message[0] === 0x90 && message[2] > 0 && !ch0VolumeBoostedRef.current) {
+      ch0VolumeBoostedRef.current = true;
+      sendRawOut([0xb0, 7, 127]);
+    }
+    manager.scheduleRecording(message, timestamp);
+  }, [sendRawOut]);
+
+  const presentRecordingMidi = useCallback((message: number[]) => {
+    if (!managerRef.current?.hasHardwareOutput()) return;
+    managerRef.current.presentRecording(message);
+    pulseLed('out');
+  }, [pulseLed]);
+
   const releaseVoices = useCallback((source: MidiVoiceSource) => {
     managerRef.current?.releaseVoices(source);
     if (source === 'live') {
@@ -526,6 +542,8 @@ export function useWebMidi({
     flushHandoff,
     sendHardwarePanic,
     releaseVoices,
+    scheduleRecordingMidi,
+    presentRecordingMidi,
     setLocalControl,
   };
 }
