@@ -675,6 +675,7 @@ export function TrainingView({
         heatmap={showHeatmap ? heatmapMeasures : undefined}
         reviewMeasure={measureReview?.measure}
         piece={activePiece}
+        phoneLayout={phoneLayout}
         compactPractice={compactPractice}
         theme={theme}
         practiceMode={practiceSettings.mode}

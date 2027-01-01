@@ -3,7 +3,7 @@ import { practiceMeasureAccuracy } from '../utils/practiceProgress';
 import { StandInkLayer } from './StandInkLayer';
 import type { StandInk } from '../hooks/useStandInk';
 import { PracticeToolbar } from './PracticeToolbar';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import type { TurnDirection } from '../utils/standPageTurns';
 import { beatInMeasure, measureAtBeat, measureTiming } from '../utils/scoreTimeline';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
@@ -12,6 +12,7 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  Ellipsis,
   Focus,
   GalleryHorizontalEnd,
   Loader2,
@@ -74,6 +75,7 @@ interface GrandStaffViewProps {
     followCursor: boolean;
   };
   piece: TrainingPiece;
+  phoneLayout: boolean;
   compactPractice: boolean;
   theme: ThemeMode;
   practiceMode: PracticeMode;
@@ -226,12 +228,35 @@ function styleVexFlowNoteGroup(
   });
 }
 
+function FullscreenMore({ phoneLayout, disclosure, children }: {
+  phoneLayout: boolean;
+  disclosure: RefObject<HTMLDetailsElement | null>;
+  children: ReactNode;
+}) {
+  if (!phoneLayout) return children;
+  return (
+    <details ref={disclosure} className="ml-auto">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 dark:border-[#2a3347] [&::-webkit-details-marker]:hidden">
+        <Ellipsis className="size-4" aria-hidden="true" />
+        More
+      </summary>
+      <section
+        aria-label="More fullscreen practice controls"
+        className="absolute top-full right-0 mt-1 flex max-h-[calc(100dvh_-_5rem_-_env(safe-area-inset-top,0px)_-_env(safe-area-inset-bottom,0px))] w-[min(21rem,calc(100%_-_3rem))] flex-col items-start gap-3 overflow-y-auto overscroll-contain rounded-l-2xl border border-slate-200 bg-white p-3 shadow-lg dark:border-[#2a3347] dark:bg-[#11151e]"
+      >
+        {children}
+      </section>
+    </details>
+  );
+}
+
 export function GrandStaffView({
   standInk,
   heatmap,
   reviewMeasure,
   reading,
   piece,
+  phoneLayout,
   compactPractice,
   theme,
   practiceMode,
@@ -277,6 +302,7 @@ export function GrandStaffView({
   onAuditionNote,
 }: GrandStaffViewProps) {
   const containerRef = useRef<HTMLElement | null>(null);
+  const moreControlsRef = useRef<HTMLDetailsElement>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const osmdHostRef = useRef<HTMLDivElement | null>(null);
   const osmdInstanceRef = useRef<OsmdInstance | null>(null);
@@ -417,7 +443,15 @@ export function GrandStaffView({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') exitFullScreen();
+      if (e.key !== 'Escape') return;
+      const more = moreControlsRef.current;
+      if (more?.open) {
+        e.preventDefault();
+        more.open = false;
+        more.querySelector('summary')?.focus();
+      } else {
+        exitFullScreen();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
@@ -838,6 +872,7 @@ export function GrandStaffView({
     : zoomScale);
 
   const isCompactViewport = containerWidth < 600;
+  const hideEngravedTitle = isFullScreen && phoneLayout;
   const sliceFromMeasure = sectionEnabled && focusSectionOnly ? loopStartMeasure : 0;
   const sliceUpToMeasure = sectionEnabled && focusSectionOnly ? loopEndMeasure : Number.MAX_VALUE;
 
@@ -889,7 +924,7 @@ export function GrandStaffView({
           defaultColorLabel: inkColor,
           pageBackgroundColor: paperBg,
           drawingParameters: isCompactViewport ? 'compacttight' : 'default',
-          drawTitle: layoutMode === 'page',
+          drawTitle: layoutMode === 'page' && !hideEngravedTitle,
           drawSubtitle: false,
           drawComposer: layoutMode === 'page' && !isCompactViewport,
           drawPartNames: false,
@@ -1004,6 +1039,7 @@ export function GrandStaffView({
   }, [
     containerWidth,
     effectiveZoom,
+    hideEngravedTitle,
     isCompactViewport,
     layoutMode,
     pieceRenderSignature,
@@ -1495,59 +1531,73 @@ export function GrandStaffView({
     );
   };
 
+  const FullscreenScoreOptions = phoneLayout ? 'div' : 'details';
+  const exitFullscreenButton = (
+    <button
+      type="button"
+      onClick={exitFullScreen}
+      className="inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-slate-400 hover:bg-slate-50 sm:min-h-10 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-100 dark:hover:bg-[#1c2436]"
+    >
+      <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+      {phoneLayout ? 'Exit full screen' : 'Exit'}
+    </button>
+  );
+
   return (
     <section
       ref={containerRef}
       aria-label={reading ? 'Engraved sheet music' : 'Live interactive engraved grand staff sheet music'}
       className={
         isFullScreen
-          ? 'fixed inset-0 z-50 flex flex-col bg-[#f8f7f2] dark:bg-[#0b0e15]'
+          ? 'fixed inset-0 z-50 flex flex-col bg-[#f8f7f2] pb-[env(safe-area-inset-bottom,0px)] dark:bg-[#0b0e15]'
           : reading ? 'flex h-full min-h-0 min-w-0 flex-col'
           : 'rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs sm:p-4 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none'
       }
     >
       {!reading && (isFullScreen ? (
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2 backdrop-blur-sm sm:px-5 dark:border-[#1f2636] dark:bg-[#11151e]/95">
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-            <h2 className="truncate text-sm font-semibold text-slate-900 sm:text-base dark:text-slate-100">
-              {piece.title}
-            </h2>
-            <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-              {piece.keySignatureLabel}
-              {transposeSemitones !== 0
-                ? ` (${transposeSemitones > 0 ? '+' : ''}${transposeSemitones} st)`
-                : ''}{' '}
-              · {piece.timeSignatureBeats}/{piece.timeSignatureBeatType} · M{activeMeasure}/
-              {piece.totalMeasures}
-              {isPracticingActive && practiceMode === 'tempo' && countInBeat === 0
-                ? ` · Beat ${Math.floor(beatInMeasure(piece, playheadBeat) + 1e-7)}` : ''}
-            </span>
-            {countInBeat > 0 ? (
-              <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
-                Count-in: {countInBeat}
+        <header className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 pt-[max(0.5rem,env(safe-area-inset-top,0px))] pb-2 backdrop-blur-sm sm:px-5 dark:border-[#1f2636] dark:bg-[#11151e]/95">
+          {!phoneLayout && (
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+              <h2 className="truncate text-sm font-semibold text-slate-900 sm:text-base dark:text-slate-100">
+                {piece.title}
+              </h2>
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                {piece.keySignatureLabel}
+                {transposeSemitones !== 0
+                  ? ` (${transposeSemitones > 0 ? '+' : ''}${transposeSemitones} st)`
+                  : ''}{' '}
+                · {piece.timeSignatureBeats}/{piece.timeSignatureBeatType} · M{activeMeasure}/
+                {piece.totalMeasures}
+                {isPracticingActive && practiceMode === 'tempo' && countInBeat === 0
+                  ? ` · Beat ${Math.floor(beatInMeasure(piece, playheadBeat) + 1e-7)}` : ''}
               </span>
-            ) : isPlayingPiece ? (
-              <span className="font-mono text-xs font-semibold text-sky-700 dark:text-sky-300">
-                Playing
-              </span>
-            ) : isPracticingActive ? (
-              <span
-                className={`font-mono text-xs font-semibold ${
-                  liveErrorCount > 0
-                    ? 'text-rose-700 dark:text-rose-400'
-                    : 'text-emerald-700 dark:text-emerald-400'
-                }`}
-              >
-                {liveErrorCount} {liveErrorCount === 1 ? 'error' : 'errors'}
-              </span>
-            ) : null}
-          </div>
+              {countInBeat > 0 ? (
+                <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
+                  Count-in: {countInBeat}
+                </span>
+              ) : isPlayingPiece ? (
+                <span className="font-mono text-xs font-semibold text-sky-700 dark:text-sky-300">
+                  Playing
+                </span>
+              ) : isPracticingActive ? (
+                <span
+                  className={`font-mono text-xs font-semibold ${
+                    liveErrorCount > 0
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {liveErrorCount} {liveErrorCount === 1 ? 'error' : 'errors'}
+                </span>
+              ) : null}
+            </div>
+          )}
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className={phoneLayout ? 'flex w-full items-center gap-1.5' : 'flex flex-wrap items-center gap-1.5 sm:gap-2'}>
             <button
               type="button"
               onClick={onTogglePractice}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors sm:min-h-10 ${
                 isPracticingActive
                   ? 'border-rose-500 bg-rose-600 text-white hover:bg-rose-500'
                   : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-500'
@@ -1569,7 +1619,7 @@ export function GrandStaffView({
             <button
               type="button"
               onClick={onToggleListenPlayback}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors sm:min-h-10 ${
                 isPlayingPiece
                   ? 'border-sky-500 bg-sky-600 text-white hover:bg-sky-500'
                   : 'border-sky-400/60 bg-sky-50 text-sky-800 hover:bg-sky-100 dark:border-sky-500/50 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25'
@@ -1583,45 +1633,87 @@ export function GrandStaffView({
               ) : (
                 <>
                   <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  {playPieceLabel}
+                  {phoneLayout ? 'Play' : playPieceLabel}
                 </>
               )}
             </button>
 
-            <PracticeNavigationControls
-              {...navigation}
-              active={isPracticingActive || isPlayingPiece}
-              activeMeasure={activeMeasure}
-              totalMeasures={sectionEnabled ? loopEndMeasure : piece.totalMeasures}
-              piece={piece}
-              onJumpToMeasure={onJumpToMeasure}
-            />
+            <FullscreenMore phoneLayout={phoneLayout} disclosure={moreControlsRef}>
+              {phoneLayout && (
+                <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                  <h2 className="line-clamp-2 text-sm font-semibold">{piece.title}</h2>
+                  {exitFullscreenButton}
+                </div>
+              )}
+              <PracticeNavigationControls
+                {...navigation}
+                showMeasureJump={!phoneLayout}
+                active={isPracticingActive || isPlayingPiece}
+                activeMeasure={activeMeasure}
+                totalMeasures={sectionEnabled ? loopEndMeasure : piece.totalMeasures}
+                piece={piece}
+                onJumpToMeasure={onJumpToMeasure}
+              />
 
-            <PracticeToolbar mode={practiceMode} onChangeMode={onChangePracticeMode} />
+              <PracticeToolbar mode={practiceMode} onChangeMode={onChangePracticeMode} />
 
-            {/* Quick Wait Policy Switcher in Full-Screen */}
-            {practiceMode === 'wait' && (
+              {/* Quick Wait Policy Switcher in Full-Screen */}
+              {practiceMode === 'wait' && (
+                <div
+                  role="group"
+                  aria-label="Wait mode error behavior"
+                  className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
+                >
+                  {(
+                    [
+                      ['flow', 'Flow'],
+                      ['strict', 'Strict'],
+                    ] as Array<[WaitPolicy, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={waitPolicy === id}
+                      onClick={() => onChangeWaitPolicy(id)}
+                      className={`min-h-[34px] whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        waitPolicy === id
+                          ? id === 'flow'
+                            ? 'bg-white text-emerald-700 shadow-xs dark:bg-emerald-500/20 dark:text-emerald-200 dark:shadow-none'
+                            : 'bg-white text-amber-700 shadow-xs dark:bg-amber-500/20 dark:text-amber-200 dark:shadow-none'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Quick Hand Switcher */}
               <div
                 role="group"
-                aria-label="Wait mode error behavior"
+                aria-label="Hand filter"
                 className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
               >
                 {(
                   [
-                    ['flow', 'Flow'],
-                    ['strict', 'Strict'],
-                  ] as Array<[WaitPolicy, string]>
+                    ['both', 'Both'],
+                    ['rh', 'RH'],
+                    ['lh', 'LH'],
+                  ] as Array<[HandFilter, string]>
                 ).map(([id, label]) => (
                   <button
                     key={id}
                     type="button"
-                    aria-pressed={waitPolicy === id}
-                    onClick={() => onChangeWaitPolicy(id)}
-                    className={`min-h-[34px] whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                      waitPolicy === id
-                        ? id === 'flow'
-                          ? 'bg-white text-emerald-700 shadow-xs dark:bg-emerald-500/20 dark:text-emerald-200 dark:shadow-none'
-                          : 'bg-white text-amber-700 shadow-xs dark:bg-amber-500/20 dark:text-amber-200 dark:shadow-none'
+                    aria-pressed={handFilter === id}
+                    onClick={() => onChangeHandFilter(id)}
+                    className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      handFilter === id
+                        ? id === 'rh'
+                          ? 'bg-white text-sky-700 shadow-xs dark:bg-sky-500/20 dark:text-sky-200 dark:shadow-none'
+                          : id === 'lh'
+                            ? 'bg-white text-violet-700 shadow-xs dark:bg-violet-500/20 dark:text-violet-200 dark:shadow-none'
+                            : 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                     }`}
                   >
@@ -1629,147 +1721,114 @@ export function GrandStaffView({
                   </button>
                 ))}
               </div>
-            )}
 
-            {/* Quick Hand Switcher */}
-            <div
-              role="group"
-              aria-label="Hand filter"
-              className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
-            >
-              {(
-                [
-                  ['both', 'Both'],
-                  ['rh', 'RH'],
-                  ['lh', 'LH'],
-                ] as Array<[HandFilter, string]>
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={handFilter === id}
-                  onClick={() => onChangeHandFilter(id)}
-                  className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                    handFilter === id
-                      ? id === 'rh'
-                        ? 'bg-white text-sky-700 shadow-xs dark:bg-sky-500/20 dark:text-sky-200 dark:shadow-none'
-                        : id === 'lh'
-                          ? 'bg-white text-violet-700 shadow-xs dark:bg-violet-500/20 dark:text-violet-200 dark:shadow-none'
-                          : 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+              <button
+                type="button"
+                aria-pressed={loopEnabled}
+                onClick={onToggleLoop}
+                className={`inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  loopEnabled
+                    ? 'border-sky-500 bg-sky-50 text-sky-800 dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
+                    : 'border-slate-300 bg-white text-slate-600 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-400'
+                }`}
+              >
+                <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+                Loop
+              </button>
 
-
-
-            <button
-              type="button"
-              aria-pressed={loopEnabled}
-              onClick={onToggleLoop}
-              className={`inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                loopEnabled
-                  ? 'border-sky-500 bg-sky-50 text-sky-800 dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
-                  : 'border-slate-300 bg-white text-slate-600 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-400'
-              }`}
-            >
-              <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
-              Loop
-            </button>
-
-            <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 dark:border-[#232b3d] dark:bg-[#0d1017]">
-              <input
-                type="range"
-                aria-label="Full screen tempo speed"
-                min={0.4}
-                max={1.25}
-                step={0.05}
-                value={tempoScale}
-                onChange={(e) => onChangeTempoScale(parseFloat(e.target.value))}
-                className="studio-slider w-20"
-              />
-              <span className="font-mono text-[11px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
-                {Math.round(tempoScale * 100)}% ({effectiveBpm})
-              </span>
-            </div>
-
-            <details className="relative z-10">
-              <summary className="min-h-10 cursor-pointer rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold dark:border-[#2a3347]">
-                Score options
-              </summary>
-              <div className="absolute right-0 top-full flex w-40 flex-col items-start gap-2 rounded-xl border border-slate-300 bg-white p-2 shadow-md dark:border-[#2a3347] dark:bg-[#11151e]">
-                {/* Page / Strip Toggle */}
-                <div
-                  role="group"
-                  aria-label="Score layout mode"
-                  className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={layoutMode === 'page'}
-                    onClick={() => setLayoutMode('page')}
-                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                      layoutMode === 'page'
-                        ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                    Page
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={layoutMode === 'strip'}
-                    onClick={() => setLayoutMode('strip')}
-                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                      layoutMode === 'strip'
-                        ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    <GalleryHorizontalEnd className="h-3.5 w-3.5" aria-hidden="true" />
-                    Strip
-                  </button>
-                </div>
-                {/* Zoom Controls */}
-                <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white dark:border-[#2a3347] dark:bg-[#151b28]">
-                  <button
-                    type="button"
-                    onClick={() => setZoomScale((z) => Math.max(0.55, Number((z - 0.1).toFixed(2))))}
-                    aria-label="Zoom out sheet music"
-                    className="inline-flex min-h-[38px] min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
-                  >
-                    <ZoomOut className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                  <span className="px-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                    {Math.round(effectiveZoom * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setZoomScale((z) => Math.min(1.35, Number((z + 0.1).toFixed(2))))}
-                    aria-label="Zoom in sheet music"
-                    className="inline-flex min-h-[38px] min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
-                  >
-                    <ZoomIn className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
-
-                {renderEditSheetSwitch(true)}
+              <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 dark:border-[#232b3d] dark:bg-[#0d1017]">
+                <input
+                  type="range"
+                  aria-label="Full screen tempo speed"
+                  min={0.4}
+                  max={1.25}
+                  step={0.05}
+                  value={tempoScale}
+                  onChange={(e) => onChangeTempoScale(parseFloat(e.target.value))}
+                  className="studio-slider w-20"
+                />
+                <span className="font-mono text-[11px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                  {Math.round(tempoScale * 100)}% ({effectiveBpm})
+                </span>
               </div>
-            </details>
 
-            <button
-              type="button"
-              onClick={exitFullScreen}
-              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-slate-400 hover:bg-slate-50 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-100 dark:hover:bg-[#1c2436]"
-            >
-              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Exit
-            </button>
+              <FullscreenScoreOptions className={phoneLayout ? 'w-full' : 'relative z-10'}>
+                {!phoneLayout && (
+                  <summary className="min-h-10 cursor-pointer rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold dark:border-[#2a3347]">
+                    Score options
+                  </summary>
+                )}
+                <div className={phoneLayout
+                  ? 'flex flex-wrap items-center gap-2'
+                  : 'absolute right-0 top-full flex w-40 flex-col items-start gap-2 rounded-xl border border-slate-300 bg-white p-2 shadow-md dark:border-[#2a3347] dark:bg-[#11151e]'}>
+                  {/* Page / Strip Toggle */}
+                  <div
+                    role="group"
+                    aria-label="Score layout mode"
+                    className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-[#232b3d] dark:bg-[#0d1017]"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={layoutMode === 'page'}
+                      onClick={() => setLayoutMode('page')}
+                      className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        layoutMode === 'page'
+                          ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      Page
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={layoutMode === 'strip'}
+                      onClick={() => setLayoutMode('strip')}
+                      className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        layoutMode === 'strip'
+                          ? 'bg-white text-slate-950 shadow-xs dark:bg-[#1c2436] dark:text-slate-100 dark:shadow-none'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <GalleryHorizontalEnd className="h-3.5 w-3.5" aria-hidden="true" />
+                      Strip
+                    </button>
+                  </div>
+                  {/* Zoom Controls */}
+                  <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white dark:border-[#2a3347] dark:bg-[#151b28]">
+                    <button
+                      type="button"
+                      onClick={() => setZoomScale((z) => Math.max(0.55, Number((z - 0.1).toFixed(2))))}
+                      aria-label="Zoom out sheet music"
+                      className="inline-flex min-h-[38px] min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+                    >
+                      <ZoomOut className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                    <span className="px-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      {Math.round(effectiveZoom * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setZoomScale((z) => Math.min(1.35, Number((z + 0.1).toFixed(2))))}
+                      aria-label="Zoom in sheet music"
+                      className="inline-flex min-h-[38px] min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+                    >
+                      <ZoomIn className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {renderEditSheetSwitch(true)}
+                </div>
+              </FullscreenScoreOptions>
+
+              {!phoneLayout && exitFullscreenButton}
+            </FullscreenMore>
           </div>
+          {phoneLayout && countInBeat > 0 && (
+            <span className="font-mono text-xs font-bold text-amber-700 dark:text-amber-400">
+              Count-in: {countInBeat}
+            </span>
+          )}
         </header>
       ) : (
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -1954,10 +2013,13 @@ export function GrandStaffView({
       {/* Scrollable OSMD Engraved Sheet Paper Container */}
       <div
         ref={scrollRef}
+        onClickCapture={() => {
+          if (moreControlsRef.current?.open) moreControlsRef.current.open = false;
+        }}
         className={
           reading ? 'studio-scroll relative min-h-0 flex-1 overflow-auto bg-[#fffefa] dark:bg-[#0b0e15]'
           : isFullScreen
-            ? `studio-scroll relative flex-1 bg-[#fffefa] px-2 py-3 sm:px-6 dark:bg-[#0b0e15] ${
+            ? `studio-scroll relative min-h-0 flex-1 bg-[#fffefa] px-2 py-3 sm:px-6 dark:bg-[#0b0e15] ${
                 isEditMode ? 'border-t-2 border-t-amber-400/80 dark:border-t-amber-500/60' : ''
               } ${
                 layoutMode === 'page' ? 'overflow-y-auto overflow-x-hidden' : 'overflow-x-auto overflow-y-auto'

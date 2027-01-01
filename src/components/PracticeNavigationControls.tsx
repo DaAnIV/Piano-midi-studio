@@ -21,12 +21,14 @@ export function PracticeNavigationControls({
   onRestartPractice,
   onFromBeginning,
   onJumpToMeasure,
+  showMeasureJump = true,
 }: PracticeNavigationProps & {
   active: boolean;
   activeMeasure: number;
   totalMeasures: number;
   piece: TrainingPiece;
   onJumpToMeasure: (measure: number) => void;
+  showMeasureJump?: boolean;
 }) {
   const [destination, setDestination] = useState('');
   const measure = measureAtBeat(piece, startMarkerBeat);
@@ -44,34 +46,38 @@ export function PracticeNavigationControls({
             {isPaused ? 'Resume' : 'Pause'}
           </button>
           <button type="button" onClick={onRestartPractice} className={style}>Restart</button>
-          <button
-            type="button"
-            disabled={activeMeasure >= totalMeasures}
-            onClick={() => onJumpToMeasure(activeMeasure + 1)}
-            className={`${style} disabled:opacity-50`}
-          >
-            Next measure
-          </button>
+          {showMeasureJump && (
+            <button
+              type="button"
+              disabled={activeMeasure >= totalMeasures}
+              onClick={() => onJumpToMeasure(activeMeasure + 1)}
+              className={`${style} disabled:opacity-50`}
+            >
+              Next measure
+            </button>
+          )}
         </>
       )}
-      <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={(event) => {
-        event.preventDefault();
-        const selected = Number(destination);
-        if (Number.isInteger(selected) && selected >= 1 && selected <= totalMeasures) onJumpToMeasure(selected);
-      }}>
-        <label className="flex items-center gap-1.5 text-xs">
-          Measure
-          <input
-            type="number" min={1} max={totalMeasures} step={1}
-            aria-label="Go to measure number"
-            placeholder={String(activeMeasure)}
-            value={destination}
-            onChange={(event) => setDestination(event.target.value)}
-            className="min-h-11 w-16 rounded-lg border border-slate-300 bg-white px-1.5 dark:border-slate-600 dark:bg-[#11151e]"
-          />
-        </label>
-        <button type="submit" className={style}>Go to measure</button>
-      </form>
+      {showMeasureJump && (
+        <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={(event) => {
+          event.preventDefault();
+          const selected = Number(destination);
+          if (Number.isInteger(selected) && selected >= 1 && selected <= totalMeasures) onJumpToMeasure(selected);
+        }}>
+          <label className="flex items-center gap-1.5 text-xs">
+            Measure
+            <input
+              type="number" min={1} max={totalMeasures} step={1}
+              aria-label="Go to measure number"
+              placeholder={String(activeMeasure)}
+              value={destination}
+              onChange={(event) => setDestination(event.target.value)}
+              className="min-h-11 w-16 rounded-lg border border-slate-300 bg-white px-1.5 dark:border-slate-600 dark:bg-[#11151e]"
+            />
+          </label>
+          <button type="submit" className={style}>Go to measure</button>
+        </form>
+      )}
       <button type="button" onClick={onFromBeginning} className={style}>From beginning</button>
     </div>
   );

@@ -256,6 +256,56 @@ test('a bad reference or storage failure keeps the selected practice file availa
   await expect(page.getByLabel('Select practice piece').locator('option:checked')).toHaveText(/Browser practice fixture/);
 });
 
+test('fullscreen Train keeps the score and primary actions visible on phones', async ({ page }, testInfo) => {
+  const phone = testInfo.project.name === 'phone';
+  if (phone) {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.addInitScript(() => {
+      Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { value: undefined });
+    });
+  }
+  await page.goto('./#train');
+  const staff = page.getByRole('region', { name: 'Live interactive engraved grand staff sheet music' });
+  const secondMeasure = staff.getByRole('button', { name: 'Jump to measure 2', exact: true });
+  await expect(secondMeasure).toBeAttached();
+  await staff.getByRole('button', { name: 'Full Screen', exact: true }).click();
+
+  await expect(staff.getByRole('button', { name: 'Practice', exact: true })).toBeInViewport();
+  const hands = staff.getByRole('group', { name: 'Hand filter' });
+  if (phone) {
+    const more = staff.getByText('More', { exact: true });
+    const panel = staff.getByRole('region', { name: 'More fullscreen practice controls' });
+    await expect(staff.getByRole('button', { name: 'Play', exact: true })).toBeInViewport();
+    await expect(hands).toBeHidden();
+    await expect(panel).toBeHidden();
+    const score = staff.locator('.studio-scroll').first();
+    const before = await score.boundingBox();
+    await more.tap();
+    await expect(panel).toBeVisible();
+    await expect(panel.getByRole('slider', { name: 'Full screen tempo speed' })).toBeVisible();
+    await expect(panel.getByRole('group', { name: 'Score layout mode' })).toBeVisible();
+    await expect(panel.getByRole('spinbutton', { name: 'Go to measure number' })).toHaveCount(0);
+    expect((await score.boundingBox())?.y).toBeCloseTo(before!.y);
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+    await expect(more).toBeFocused();
+
+    await secondMeasure.tap();
+    await expect(secondMeasure).toHaveAttribute('aria-current', 'location');
+    await staff.getByRole('button', { name: 'Practice', exact: true }).tap();
+    await expect(staff.getByRole('button', { name: 'Stop & Grade', exact: true })).toBeInViewport();
+    await staff.getByRole('button', { name: 'Stop & Grade', exact: true }).tap();
+    await more.tap();
+    await panel.getByRole('button', { name: 'Exit full screen', exact: true }).tap();
+  } else {
+    await expect(staff.getByRole('button', { name: 'Play Piece', exact: true })).toBeVisible();
+    await expect(hands).toBeVisible();
+    await expect(staff.getByRole('spinbutton', { name: 'Go to measure number' })).toBeVisible();
+    await staff.getByRole('button', { name: 'Exit', exact: true }).click();
+  }
+  await expect(staff.getByRole('button', { name: 'Full Screen', exact: true })).toBeVisible();
+});
+
 for (const mode of ['Wait', 'Tempo'] as const) {
   for (const [hand, keys] of [
     ['Both Hands', ['KeyQ', 'KeyB']],
