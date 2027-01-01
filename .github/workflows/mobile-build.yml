@@ -80,7 +80,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21.0.13+9'
+          java-version: '21.0.13+9.0.LTS'
       - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v8
