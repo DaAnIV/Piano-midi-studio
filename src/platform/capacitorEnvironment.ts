@@ -12,6 +12,13 @@ export function isIosShell(): boolean {
   return runtime?.getPlatform?.() === 'ios';
 }
 
+export function isAndroidShell(): boolean {
+  const runtime = (globalThis as typeof globalThis & {
+    Capacitor?: { getPlatform?(): string };
+  }).Capacitor;
+  return runtime?.getPlatform?.() === 'android';
+}
+
 /** Stylus presence is reported per pointer event rather than inferred from the device. */
 export const platformCapabilities = {
   fileImport: () => typeof File !== 'undefined' && typeof document !== 'undefined',

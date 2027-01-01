@@ -14,6 +14,7 @@ interface NativeMidiPlugin {
   disconnect(): Promise<void>;
   connectBluetooth(): Promise<{ connected?: boolean } | void>;
   disconnectBluetooth(): Promise<void>;
+  connectDirectUsbPedal(): Promise<{ portId?: string }>;
   send(options: { portId: string; data: number[] }): Promise<void>;
   setScreenAwake(options: { enabled: boolean }): Promise<void>;
   addListener(event: 'midiInput', listener: (event: NativeMidiInput) => void): Promise<PluginListenerHandle>;
@@ -22,6 +23,10 @@ interface NativeMidiPlugin {
 
 const native = registerPlugin<NativeMidiPlugin>('StudioMidi');
 let wakeLocks = 0;
+
+export function connectDirectUsbPedal() {
+  return native.connectDirectUsbPedal();
+}
 
 export async function acquireNativeWakeLock() {
   wakeLocks++;

@@ -29,6 +29,7 @@ import { SoundControls } from './SoundControls';
 import type { StorageBackupProps } from './StorageBackupPanel';
 import { SettingsData } from './SettingsData';
 import { SegmentedRadioGroup } from './SegmentedRadioGroup';
+import { isAndroidShell } from '../platform/capacitorEnvironment';
 
 interface SettingsViewProps {
   timingCalibration: TimingCalibrationProps;
@@ -206,6 +207,8 @@ export function SettingsView({
   };
 
   const [connectionFeedback, setConnectionFeedback] = useState('');
+  const [directPedalFeedback, setDirectPedalFeedback] = useState('');
+  const [connectingDirectPedal, setConnectingDirectPedal] = useState(false);
   const keyboardVerified = Boolean(keyboardActivity && (
     keyboardActivity.portId === selectedPorts.keyboardInputId ||
     (bleConnected && keyboardActivity.portId.startsWith('ble:'))
@@ -222,6 +225,25 @@ export function SettingsView({
       setConnectionFeedback('Could not open USB MIDI. Allow MIDI in the site settings, reconnect the device, and try again.');
     } else {
       setConnectionFeedback('Could not open Bluetooth MIDI. Check permissions, turn on Bluetooth and pairing on your piano, then try again.');
+    }
+  }
+
+  async function connectAndroidUsbPedal() {
+    setConnectingDirectPedal(true);
+    setDirectPedalFeedback('Opening USB pedal adapter…');
+    try {
+      if (!await onConnectUsb()) throw new Error('Could not open Android MIDI.');
+      const { connectDirectUsbPedal } = await import('../platform/nativeMidi');
+      const { portId } = await connectDirectUsbPedal();
+      if (portId) onUpdatePortRouting({ pedalInputId: portId });
+      setDirectPedalFeedback('USB pedal connected. Press the pedal to check the Pedal In indicator.');
+    } catch (error) {
+      setDirectPedalFeedback(
+        error instanceof Error ? error.message :
+          (error as { message?: string } | null)?.message || 'Could not connect the USB pedal adapter.',
+      );
+    } finally {
+      setConnectingDirectPedal(false);
     }
   }
 
@@ -358,6 +380,16 @@ export function SettingsView({
 
             <details className="rounded-xl border border-slate-200 bg-white p-3 dark:border-[#232b3d] dark:bg-[#11151e]">
               <summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold">MIDI diagnostics</summary>
+              {isAndroidShell() && (
+                <div className="mb-3 grid gap-1">
+                  <button type="button" disabled={connectingDirectPedal} onClick={() => void connectAndroidUsbPedal()}
+                    className="min-h-11 w-fit rounded-lg border border-slate-300 px-3 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50 dark:border-slate-600 dark:hover:bg-slate-800">
+                    Connect USB pedal directly
+                  </button>
+                  <p className="text-sm text-slate-600 dark:text-slate-300">Use when a DOREMiDi adapter is missing from the MIDI input list. Studio takes exclusive access to the adapter’s MIDI input.</p>
+                  <p role="status" className="text-sm">{directPedalFeedback}</p>
+                </div>
+              )}
               <MidiDiagnostics
                 inputs={midiInputs}
                 outputs={midiOutputs}

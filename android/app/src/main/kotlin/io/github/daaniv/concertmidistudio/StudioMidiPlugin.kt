@@ -9,6 +9,7 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.hardware.usb.UsbDevice
 import android.media.midi.MidiDevice
 import android.media.midi.MidiDeviceInfo
 import android.media.midi.MidiInputPort
@@ -56,6 +57,7 @@ class StudioMidiPlugin : Plugin() {
     private var bluetoothScan: (() -> Unit)? = null
     private var chooser: AlertDialog? = null
     private var bluetoothCall: PluginCall? = null
+    private var directPedal: DirectUsbPedal? = null
 
     private val callback = object : MidiManager.DeviceCallback() {
         override fun onDeviceAdded(info: MidiDeviceInfo) = openDevice(info)
@@ -85,6 +87,20 @@ class StudioMidiPlugin : Plugin() {
     fun disconnect(call: PluginCall) = onMain {
         clear()
         call.resolve()
+    }
+
+    @PluginMethod
+    fun connectDirectUsbPedal(call: PluginCall) = onMain {
+        if (!watching) return@onMain call.reject("Open MIDI before connecting the USB pedal adapter.")
+        val pedal = directPedal ?: DirectUsbPedal(context, main, ::systemProvidesUsbPort, ::publishPorts) { id, message, uptime ->
+            if (!paused) publishInput(id, message, uptime)
+        }.also { directPedal = it }
+        pedal.connect { error ->
+            if (error == null) {
+                scanMidiDevices()
+                call.resolve(JSObject().put("portId", pedal.portId))
+            } else call.reject(error)
+        }
     }
 
     @PluginMethod
@@ -212,14 +228,36 @@ class StudioMidiPlugin : Plugin() {
         if (error == null) call.resolve() else call.reject(error)
     }
 
-    private fun scanMidiDevices() {
-        val manager = midi ?: return
-        val attached = if (Build.VERSION.SDK_INT >= 33) {
-            manager.getDevicesForTransport(MidiManager.TRANSPORT_MIDI_BYTE_STREAM).toList()
+    private fun midiDevices(): Collection<MidiDeviceInfo> {
+        val manager = midi ?: return emptyList()
+        return if (Build.VERSION.SDK_INT >= 33) {
+            manager.getDevicesForTransport(MidiManager.TRANSPORT_MIDI_BYTE_STREAM)
         } else {
             @Suppress("DEPRECATION")
             manager.devices.toList()
         }
+    }
+
+    private fun midiUsbDevice(info: MidiDeviceInfo): UsbDevice? =
+        if (Build.VERSION.SDK_INT >= 33) info.properties.getParcelable(MidiDeviceInfo.PROPERTY_USB_DEVICE, UsbDevice::class.java)
+        else {
+            @Suppress("DEPRECATION")
+            info.properties.getParcelable(MidiDeviceInfo.PROPERTY_USB_DEVICE)
+        }
+
+    private fun systemProvidesUsbPort(device: UsbDevice): Boolean =
+        devices.values.any { opened ->
+            val info = opened.device.info
+            info.type == MidiDeviceInfo.TYPE_USB && opened.fromDevice.isNotEmpty() && (
+                midiUsbDevice(info)?.let { it.deviceName == device.deviceName } ?: isDirectUsbPedalName(
+                    "${info.properties.getString(MidiDeviceInfo.PROPERTY_NAME).orEmpty()} " +
+                        info.properties.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER).orEmpty(),
+                )
+            )
+        }
+
+    private fun scanMidiDevices() {
+        val attached = midiDevices()
         val attachedIds = attached.mapTo(mutableSetOf()) { it.id }
         opening.retainAll(attachedIds)
         val removed = devices.values.map { it.device.info }
@@ -258,16 +296,16 @@ class StudioMidiPlugin : Plugin() {
                     framer.push(data, offset, count) { message ->
                         onMain {
                             if (!paused && devices[id] === opened) {
-                                notifyListeners("midiInput", JSObject()
-                                    .put("portId", portId)
-                                    .put("data", JSArray(message))
-                                    .put("uptimeMs", uptime))
+                                publishInput(portId, message, uptime)
                             }
                         }
                     }
                 }
             })
             opened.fromDevice.add(port)
+        }
+        if (device.info.type == MidiDeviceInfo.TYPE_USB && opened.fromDevice.isNotEmpty()) {
+            midiUsbDevice(device.info)?.let { directPedal?.useSystemPort(it) }
         }
         publishPorts()
     }
@@ -293,8 +331,21 @@ class StudioMidiPlugin : Plugin() {
                     .put("transport", transport))
             }
         }
+        directPedal?.let { pedal ->
+            pedal.portId?.let { id ->
+                result.put(JSObject()
+                    .put("id", id)
+                    .put("type", "input")
+                    .put("name", pedal.portName)
+                    .put("manufacturer", "DOREMiDi")
+                    .put("transport", "usb"))
+            }
+        }
         return result
     }
+
+    private fun publishInput(id: String, message: List<Int>, uptime: Double) =
+        notifyListeners("midiInput", JSObject().put("portId", id).put("data", JSArray(message)).put("uptimeMs", uptime))
 
     private fun publishPorts() = notifyListeners("midiPortsChanged", JSObject().put("ports", ports()))
 
@@ -325,6 +376,8 @@ class StudioMidiPlugin : Plugin() {
     private fun clear() {
         generation++
         if (bluetoothCall != null) finishBluetooth("Bluetooth MIDI disconnected")
+        directPedal?.close()
+        directPedal = null
         if (watching) midi?.unregisterDeviceCallback(callback)
         watching = false
         opening.clear()
