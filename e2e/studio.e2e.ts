@@ -295,7 +295,13 @@ test('fullscreen Train keeps the score and primary actions visible on phones', a
     await staff.getByRole('button', { name: 'Practice', exact: true }).tap();
     await expect(staff.getByRole('button', { name: 'Stop & Grade', exact: true })).toBeInViewport();
     await staff.getByRole('button', { name: 'Stop & Grade', exact: true }).tap();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(staff.getByRole('button', { name: 'Practice', exact: true })).toBeInViewport();
+    await expect(staff.getByRole('button', { name: 'Play', exact: true })).toBeInViewport();
+    await expect(hands).toBeHidden();
+    await expect(panel).toBeHidden();
     await more.tap();
+    await expect(hands).toBeVisible();
     await panel.getByRole('button', { name: 'Exit full screen', exact: true }).tap();
   } else {
     await expect(staff.getByRole('button', { name: 'Play Piece', exact: true })).toBeVisible();

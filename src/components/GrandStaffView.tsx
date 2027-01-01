@@ -75,7 +75,6 @@ interface GrandStaffViewProps {
     followCursor: boolean;
   };
   piece: TrainingPiece;
-  phoneLayout: boolean;
   compactPractice: boolean;
   theme: ThemeMode;
   practiceMode: PracticeMode;
@@ -228,12 +227,14 @@ function styleVexFlowNoteGroup(
   });
 }
 
-function FullscreenMore({ phoneLayout, disclosure, children }: {
-  phoneLayout: boolean;
+const compactFullscreenQuery = '(max-width: 639px), (max-height: 500px) and (orientation: landscape)';
+
+function FullscreenMore({ compactFullscreen, disclosure, children }: {
+  compactFullscreen: boolean;
   disclosure: RefObject<HTMLDetailsElement | null>;
   children: ReactNode;
 }) {
-  if (!phoneLayout) return children;
+  if (!compactFullscreen) return children;
   return (
     <details ref={disclosure} className="ml-auto">
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 dark:border-[#2a3347] [&::-webkit-details-marker]:hidden">
@@ -256,7 +257,6 @@ export function GrandStaffView({
   reviewMeasure,
   reading,
   piece,
-  phoneLayout,
   compactPractice,
   theme,
   practiceMode,
@@ -326,6 +326,7 @@ export function GrandStaffView({
   } | null>(null);
   const [layoutMode, setLayoutMode] = useState<ScoreLayoutMode>('page');
   const [isFullScreen, setIsFullScreen] = useState(false);
+  const [compactFullscreen, setCompactFullscreen] = useState(() => matchMedia(compactFullscreenQuery).matches);
   const [zoomScale, setZoomScale] = useState<number>(() =>
     typeof window !== 'undefined' ? getDefaultZoomForWidth(window.innerWidth) : 0.95
   );
@@ -402,6 +403,14 @@ export function GrandStaffView({
       ro.disconnect();
     };
   }, [isFullScreen]);
+
+  useEffect(() => {
+    const query = matchMedia(compactFullscreenQuery);
+    const update = () => setCompactFullscreen(query.matches);
+    query.addEventListener('change', update);
+    update();
+    return () => query.removeEventListener('change', update);
+  }, []);
 
   const exitFullScreen = useCallback(() => {
     setIsFullScreen(false);
@@ -872,7 +881,7 @@ export function GrandStaffView({
     : zoomScale);
 
   const isCompactViewport = containerWidth < 600;
-  const hideEngravedTitle = isFullScreen && phoneLayout;
+  const hideEngravedTitle = isFullScreen && compactFullscreen;
   const sliceFromMeasure = sectionEnabled && focusSectionOnly ? loopStartMeasure : 0;
   const sliceUpToMeasure = sectionEnabled && focusSectionOnly ? loopEndMeasure : Number.MAX_VALUE;
 
@@ -1531,15 +1540,15 @@ export function GrandStaffView({
     );
   };
 
-  const FullscreenScoreOptions = phoneLayout ? 'div' : 'details';
+  const FullscreenScoreOptions = compactFullscreen ? 'div' : 'details';
   const exitFullscreenButton = (
     <button
       type="button"
       onClick={exitFullScreen}
-      className="inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-slate-400 hover:bg-slate-50 sm:min-h-10 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-100 dark:hover:bg-[#1c2436]"
+      className="inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-slate-400 hover:bg-slate-50 sm:pointer-fine:min-h-10 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-100 dark:hover:bg-[#1c2436]"
     >
       <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-      {phoneLayout ? 'Exit full screen' : 'Exit'}
+      {compactFullscreen ? 'Exit full screen' : 'Exit'}
     </button>
   );
 
@@ -1549,14 +1558,14 @@ export function GrandStaffView({
       aria-label={reading ? 'Engraved sheet music' : 'Live interactive engraved grand staff sheet music'}
       className={
         isFullScreen
-          ? 'fixed inset-0 z-50 flex flex-col bg-[#f8f7f2] pb-[env(safe-area-inset-bottom,0px)] dark:bg-[#0b0e15]'
+          ? 'fixed inset-0 z-50 flex flex-col bg-[#f8f7f2] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] dark:bg-[#0b0e15]'
           : reading ? 'flex h-full min-h-0 min-w-0 flex-col'
           : 'rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs sm:p-4 dark:border-[#232b3d] dark:bg-[#11151e] dark:shadow-none'
       }
     >
       {!reading && (isFullScreen ? (
         <header className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 pt-[max(0.5rem,env(safe-area-inset-top,0px))] pb-2 backdrop-blur-sm sm:px-5 dark:border-[#1f2636] dark:bg-[#11151e]/95">
-          {!phoneLayout && (
+          {!compactFullscreen && (
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
               <h2 className="truncate text-sm font-semibold text-slate-900 sm:text-base dark:text-slate-100">
                 {piece.title}
@@ -1593,11 +1602,11 @@ export function GrandStaffView({
             </div>
           )}
 
-          <div className={phoneLayout ? 'flex w-full items-center gap-1.5' : 'flex flex-wrap items-center gap-1.5 sm:gap-2'}>
+          <div className={compactFullscreen ? 'flex w-full items-center gap-1.5' : 'flex flex-wrap items-center gap-1.5 sm:gap-2'}>
             <button
               type="button"
               onClick={onTogglePractice}
-              className={`inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors sm:min-h-10 ${
+              className={`inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors sm:pointer-fine:min-h-10 ${
                 isPracticingActive
                   ? 'border-rose-500 bg-rose-600 text-white hover:bg-rose-500'
                   : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-500'
@@ -1619,7 +1628,7 @@ export function GrandStaffView({
             <button
               type="button"
               onClick={onToggleListenPlayback}
-              className={`inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors sm:min-h-10 ${
+              className={`inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors sm:pointer-fine:min-h-10 ${
                 isPlayingPiece
                   ? 'border-sky-500 bg-sky-600 text-white hover:bg-sky-500'
                   : 'border-sky-400/60 bg-sky-50 text-sky-800 hover:bg-sky-100 dark:border-sky-500/50 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25'
@@ -1633,13 +1642,13 @@ export function GrandStaffView({
               ) : (
                 <>
                   <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  {phoneLayout ? 'Play' : playPieceLabel}
+                  {compactFullscreen ? 'Play' : playPieceLabel}
                 </>
               )}
             </button>
 
-            <FullscreenMore phoneLayout={phoneLayout} disclosure={moreControlsRef}>
-              {phoneLayout && (
+            <FullscreenMore compactFullscreen={compactFullscreen} disclosure={moreControlsRef}>
+              {compactFullscreen && (
                 <div className="flex w-full min-w-0 items-center justify-between gap-2">
                   <h2 className="line-clamp-2 text-sm font-semibold">{piece.title}</h2>
                   {exitFullscreenButton}
@@ -1647,7 +1656,7 @@ export function GrandStaffView({
               )}
               <PracticeNavigationControls
                 {...navigation}
-                showMeasureJump={!phoneLayout}
+                showMeasureJump={!compactFullscreen}
                 active={isPracticingActive || isPlayingPiece}
                 activeMeasure={activeMeasure}
                 totalMeasures={sectionEnabled ? loopEndMeasure : piece.totalMeasures}
@@ -1752,13 +1761,13 @@ export function GrandStaffView({
                 </span>
               </div>
 
-              <FullscreenScoreOptions className={phoneLayout ? 'w-full' : 'relative z-10'}>
-                {!phoneLayout && (
+              <FullscreenScoreOptions className={compactFullscreen ? 'w-full' : 'relative z-10'}>
+                {!compactFullscreen && (
                   <summary className="min-h-10 cursor-pointer rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold dark:border-[#2a3347]">
                     Score options
                   </summary>
                 )}
-                <div className={phoneLayout
+                <div className={compactFullscreen
                   ? 'flex flex-wrap items-center gap-2'
                   : 'absolute right-0 top-full flex w-40 flex-col items-start gap-2 rounded-xl border border-slate-300 bg-white p-2 shadow-md dark:border-[#2a3347] dark:bg-[#11151e]'}>
                   {/* Page / Strip Toggle */}
@@ -1821,10 +1830,10 @@ export function GrandStaffView({
                 </div>
               </FullscreenScoreOptions>
 
-              {!phoneLayout && exitFullscreenButton}
+              {!compactFullscreen && exitFullscreenButton}
             </FullscreenMore>
           </div>
-          {phoneLayout && countInBeat > 0 && (
+          {compactFullscreen && countInBeat > 0 && (
             <span className="font-mono text-xs font-bold text-amber-700 dark:text-amber-400">
               Count-in: {countInBeat}
             </span>
