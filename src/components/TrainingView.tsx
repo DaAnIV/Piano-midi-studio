@@ -44,6 +44,7 @@ import { PracticeToolbar } from './PracticeToolbar';
 import { MusicStand, type MusicStandProps } from './MusicStand';
 import type { TurnDirection } from '../utils/standPageTurns';
 import { measureTiming } from '../utils/scoreTimeline';
+import { useStandFollow } from '../hooks/useStandFollow';
 import { PianoRoll } from './PianoRoll';
 import { TrainingReportPanel } from './TrainingReportPanel';
 
@@ -51,6 +52,7 @@ type StandDocument = 'score' | 'reference';
 
 interface TrainingViewProps {
   hasStandMidi: boolean;
+  hasStandKeyboard: boolean;
   standMetronome: NonNullable<MusicStandProps['metronome']>;
   theme: ThemeMode;
   keyboardZoom: KeyboardZoomMode;
@@ -123,6 +125,7 @@ const noGradeTargets = new Set<string>();
 
 export function TrainingView({
   hasStandMidi,
+  hasStandKeyboard,
   standMetronome,
   theme,
   keyboardZoom,
@@ -186,6 +189,7 @@ export function TrainingView({
   const [standMeasure, setStandMeasure] = useState(1);
   const [standZoom, setStandZoom] = useState(1);
   const [standNextAvailable, setStandNextAvailable] = useState(false);
+  const [autoFollow, setAutoFollow] = useState(false);
   const [showKeyboard, setShowKeyboard] = useState(true);
   const standReader = useRef<StandScoreReader | null>(null);
   const standTrigger = useRef<HTMLButtonElement>(null);
@@ -193,7 +197,25 @@ export function TrainingView({
   const pausedForStand = useRef(false);
   const standTransport = useRef({ isPracticing, isPlayingPiece, activeMeasure, navigation });
   standTransport.current = { isPracticing, isPlayingPiece, activeMeasure, navigation };
-  const standSheet = useMemo(() => stand === 'score' ? { zoom: standZoom, reader: standReader, onNextAvailable: setStandNextAvailable } : undefined, [stand, standZoom]);
+  const canFollow = stand === 'score' && hasStandKeyboard && activePiece.notes.length > 0;
+  const following = canFollow && autoFollow;
+  const standFollow = useStandFollow({
+    enabled: following,
+    piece: activePiece,
+    transpose: practiceSettings.transposeSemitones,
+    measure: standMeasure,
+    onAdvance: setStandMeasure,
+  });
+  const hasFollowCursor = Boolean(standFollow.cursor);
+  const standSheet = useMemo(() => stand === 'score'
+    ? { zoom: standZoom, reader: standReader, onNextAvailable: setStandNextAvailable, followCursor: hasFollowCursor }
+    : undefined, [stand, standZoom, hasFollowCursor]);
+
+  function setReadingMeasure(measure: number) {
+    setStandMeasure(measure);
+    if (following) standFollow.reset(measure);
+  }
+
   const [referenceSheetUrl, setReferenceSheetUrl] = useState<string | null>(null);
   const [referenceSheetLabel, setReferenceSheetLabel] = useState<string>('');
   const [pdfFileName, setPdfFileName] = useState<string>('');
@@ -248,6 +270,7 @@ export function TrainingView({
       setShowReferenceSheet(beside);
     }
     setStand(null);
+    setAutoFollow(false);
     requestAnimationFrame(() => standTrigger.current?.focus());
   }
 
@@ -634,7 +657,7 @@ export function TrainingView({
         practiceMode={practiceSettings.mode}
         waitPolicy={practiceSettings.waitPolicy}
         handFilter={standSheet ? 'both' : practiceSettings.handFilter}
-        playheadBeat={standSheet ? measureTiming(activePiece, standMeasure).startBeat : playheadBeat}
+        playheadBeat={standSheet ? standFollow.cursor?.beat ?? measureTiming(activePiece, standMeasure).startBeat : playheadBeat}
         activeMeasure={standSheet ? standMeasure : activeMeasure}
         isPracticing={isPracticing || isPlayingPiece}
         isPracticingActive={isPracticing}
@@ -654,7 +677,7 @@ export function TrainingView({
         pickingSectionStep={pickingSectionStep}
         noteStatuses={standSheet ? noGradeStatuses : noteStatuses}
         activeExpectedIds={standSheet ? noGradeTargets : activeExpectedIds}
-        onJumpToMeasure={standSheet ? setStandMeasure : onJumpToMeasure}
+        onJumpToMeasure={standSheet ? setReadingMeasure : onJumpToMeasure}
         onPickSectionMeasure={handlePickSectionMeasure}
         onTogglePractice={() => (isPracticing ? onStopPractice(true) : onStartPractice())}
         onToggleListenPlayback={() =>
@@ -709,6 +732,18 @@ export function TrainingView({
         hasMidiInput={hasStandMidi}
         onTurn={turn}
         onExit={() => leaveStand()}
+        follow={{
+          enabled: following,
+          available: canFollow,
+          onToggle: setAutoFollow,
+          status: readingReference ? 'Auto Follow requires a score with notes.'
+            : !hasStandKeyboard ? 'Connect a MIDI keyboard to follow your playing.'
+            : !activePiece.notes.length ? 'There are no notes to follow in this score.'
+            : !following ? ''
+            : standFollow.status === 'uncertain' ? 'Position uncertain. Tap a measure to resync.'
+            : standFollow.status === 'complete' ? 'End of score'
+            : standFollow.status === 'following' ? 'Following MIDI' : 'Play from the selected measure.',
+        }}
         metronome={readingReference ? undefined : standMetronome}
         secondaryActions={readingReference && (
           <button type="button" className="min-h-11 text-left underline" onClick={() => leaveStand(true)}>

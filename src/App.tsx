@@ -1,3 +1,4 @@
+import { STAND_MIDI_NOTE, type StandMidiNote } from './utils/standFollow';
 import { STAND_MIDI_CONTROL, type StandMidiControl } from './utils/standPageTurns';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DeletionRecovery } from './components/DeletionRecovery';
@@ -823,6 +824,11 @@ export default function App() {
             dispatchNote(prevLatched, 0, false, isFromPianoPort, packet.timestamp);
           }
           activeHardwareNoteMapRef.current.set(noteKey, transposed);
+          if (activeViewRef.current === 'train' && isFromPianoPort) {
+            document.dispatchEvent(new CustomEvent<StandMidiNote>(STAND_MIDI_NOTE, {
+              detail: { key: noteKey, pitch: transposed, pressed: true, timestamp: packet.timestamp },
+            }));
+          }
           dispatchNote(transposed, shapedVel, false, isFromPianoPort, packet.timestamp);
           midi.appendLog(source, describeMidiMessage([status, transposed, shapedVel]));
         } else {
@@ -830,6 +836,11 @@ export default function App() {
             activeHardwareNoteMapRef.current.get(noteKey) ??
             Math.max(21, Math.min(108, d1 + settingsRef.current.transpose));
           activeHardwareNoteMapRef.current.delete(noteKey);
+          if (activeViewRef.current === 'train' && isFromPianoPort) {
+            document.dispatchEvent(new CustomEvent<StandMidiNote>(STAND_MIDI_NOTE, {
+              detail: { key: noteKey, pitch: latched, pressed: false, timestamp: packet.timestamp },
+            }));
+          }
           dispatchNote(latched, 0, false, isFromPianoPort, packet.timestamp);
           midi.appendLog(source, describeMidiMessage([status, latched, 0]));
         }
@@ -1363,6 +1374,7 @@ export default function App() {
           >
             <TrainingView
               hasStandMidi={midi.bleConnected || midi.midiInputs.length > 0}
+              hasStandKeyboard={Boolean(midi.bleConnected || midi.selectedPorts.keyboardInputId)}
               standMetronome={{
                 bpm: Math.round(training.activePiece.bpm * training.practiceSettings.tempoScale),
                 meter: training.activePiece.timeSignatureBeats,

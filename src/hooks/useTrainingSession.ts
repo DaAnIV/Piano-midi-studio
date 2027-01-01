@@ -1,3 +1,4 @@
+import { buildSteps, CHORD_GROUP_TOLERANCE_BEATS, type ChordStep } from '../utils/scoreOnsets';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   HandFilter,
@@ -34,7 +35,6 @@ function clampMidi(midi: number): number {
   return Math.max(21, Math.min(108, Math.round(midi)));
 }
 
-const CHORD_GROUP_TOLERANCE_BEATS = 0.08;
 const TEMPO_HIT_WINDOW_MS = 150;
 const TEMPO_TIMING_WINDOW_MS = 340;
 
@@ -56,12 +56,6 @@ interface PracticeAttempt {
   targets: ScoreNote[];
 }
 
-interface ChordStep {
-  startBeat: number;
-  measure: number;
-  beat: number;
-  notes: ScoreNote[];
-}
 
 function matchesHand(note: ScoreNote, filter: HandFilter): boolean {
   if (filter === 'both') return true;
@@ -80,24 +74,7 @@ function getMsPerScoreBeat(piece: TrainingPiece, tempoScale: number): number {
 const CROSS_STEP_PITCH_DEBOUNCE_MS = 55;
 const FLOW_CHORD_SETTLE_MS = 280;
 
-export function buildSteps(notes: ScoreNote[]): ChordStep[] {
-  const sorted = notes.toSorted((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
-  const steps: ChordStep[] = [];
-  for (const n of sorted) {
-    const last = steps[steps.length - 1];
-    if (last && Math.abs(n.startBeat - last.startBeat) <= CHORD_GROUP_TOLERANCE_BEATS) {
-      last.notes.push(n);
-    } else {
-      steps.push({
-        startBeat: n.startBeat,
-        measure: n.measure,
-        beat: n.beat,
-        notes: [n],
-      });
-    }
-  }
-  return steps;
-}
+export { buildSteps } from '../utils/scoreOnsets';
 
 function computePracticeScope(piece: TrainingPiece, settings: PracticeSettings) {
   const maxM = Math.max(1, piece.totalMeasures);

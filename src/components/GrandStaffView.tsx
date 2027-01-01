@@ -63,6 +63,7 @@ interface GrandStaffViewProps {
     zoom: number;
     reader: RefObject<StandScoreReader | null>;
     onNextAvailable: (available: boolean) => void;
+    followCursor: boolean;
   };
   piece: TrainingPiece;
   compactPractice: boolean;
@@ -1935,7 +1936,7 @@ export function GrandStaffView({
           className={`relative ${layoutMode === 'strip' ? 'w-max min-w-full' : 'w-full'} ${
             pickingSectionStep ? 'cursor-crosshair' : !isEditMode ? 'cursor-pointer' : ''
           }`}
-          onClick={reading ? undefined : handleOsmdClick}
+          onClick={handleOsmdClick}
         >
           {/* OSMD Target Mount */}
           <div
@@ -1976,7 +1977,7 @@ export function GrandStaffView({
             ))}
 
           {/* 2. Live 60fps Playhead Column */}
-          {!reading && !isLoadingScore && playheadRect && (
+          {(!reading || reading.followCursor) && !isLoadingScore && playheadRect && (
             <div
               data-playhead-measure={playheadRect.measureNum}
               aria-hidden="true"

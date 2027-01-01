@@ -28,6 +28,7 @@ export interface MusicStandProps {
   hasMidiInput: boolean;
   onTurn: (direction: TurnDirection) => void;
   onExit: () => void;
+  follow?: { enabled: boolean; available: boolean; onToggle: (value: boolean) => void; status: string };
   secondaryActions?: ReactNode;
   metronome?: { bpm: number; meter: number; enableAudio: () => void; click: Parameters<typeof startMetronome>[2] };
   children: ReactNode;
@@ -35,7 +36,7 @@ export interface MusicStandProps {
 
 export function MusicStand({
   title, position, referencePage, zoom, onZoom, canTurn, hasTurns, hasMidiInput, onTurn, onExit,
-  secondaryActions, metronome, children,
+  follow, secondaryActions, metronome, children,
 }: MusicStandProps) {
   const root = useRef<HTMLElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
@@ -300,6 +301,13 @@ export function MusicStand({
           Zoom
           <input aria-label="Stand zoom" className="w-20" type="range" min={55} max={160} step={5} value={Math.round(zoom * 100)} onChange={(event) => onZoom(Number(event.target.value) / 100)} />
         </label>
+        {follow?.available && (
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" checked={follow.enabled} onChange={(event) => follow.onToggle(event.target.checked)} />
+            Auto Follow
+          </label>
+        )}
+        {follow?.enabled && follow.status && <span role="status" className="text-xs">{follow.status}</span>}
         <details className="relative">
           <summary className={`${control} cursor-pointer py-2.5`}>Stand options</summary>
           <div className="absolute right-0 bottom-full z-30 grid max-h-[42dvh] w-60 gap-2 overflow-auto rounded-lg border border-slate-300 bg-white p-3 text-sm shadow-md dark:border-slate-600 dark:bg-[#11151e]">
@@ -343,6 +351,7 @@ export function MusicStand({
                 <p role="status">{pedalStatus}</p>
               </>
             )}
+            {follow && !follow.available && <p>{follow.status}</p>}
             {secondaryActions}
           </div>
         </details>
