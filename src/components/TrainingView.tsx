@@ -1,3 +1,4 @@
+import { keepScreenAwake } from '../platform/capacitorEnvironment';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
@@ -297,6 +298,33 @@ export function TrainingView({
     setReferenceSheetLabel('');
     destroyActivePdfDoc();
   };
+
+  useEffect(() => {
+    if (!showReferenceSheet) return;
+    let lock: WakeLockSentinel | null = null;
+    let request = 0;
+    const updateWakeLock = async () => {
+      const version = ++request;
+      if (lock && !lock.released) return;
+      const acquired = await keepScreenAwake();
+      if (version === request) lock = acquired;
+      else void acquired?.release().catch(() => {});
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setShowReferenceSheet(false);
+    };
+    document.addEventListener('visibilitychange', updateWakeLock);
+    document.addEventListener('keydown', closeOnEscape);
+    void updateWakeLock();
+    return () => {
+      request++;
+      document.removeEventListener('visibilitychange', updateWakeLock);
+      document.removeEventListener('keydown', closeOnEscape);
+      void lock?.release().catch(() => {});
+    };
+  }, [showReferenceSheet]);
 
   const handleIncomingFile = async (file: File) => {
     setUploadError(null);

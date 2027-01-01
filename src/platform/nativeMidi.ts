@@ -5,13 +5,15 @@ import { mapMidiClock, type MidiInputPacket, type MidiInputPort, type MidiOutput
 interface NativeMidiInput {
   portId: string;
   data: number[];
-  /** Android elapsedRealtime or iOS host-time clock, in milliseconds. */
+  /** Android System.nanoTime or iOS host-time clock, in milliseconds. */
   uptimeMs: number;
 }
 
 interface NativeMidiPlugin {
   connect(): Promise<{ ports: MidiPortInfo[]; uptimeMs: number }>;
   disconnect(): Promise<void>;
+  connectBluetooth(): Promise<void>;
+  disconnectBluetooth(): Promise<void>;
   send(options: { portId: string; data: number[] }): Promise<void>;
   addListener(event: 'midiInput', listener: (event: NativeMidiInput) => void): Promise<PluginListenerHandle>;
   addListener(event: 'midiPortsChanged', listener: (event: { ports: MidiPortInfo[] }) => void): Promise<PluginListenerHandle>;
@@ -21,6 +23,8 @@ const native = registerPlugin<NativeMidiPlugin>('StudioMidi');
 
 export const nativeMidi: MidiProvider = {
   available: () => Capacitor.isPluginAvailable('StudioMidi'),
+  connectBluetooth: () => native.connectBluetooth(),
+  disconnectBluetooth: () => native.disconnectBluetooth(),
   async connect() {
     const subscriptions: PluginListenerHandle[] = [];
     const inputs = new Map<string, MidiInputPort>();

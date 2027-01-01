@@ -52,6 +52,7 @@ export interface MidiPortInfo {
   name: string;
   manufacturer: string;
   type: 'input' | 'output';
+  transport?: 'usb' | 'bluetooth' | 'virtual';
 }
 
 export interface RecordedMidiEvent {

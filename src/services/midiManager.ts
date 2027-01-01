@@ -348,6 +348,17 @@ export class StudioMidiManager {
    * Connects any BLE MIDI keyboard or controller via Web Bluetooth GATT.
    */
   public async connectBluetoothMidi(): Promise<boolean> {
+    if (isNativeShell()) {
+      if (!(await this.connectUsbMidi()) || !this.provider.connectBluetooth) return false;
+      try {
+        await this.provider.connectBluetooth();
+        return true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to connect native Bluetooth MIDI';
+        this.callbacks.onLog('sys', message);
+        return false;
+      }
+    }
     if (!this.isWebBluetoothSupported()) {
       this.callbacks.onLog('sys', 'Web Bluetooth is unavailable in this browser (use Chrome/Edge/Bluefy).');
       return false;
@@ -438,6 +449,10 @@ export class StudioMidiManager {
   }
 
   public async disconnectBluetooth(): Promise<void> {
+    if (this.provider.disconnectBluetooth) {
+      await this.provider.disconnectBluetooth().catch(() => {});
+      return;
+    }
     const device = this.bleDevice;
     const wasConnected = Boolean(device || this.bleChar);
     this.bleListeners?.abort();
@@ -608,6 +623,7 @@ export class StudioMidiManager {
         name: input.name || 'USB MIDI Input',
         manufacturer: input.manufacturer || '',
         type: 'input',
+        transport: input.transport,
       });
     }
 
@@ -618,6 +634,7 @@ export class StudioMidiManager {
         name: output.name || 'USB MIDI Output',
         manufacturer: output.manufacturer || '',
         type: 'output',
+        transport: output.transport,
       });
     }
 
@@ -644,6 +661,10 @@ export class StudioMidiManager {
     this.selectUsbOutput(resolved.outputId);
 
     this.bindInputListeners();
+    if (isNativeShell()) {
+      const bluetooth = [...inputs, ...outputs].find((port) => port.transport === 'bluetooth');
+      this.callbacks.onBleStateChanged(Boolean(bluetooth), bluetooth?.name ?? null);
+    }
     this.callbacks.onPortsChanged(inputs, outputs, {
       keyboardInputId: this.keyboardInputId,
       pedalInputId: this.pedalInputId,

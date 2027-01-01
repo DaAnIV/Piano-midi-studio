@@ -188,7 +188,7 @@ export function useWebMidi({
           setMidiInputs(inputs);
           setMidiOutputs(outputs);
           setSelectedPorts(autoSelected);
-          setUsbConnected(inputs.length > 0 || outputs.length > 0);
+          setUsbConnected([...inputs, ...outputs].some((port) => port.transport !== 'bluetooth'));
         },
         onBleStateChanged: (connected, name) => {
           if (!connected) {

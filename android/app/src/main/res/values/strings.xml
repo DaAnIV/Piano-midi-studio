@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Concert MIDI Studio</string>
+    <string name="title_activity_main">Concert MIDI Studio</string>
+    <string name="package_name">io.github.daaniv.concertmidistudio</string>
+    <string name="custom_url_scheme">io.github.daaniv.concertmidistudio</string>
+</resources>

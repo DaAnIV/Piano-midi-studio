@@ -26,6 +26,8 @@ export interface MidiConnection {
 
 export interface MidiProvider {
   available(): boolean;
+  connectBluetooth?(): Promise<void>;
+  disconnectBluetooth?(): Promise<void>;
   connect(): Promise<MidiConnection>;
 }
 
