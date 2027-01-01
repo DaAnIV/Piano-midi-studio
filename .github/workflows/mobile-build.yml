@@ -73,3 +73,80 @@ jobs:
           name: android-unit-results-${{ github.sha }}
           path: android/app/build/test-results/testDebugUnitTest/
           if-no-files-found: ignore
+
+  ios:
+    needs: web
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+      IOS_APP_ID: io.github.daaniv.concertmidistudio
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.15.0'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: studio-web-${{ github.sha }}
+          path: dist/
+      - name: Sync bundled app
+        run: |
+          xcodebuild -version
+          npx --no-install cap sync ios
+          xcodebuild -resolvePackageDependencies -project ios/App/App.xcodeproj -scheme App
+      - name: Check MIDI byte and host-time conversion
+        run: |
+          swiftc ios/App/App/CoreMidiConnection.swift ios/tests/CoreMidiSmoke.swift -o "$RUNNER_TEMP/studio-midi-check"
+          "$RUNNER_TEMP/studio-midi-check"
+      - name: Build for iOS Simulator
+        run: |
+          xcodebuild build -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/studio-ios" \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Package and verify the Simulator app
+        run: |
+          app="$RUNNER_TEMP/studio-ios/Build/Products/Debug-iphonesimulator/App.app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/concert-midi-studio-ios-simulator.zip"
+          ditto -x -k "$RUNNER_TEMP/concert-midi-studio-ios-simulator.zip" "$RUNNER_TEMP/studio-ios-unpacked"
+          unpacked="$RUNNER_TEMP/studio-ios-unpacked/App.app"
+          test -x "$unpacked/App"
+          test -f "$unpacked/public/index.html"
+          while IFS= read -r -d '' asset; do
+            cmp "$asset" "$unpacked/public/${asset#dist/}"
+          done < <(find dist -type f ! -name .DS_Store -print0)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: concert-midi-studio-ios-simulator-${{ github.sha }}
+          path: ${{ runner.temp }}/concert-midi-studio-ios-simulator.zip
+          if-no-files-found: error
+      - name: Launch the extracted app and engrave a score
+        run: |
+          device="$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          pads = [d["udid"] for name in sorted(runtimes, reverse=True)
+                  if "SimRuntime.iOS" in name for d in runtimes[name] if "iPad" in d["name"]]
+          print(next(iter(pads), ""))
+          ')"
+          test -n "$device"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/studio-ios-unpacked/App.app"
+          SIMCTL_CHILD_STUDIO_IOS_SMOKE=1 xcrun simctl launch "$device" "$IOS_APP_ID"
+          container="$(xcrun simctl get_app_container "$device" "$IOS_APP_ID" data)"
+          for attempt in {1..45}; do
+            if test -f "$container/tmp/studio-simulator-ready"; then exit 0; fi
+            sleep 1
+          done
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/studio-ios-smoke.png"
+          exit 1
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: concert-midi-studio-ios-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/studio-ios-smoke.png
+          if-no-files-found: ignore

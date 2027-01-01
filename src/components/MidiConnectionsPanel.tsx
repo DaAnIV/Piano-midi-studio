@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Bluetooth, Trash2, Usb } from 'lucide-react';
+import { isIosShell } from '../platform/capacitorEnvironment';
 import type {
   DeviceProfile,
   MidiPortInfo,
@@ -60,6 +61,7 @@ export function MidiConnectionsPanel({
   onDeleteDeviceProfile,
 }: MidiConnectionsPanelProps) {
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
+  const useSystemBluetoothPicker = isIosShell();
   const effectiveSelectedId =
     selectedProfileId && deviceProfiles.some((p) => p.id === selectedProfileId)
       ? selectedProfileId
@@ -150,7 +152,7 @@ export function MidiConnectionsPanel({
         <div className="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
           <button
             type="button"
-            onClick={bleConnected ? onDisconnectBle : onConnectBle}
+            onClick={useSystemBluetoothPicker || !bleConnected ? onConnectBle : onDisconnectBle}
             className={`inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
               bleConnected
                 ? 'border-emerald-500/50 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/20'
@@ -158,7 +160,7 @@ export function MidiConnectionsPanel({
             }`}
           >
             <Bluetooth className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {bleConnected
+            {useSystemBluetoothPicker ? 'Bluetooth MIDI Devices' : bleConnected
               ? `Bluetooth Connected (${bleDeviceName ?? 'BLE'})`
               : 'Connect Bluetooth MIDI'}
           </button>

@@ -1,6 +1,7 @@
 import { ScoreLibrary, type ScoreLibraryControls } from './ScoreLibrary';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
-import { keepScreenAwake } from '../platform/capacitorEnvironment';
+import { isIosShell, keepScreenAwake } from '../platform/capacitorEnvironment';
+import type { OfflineStudioFile } from '../platform/offlineStudioFiles';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
@@ -175,6 +176,12 @@ export function TrainingView({
   const [pdfPageCount, setPdfPageCount] = useState<number>(0);
   const [isTurningPdfPage, setIsTurningPdfPage] = useState<boolean>(false);
   const [showReferenceSheet, setShowReferenceSheet] = useState(false);
+  const [keepReferenceAwake, setKeepReferenceAwake] = useState(false);
+  const [offlineFiles, setOfflineFiles] = useState<OfflineStudioFile[]>([]);
+  const iosFiles = isIosShell();
+  const availableOfflineFiles = offlineFiles.filter((file) =>
+    !file.pieceId || library.scores.some((piece) => piece.id === file.pieceId)
+  );
   const [referenceMode, setReferenceMode] = useState<'view' | 'beside'>('view');
   const referenceModeName = useId();
   const pausedForReference = useRef(false);
@@ -182,6 +189,15 @@ export function TrainingView({
   const [phoneLayout, setPhoneLayout] = useState(() => matchMedia('(max-width: 639px)').matches);
   const phoneTransportRef = useRef<HTMLElement>(null);
   const compactPractice = phoneLayout && isPracticing && !referenceOnly;
+
+  useEffect(() => {
+    if (!iosFiles) return;
+    let current = true;
+    void import('../platform/offlineStudioFiles').then(({ listOfflineStudioFiles }) =>
+      listOfflineStudioFiles().then((files) => { if (current) setOfflineFiles(files); })
+    ).catch(() => {});
+    return () => { current = false; };
+  }, [iosFiles]);
 
   useEffect(() => {
     const query = matchMedia('(max-width: 639px)');
@@ -345,10 +361,15 @@ export function TrainingView({
 
   useEffect(() => {
     if (!showReferenceSheet) return;
-    let lock: WakeLockSentinel | null = null;
+    let lock: Awaited<ReturnType<typeof keepScreenAwake>> = null;
     let request = 0;
     const updateWakeLock = async () => {
       const version = ++request;
+      if (!keepReferenceAwake || document.hidden) {
+        void lock?.release().catch(() => {});
+        lock = null;
+        return;
+      }
       if (lock && !lock.released) return;
       const acquired = await keepScreenAwake();
       if (version === request) lock = acquired;
@@ -368,19 +389,33 @@ export function TrainingView({
       document.removeEventListener('keydown', closeOnEscape);
       void lock?.release().catch(() => {});
     };
-  }, [showReferenceSheet]);
+  }, [keepReferenceAwake, showReferenceSheet]);
 
-  const handleIncomingFile = async (file: File) => {
+  const handleIncomingFile = async (source: File, offline?: OfflineStudioFile) => {
     setUploadError(null);
-    const lower = file.name.toLowerCase();
+    const lower = source.name.toLowerCase();
+    const saveCopy = async (file: File, pieceId?: string) => {
+      if (!iosFiles || (offline && offline.pieceId === pieceId)) return;
+      const { storeOfflineStudioFile } = await import('../platform/offlineStudioFiles');
+      const copied = await storeOfflineStudioFile(file, pieceId, offline?.id);
+      setOfflineFiles((previous) => [copied, ...previous.filter((entry) => entry.id !== copied.id)]);
+    };
 
     try {
+      if (iosFiles) {
+        setIsLoadingFile(true);
+        setLoadStatus('Reading the selected file…');
+      }
+      const file = iosFiles && !offline
+        ? new File([await source.arrayBuffer()], source.name, { type: source.type, lastModified: source.lastModified })
+        : source;
       // 1. Compressed MusicXML (.mxl) — 100% local in-browser + raw XML cached for native OSMD engraving
       if (lower.endsWith('.mxl')) {
         setIsLoadingFile(true);
         setLoadStatus('Extracting compressed MusicXML (.mxl)…');
         const buffer = await file.arrayBuffer();
         const { piece, rawXml } = await parseMxlFileWithRaw(buffer, file.name);
+        await saveCopy(file, piece.id);
         const storage = await saveRawMusicXml(piece.id, rawXml);
         onAddPiece(piece);
         handleCloseReferenceSheet();
@@ -398,6 +433,7 @@ export function TrainingView({
         setLoadStatus('Parsing MusicXML score…');
         const text = await file.text();
         const piece = parseMusicXmlText(text, file.name);
+        await saveCopy(file, piece.id);
         const storage = await saveRawMusicXml(piece.id, text);
         onAddPiece(piece);
         handleCloseReferenceSheet();
@@ -415,6 +451,7 @@ export function TrainingView({
         setLoadStatus('Parsing Standard MIDI tracks…');
         const buffer = await file.arrayBuffer();
         const piece = parseMidiFile(buffer, file.name);
+        await saveCopy(file, piece.id);
         onAddPiece(piece);
         handleCloseReferenceSheet();
         onNotify(`Loaded "${piece.title}" (${piece.notes.length} notes)`);
@@ -432,6 +469,7 @@ export function TrainingView({
         let page1;
         try {
           page1 = await renderPdfPageHighRes(loaded.handle.doc, 1);
+          await saveCopy(file);
         } catch (error) {
           void loaded.handle.destroy();
           throw error;
@@ -462,6 +500,7 @@ export function TrainingView({
         setIsLoadingFile(true);
         setLoadStatus('Opening sheet image on reference stand…');
         const dataUrl = await readFileAsDataUrl(file);
+        await saveCopy(file);
         destroyActivePdfDoc();
         setReferenceMode('view');
         setReferenceSheetUrl(dataUrl);
@@ -479,6 +518,25 @@ export function TrainingView({
     } finally {
       setIsLoadingFile(false);
       setLoadStatus('');
+    }
+  };
+
+  const reopenOfflineFile = async (entry: OfflineStudioFile) => {
+    const score = library.scores.find((piece) => piece.id === entry.pieceId);
+    if (score && !score.archivedAt) {
+      handleCloseReferenceSheet();
+      onSelectPiece(score.id);
+      return;
+    }
+    if (score) {
+      setUploadError('Restore the archived score in the score library to open it.');
+      return;
+    }
+    try {
+      const { openOfflineStudioFile } = await import('../platform/offlineStudioFiles');
+      await handleIncomingFile(await openOfflineStudioFile(entry), entry);
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : 'Unable to reopen this file.');
     }
   };
 
@@ -648,7 +706,7 @@ export function TrainingView({
               ) : (
                 <Upload className="h-4 w-4" aria-hidden="true" />
               )}
-              {isLoadingFile ? 'Loading…' : 'Upload Sheet'}
+              {isLoadingFile ? 'Loading…' : iosFiles ? 'Import from Files' : 'Upload Sheet'}
             </button>
 
             {referenceSheetUrl && (
@@ -749,6 +807,25 @@ export function TrainingView({
             library.open(id, fromBeginning);
           }}
         />
+        {iosFiles && availableOfflineFiles.length > 0 && (
+          <details className="mt-3 text-sm">
+            <summary className="cursor-pointer font-semibold">Offline files</summary>
+            <ul className="mt-1">
+              {availableOfflineFiles.map((entry) => (
+                <li key={entry.id}>
+                  <button
+                    type="button"
+                    disabled={isLoadingFile}
+                    onClick={() => void reopenOfflineFile(entry)}
+                    className="min-h-11 max-w-full break-words text-left underline disabled:opacity-60"
+                  >
+                    {entry.name}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
 
         {uploadError && (
           <div
@@ -847,6 +924,10 @@ export function TrainingView({
               Use beside current score
             </label>
           </fieldset>
+          <label className="inline-flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" checked={keepReferenceAwake} onChange={(event) => setKeepReferenceAwake(event.target.checked)} />
+            Keep screen awake
+          </label>
           <p role="status" className="mb-2 text-xs text-slate-600 dark:text-slate-300">
             {referenceOnly
               ? (isPracticing || isPlayingPiece ? 'Score practice is paused.' : 'Grading is off.')

@@ -352,8 +352,7 @@ export class StudioMidiManager {
     if (isNativeShell()) {
       if (!(await this.connectUsbMidi()) || !this.provider.connectBluetooth) return false;
       try {
-        await this.provider.connectBluetooth();
-        return true;
+        return (await this.provider.connectBluetooth()) !== false;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unable to connect native Bluetooth MIDI';
         this.callbacks.onLog('sys', message);

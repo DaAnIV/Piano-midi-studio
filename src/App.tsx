@@ -25,6 +25,7 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useDeletionQueue } from './hooks/useDeletionQueue';
 import type { RecordedMidiEvent } from './types/midi';
 import type { MidiInputPacket } from './platform/midiProvider';
+import { isIosShell } from './platform/capacitorEnvironment';
 import { MidiVoiceOwners } from './services/midiVoiceOwners';
 import { StorageWarning } from './components/StorageWarning';
 import type { useStoredCollection } from './hooks/useStoredCollection';
@@ -1139,13 +1140,18 @@ export default function App() {
     [dispatchNote]
   );
 
-  const silenceStudio = useCallback(() => {
+  const silenceStudio = useCallback((preservePractice = false) => {
     clearAuditionTimers();
     activeHardwareNoteMapRef.current.clear();
     sentThruNotesRef.current.clear();
     localVoices.releaseAll();
-    training.interruptPractice();
-    training.stopListenPlayback();
+    if (preservePractice) {
+      training.pauseTransport();
+      recorder.stopRecording();
+    } else {
+      training.interruptPractice();
+      training.stopListenPlayback();
+    }
     recorder.stopPlayback();
     recorder.resetRecordingPedals();
     livePedalMeters.current.clear();
@@ -1156,7 +1162,7 @@ export default function App() {
   }, [audio, clearAuditionTimers, dualPedals, localVoices, midi, recorder, training, visualKb]);
 
   useEffect(() => {
-    interruptMidiRef.current = silenceStudio;
+    interruptMidiRef.current = () => silenceStudio(isIosShell());
   }, [silenceStudio]);
 
   const handlePanic = useCallback(() => {

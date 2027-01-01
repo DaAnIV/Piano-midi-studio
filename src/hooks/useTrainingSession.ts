@@ -15,6 +15,7 @@ import type {
 } from '../types/training';
 import { STARTER_TRAINING_PIECES } from '../utils/starterPieces';
 import { deleteRawMusicXml } from '../utils/musicXmlCache';
+import { isIosShell } from '../platform/capacitorEnvironment';
 import { beatInMeasure, measureAtBeat, measureTiming, nextMeasurePulse } from '../utils/scoreTimeline';
 import { clampPracticeBeat, loadActiveScore, loadPracticePositions, storeActiveScore, storePracticePositions } from '../utils/practicePosition';
 import { appendScoreEdit, applyScoreEdits, undoScoreEdit, type NoteChanges } from '../utils/scoreEdits';
@@ -389,6 +390,18 @@ export function useTrainingSession({
     setIsPaused(false);
   }, []);
 
+  const pauseTransport = useCallback(() => {
+    if ((!isPlayingPieceRef.current && !isPracticingRef.current) || pausedAtRef.current !== null) return;
+    const beat = currentPosition();
+    pausedAtRef.current = performance.now();
+    setIsPaused(true);
+    setPlayheadBeat(beat);
+    rememberPosition(beat);
+    stopRaf();
+    clearFlowSettleTimer();
+    onStopScheduledNotes();
+  }, [clearFlowSettleTimer, currentPosition, onStopScheduledNotes, rememberPosition, stopRaf]);
+
   const togglePause = useCallback(() => {
     if (!isPlayingPieceRef.current && !isPracticingRef.current) return;
     const now = performance.now();
@@ -398,17 +411,8 @@ export function useTrainingSession({
       setIsPaused(false);
       lastAcceptedPitchAtRef.current.clear();
       if (resumeFrameRef.current) rafRef.current = requestAnimationFrame(resumeFrameRef.current);
-    } else {
-      const beat = currentPosition();
-      pausedAtRef.current = now;
-      setIsPaused(true);
-      setPlayheadBeat(beat);
-      rememberPosition(beat);
-      stopRaf();
-      clearFlowSettleTimer();
-      onStopScheduledNotes();
-    }
-  }, [clearFlowSettleTimer, currentPosition, onStopScheduledNotes, rememberPosition, stopRaf]);
+    } else pauseTransport();
+  }, [pauseTransport]);
 
   const stopListenPlayback = useCallback(() => {
     if (isPlayingPieceRef.current) {
@@ -1330,8 +1334,11 @@ export function useTrainingSession({
     const afterCommit = () => {
       if (--remaining > 0) return;
       void deleteRawMusicXml(id).then((status) => {
-        if (status === 'committed') finished();
-        else onNotify('Unable to remove the original MusicXML file from storage. Reopening the studio will retry.');
+        if (status !== 'committed') throw new Error('Original MusicXML cleanup failed');
+        if (!isIosShell()) return;
+        return import('../platform/offlineStudioFiles').then(({ removeOfflineFilesForScore }) => removeOfflineFilesForScore(id));
+      }).then(finished).catch(() => {
+        onNotify('Unable to remove the offline source from storage. Reopening the studio will retry.');
       });
       positions.current.delete(id);
       storePracticePositions(positions.current);
@@ -1701,6 +1708,7 @@ export function useTrainingSession({
     isPaused,
     startMarkerBeat,
     togglePause,
+    pauseTransport,
     interruptPractice,
     restartPractice,
     fromBeginning,

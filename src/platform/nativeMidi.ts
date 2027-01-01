@@ -12,18 +12,39 @@ interface NativeMidiInput {
 interface NativeMidiPlugin {
   connect(): Promise<{ ports: MidiPortInfo[]; uptimeMs: number }>;
   disconnect(): Promise<void>;
-  connectBluetooth(): Promise<void>;
+  connectBluetooth(): Promise<{ connected?: boolean } | void>;
   disconnectBluetooth(): Promise<void>;
   send(options: { portId: string; data: number[] }): Promise<void>;
+  setScreenAwake(options: { enabled: boolean }): Promise<void>;
   addListener(event: 'midiInput', listener: (event: NativeMidiInput) => void): Promise<PluginListenerHandle>;
   addListener(event: 'midiPortsChanged', listener: (event: { ports: MidiPortInfo[] }) => void): Promise<PluginListenerHandle>;
 }
 
 const native = registerPlugin<NativeMidiPlugin>('StudioMidi');
+let wakeLocks = 0;
+
+export async function acquireNativeWakeLock() {
+  wakeLocks++;
+  try {
+    await native.setScreenAwake({ enabled: true });
+  } catch (error) {
+    wakeLocks--;
+    throw error;
+  }
+  let released = false;
+  return {
+    get released() { return released; },
+    async release() {
+      if (released) return;
+      released = true;
+      if (--wakeLocks === 0) await native.setScreenAwake({ enabled: false });
+    },
+  };
+}
 
 export const nativeMidi: MidiProvider = {
   available: () => Capacitor.isPluginAvailable('StudioMidi'),
-  connectBluetooth: () => native.connectBluetooth(),
+  connectBluetooth: async () => (await native.connectBluetooth())?.connected,
   disconnectBluetooth: () => native.disconnectBluetooth(),
   async connect() {
     const subscriptions: PluginListenerHandle[] = [];

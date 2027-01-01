@@ -218,14 +218,28 @@ export function useWebMidi({
       interruptRef.current?.();
       mgr.setSuspended(true);
     };
+    let nativeBlocked = false;
+    const resume = () => {
+      if (!document.hidden && !nativeBlocked) mgr.setSuspended(false);
+    };
     const onVisibility = () => {
       if (document.hidden) suspend();
-      else mgr.setSuspended(false);
+      else resume();
     };
-    const resume = () => mgr.setSuspended(false);
+    const onNativeSuspend = () => {
+      nativeBlocked = true;
+      restoreLocalControlIfMuted();
+      suspend();
+    };
+    const onNativeResume = () => {
+      nativeBlocked = false;
+      resume();
+    };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', suspend);
     window.addEventListener('pageshow', resume);
+    window.addEventListener('studio-native-suspend', onNativeSuspend);
+    window.addEventListener('studio-native-resume', onNativeResume);
     window.addEventListener('pagehide', restoreLocalControlIfMuted);
     window.addEventListener('beforeunload', restoreLocalControlIfMuted);
 
@@ -233,6 +247,8 @@ export function useWebMidi({
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', suspend);
       window.removeEventListener('pageshow', resume);
+      window.removeEventListener('studio-native-suspend', onNativeSuspend);
+      window.removeEventListener('studio-native-resume', onNativeResume);
       window.removeEventListener('pagehide', restoreLocalControlIfMuted);
       window.removeEventListener('beforeunload', restoreLocalControlIfMuted);
       restoreLocalControlIfMuted();
