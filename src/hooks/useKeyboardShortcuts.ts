@@ -1,3 +1,4 @@
+import { KEY_TO_MIDI } from '../utils/keyboardMidi';
 import { useEffect, useRef } from 'react';
 import type { PedalId } from '../types/midi';
 
@@ -8,12 +9,12 @@ interface UseKeyboardShortcutsOptions {
   onPedalChange: (id: PedalId, value: number) => void;
 }
 
-const KEY_TO_MIDI: Record<string, number> = {
-  KeyZ: 48, KeyS: 49, KeyX: 50, KeyD: 51, KeyC: 52, KeyV: 53, KeyG: 54,
-  KeyB: 55, KeyH: 56, KeyN: 57, KeyJ: 58, KeyM: 59, Comma: 60,
-  KeyQ: 60, Digit2: 61, KeyW: 62, Digit3: 63, KeyE: 64, KeyR: 65, Digit5: 66,
-  KeyT: 67, Digit6: 68, KeyY: 69, Digit7: 70, KeyU: 71, KeyI: 72, Digit9: 73,
-  KeyO: 74, Digit0: 75, KeyP: 76,
+const PEDAL_BY_CODE: Partial<Record<string, PedalId>> = {
+  Space: 1,
+  ShiftLeft: 2,
+  ShiftRight: 2,
+  AltLeft: 3,
+  AltRight: 3,
 };
 
 export function useKeyboardShortcuts({
@@ -29,7 +30,7 @@ export function useKeyboardShortcuts({
 
   useEffect(() => {
     const pressedNotes = new Map<string, number>();
-    const heldPedals = new Set<PedalId>();
+    const heldPedalCodes = new Map<string, PedalId>();
 
     const isInputFocused = () => {
       const el = document.activeElement;
@@ -45,35 +46,26 @@ export function useKeyboardShortcuts({
         onNoteOff(soundingMidi);
       }
       pressedNotes.clear();
-      for (const pedalId of heldPedals) {
+      for (const pedalId of new Set(heldPedalCodes.values())) {
         onPedalChange(pedalId, 0);
       }
-      heldPedals.clear();
+      heldPedalCodes.clear();
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || isInputFocused()) return;
 
-      if (e.code === 'AltLeft' || e.code === 'AltRight') {
-        heldPedals.add(3);
-        onPedalChange(3, 127);
-        return;
-      }
-
-      if (e.altKey) return;
-
-      if (e.code === 'Space') {
-        // Native controls need Space for activation. Letter keys still play after a button click.
-        if (document.activeElement?.closest('button, summary, a[href], [role="button"], [role="tab"]')) return;
-        e.preventDefault();
-        heldPedals.add(1);
-        onPedalChange(1, 127);
-        return;
-      }
-
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
-        heldPedals.add(2);
-        onPedalChange(2, 127);
+      const pedalId = PEDAL_BY_CODE[e.code];
+      if (e.altKey && pedalId !== 3) return;
+      if (pedalId !== undefined) {
+        if (e.code === 'Space') {
+          if (document.activeElement?.closest('button, summary, a[href], [role="button"], [role="tab"]')) return;
+          e.preventDefault();
+        }
+        if (heldPedalCodes.has(e.code)) return;
+        const first = !Array.from(heldPedalCodes.values()).includes(pedalId);
+        heldPedalCodes.set(e.code, pedalId);
+        if (first) onPedalChange(pedalId, 127);
         return;
       }
 
@@ -86,25 +78,11 @@ export function useKeyboardShortcuts({
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
-        if (heldPedals.delete(1)) {
-          e.preventDefault();
-          onPedalChange(1, 0);
-        }
-        return;
-      }
-
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
-        if (heldPedals.delete(2)) {
-          onPedalChange(2, 0);
-        }
-        return;
-      }
-
-      if (e.code === 'AltLeft' || e.code === 'AltRight') {
-        if (heldPedals.delete(3)) {
-          onPedalChange(3, 0);
-        }
+      const pedalId = heldPedalCodes.get(e.code);
+      if (pedalId !== undefined) {
+        if (e.code === 'Space') e.preventDefault();
+        heldPedalCodes.delete(e.code);
+        if (!Array.from(heldPedalCodes.values()).includes(pedalId)) onPedalChange(pedalId, 0);
         return;
       }
 

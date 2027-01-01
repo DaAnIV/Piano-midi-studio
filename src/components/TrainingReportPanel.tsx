@@ -1,3 +1,4 @@
+import { groupPracticeErrors } from '../utils/practiceErrorGroups';
 import { useMemo, useState } from 'react';
 import { Repeat, Trash2 } from 'lucide-react';
 import type {
@@ -100,6 +101,8 @@ export function TrainingReportPanel({
     }
     return activeErrors.filter((e) => e.kind === errorFilter);
   }, [activeErrors, errorFilter]);
+
+  const errorGroups = useMemo(() => groupPracticeErrors(filteredErrors), [filteredErrors]);
 
   // Rank problem measures to power one-tap "Loop Problem Measures"
   const problemMeasures = useMemo(() => {
@@ -292,53 +295,45 @@ export function TrainingReportPanel({
                 : 'Start practicing on your MIDI piano or touch keys to record pitch, missed-note, and timing errors here.'}
           </div>
         ) : (
-          <div className="studio-scroll max-h-56 divide-y divide-slate-200 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/50 dark:divide-[#1f2636] dark:border-[#232b3d] dark:bg-[#0d1017]">
-            {filteredErrors.toReversed().map((err) => {
-              const meta = describeErrorKind(err.kind);
-              const expectedStr =
-                err.expectedMidi.length > 0
-                  ? err.expectedMidi.map((m) => midiToNoteName(m)).join(' + ')
-                  : '—';
-              const playedStr = err.playedMidi !== undefined ? midiToNoteName(err.playedMidi) : null;
-
-              return (
-                <div
-                  key={err.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                >
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className={`font-semibold ${meta.colorClass}`}>{meta.label}</span>
-                    <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                      M{err.measure} · Beat {err.beat}
+          <div className="studio-scroll max-h-64 divide-y divide-slate-200 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/50 dark:divide-[#1f2636] dark:border-[#232b3d] dark:bg-[#0d1017]">
+            {errorGroups.toReversed().map((group) => (
+              <details key={group.key} className="px-3 py-2">
+                <summary className="min-h-10 cursor-pointer py-1 text-sm">
+                  <span className="font-semibold">Measure {group.measure} · Beat {group.beat}</span>
+                  <span className="ml-2 text-xs text-slate-700 dark:text-slate-300">
+                    {group.events.length} {group.events.length === 1 ? 'event' : 'events'}
+                  </span>
+                  {group.expected.size > 0 && (
+                    <span className="ml-2 text-xs text-sky-800 dark:text-sky-200">
+                      Expected {[...group.expected].map(midiToNoteName).join(' + ')}
                     </span>
-                  </div>
-
-                  <div className="font-mono text-[11px] tabular-nums text-slate-700 dark:text-slate-300">
-                    {err.kind === 'wrong-note' && (
-                      <>
-                        Expected <strong className="text-sky-700 dark:text-sky-300">{expectedStr}</strong> ·
-                        Played <strong className="text-rose-700 dark:text-rose-400">{playedStr}</strong>
-                      </>
-                    )}
-                    {err.kind === 'missed-note' && (
-                      <>
-                        Missed <strong className="text-rose-700 dark:text-rose-400">{expectedStr}</strong>
-                      </>
-                    )}
-                    {(err.kind === 'early' || err.kind === 'late') && (
-                      <>
-                        {expectedStr} ·{' '}
-                        <strong className="text-amber-700 dark:text-amber-400">
-                          {err.timingDeltaMs !== undefined
-                            ? `${err.timingDeltaMs > 0 ? '+' : ''}${err.timingDeltaMs} ms`
-                            : err.kind}
-                        </strong>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                  )}
+                  {group.played.size > 0 && (
+                    <span className="ml-2 text-xs text-slate-700 dark:text-slate-300">
+                      Played {[...group.played].map(midiToNoteName).join(' + ')}
+                    </span>
+                  )}
+                </summary>
+                <ul className="grid gap-1 pb-1 pl-3 text-xs">
+                  {group.events.map((error) => {
+                    const meta = describeErrorKind(error.kind);
+                    const timing = error.timingDeltaMs;
+                    return (
+                      <li key={error.id} className="flex flex-wrap items-baseline gap-2">
+                        <span className={`font-semibold ${meta.colorClass}`}>{meta.label}</span>
+                        {error.expectedMidi.length > 0 && (
+                          <span>Expected {error.expectedMidi.map(midiToNoteName).join(' + ')}</span>
+                        )}
+                        {error.playedMidi !== undefined && <span>Played {midiToNoteName(error.playedMidi)}</span>}
+                        {timing !== undefined && (
+                          <span className="font-mono tabular-nums">{timing > 0 ? '+' : ''}{timing} ms</span>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </details>
+            ))}
           </div>
         )}
       </div>

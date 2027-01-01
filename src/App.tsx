@@ -1381,6 +1381,7 @@ export default function App() {
             }
           >
             <TrainingView
+              keyboardTranspose={settings.transpose}
               annotationStorage={annotationStorage}
               hasStandMidi={midi.bleConnected || midi.midiInputs.length > 0}
               hasStandKeyboard={Boolean(midi.bleConnected || midi.selectedPorts.keyboardInputId)}

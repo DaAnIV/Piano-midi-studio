@@ -40,10 +40,11 @@ import {
   parseMxlFileWithRaw,
 } from '../utils/sheetParsers';
 import { GrandStaffView, type StandScoreReader } from './GrandStaffView';
+import { PracticeKeyboardGuide } from './PracticeKeyboardGuide';
 import { PracticeToolbar } from './PracticeToolbar';
 import { MusicStand, type MusicStandProps } from './MusicStand';
 import type { TurnDirection } from '../utils/standPageTurns';
-import { measureTiming } from '../utils/scoreTimeline';
+import { beatInMeasure, measureTiming } from '../utils/scoreTimeline';
 import { useStandFollow } from '../hooks/useStandFollow';
 import { useStandInk, type StandInkStore } from '../hooks/useStandInk';
 import { referenceDocumentId } from '../types/standInk';
@@ -55,6 +56,7 @@ import { TrainingReportPanel } from './TrainingReportPanel';
 type StandDocument = 'score' | 'reference';
 
 interface TrainingViewProps {
+  keyboardTranspose: number;
   annotationStorage: StandInkStore;
   hasStandMidi: boolean;
   hasStandKeyboard: boolean;
@@ -129,6 +131,7 @@ const noGradeStatuses: Record<string, NoteGradeStatus> = {};
 const noGradeTargets = new Set<string>();
 
 export function TrainingView({
+  keyboardTranspose,
   annotationStorage,
   hasStandMidi,
   hasStandKeyboard,
@@ -635,6 +638,7 @@ export function TrainingView({
   }
   const playPieceLabel =
     scopeBadgeParts.length > 0 ? `Play ${scopeBadgeParts.join(' · ')}` : 'Play Piece';
+  const tempoBeat = Math.floor(beatInMeasure(activePiece, playheadBeat) + 1e-7);
   const tempoTargets = compactPractice && practiceSettings.mode === 'tempo'
     ? [...new Set([...pianoGuideState.expectedRh, ...pianoGuideState.expectedLh])].map(midiToNoteName)
     : [];
@@ -839,7 +843,7 @@ export function TrainingView({
                 Music Stand
               </button>
               <span className="text-xs font-medium tabular-nums" role="status">
-                {countInBeat > 0 ? `Count-in: ${countInBeat}` : `M${activeMeasure}`}
+                {countInBeat > 0 ? `Count-in: ${countInBeat}` : practiceSettings.mode === 'tempo' ? `Measure ${activeMeasure} · Beat ${tempoBeat}` : `M${activeMeasure}`}
               </span>
               <div className="min-w-0 basis-full break-words text-xs">
                 <span className="font-medium">{activePiece.title}</span>
@@ -1043,6 +1047,8 @@ export function TrainingView({
             open={library.open}
           />
         </div>
+
+        <PracticeKeyboardGuide notes={activePiece.notes} studioTranspose={keyboardTranspose} settings={practiceSettings} />
 
         {/* Live File Loading Banner */}
         {isLoadingFile && loadStatus && (
@@ -1275,6 +1281,14 @@ export function TrainingView({
             piece={activePiece}
             onJumpToMeasure={onJumpToMeasure}
           />
+
+          {practiceSettings.mode === 'wait' && (
+            <p className="text-xs text-slate-700 dark:text-slate-300">
+              {practiceSettings.waitPolicy === 'flow'
+                ? 'Flow-Through advances after a wrong note. Play the rest of a chord together to receive credit for those notes.'
+                : 'Strict Wait holds the current step until you have played every target pitch in the chord.'}
+            </p>
+          )}
 
           {/* Wait Mode vs Tempo Mode + Hand Isolation Segmented Controls */}
           <div className="flex flex-wrap items-center gap-2.5">

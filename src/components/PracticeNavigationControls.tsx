@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { TrainingPiece } from '../types/training';
 import { beatInMeasure, measureAtBeat } from '../utils/scoreTimeline';
 
@@ -27,6 +28,7 @@ export function PracticeNavigationControls({
   piece: TrainingPiece;
   onJumpToMeasure: (measure: number) => void;
 }) {
+  const [destination, setDestination] = useState('');
   const measure = measureAtBeat(piece, startMarkerBeat);
   const beat = Math.round(beatInMeasure(piece, startMarkerBeat) * 10) / 10;
   const style = 'min-h-11 rounded-xl border border-slate-300 px-3 text-xs font-semibold hover:bg-slate-100 dark:border-[#2a3347] dark:hover:bg-[#1a2234]';
@@ -52,6 +54,24 @@ export function PracticeNavigationControls({
           </button>
         </>
       )}
+      <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={(event) => {
+        event.preventDefault();
+        const selected = Number(destination);
+        if (Number.isInteger(selected) && selected >= 1 && selected <= totalMeasures) onJumpToMeasure(selected);
+      }}>
+        <label className="flex items-center gap-1.5 text-xs">
+          Measure
+          <input
+            type="number" min={1} max={totalMeasures} step={1}
+            aria-label="Go to measure number"
+            placeholder={String(activeMeasure)}
+            value={destination}
+            onChange={(event) => setDestination(event.target.value)}
+            className="min-h-11 w-16 rounded-lg border border-slate-300 bg-white px-1.5 dark:border-slate-600 dark:bg-[#11151e]"
+          />
+        </label>
+        <button type="submit" className={style}>Go to measure</button>
+      </form>
       <button type="button" onClick={onFromBeginning} className={style}>From beginning</button>
     </div>
   );

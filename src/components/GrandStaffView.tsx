@@ -3,7 +3,7 @@ import type { StandInk } from '../hooks/useStandInk';
 import { PracticeToolbar } from './PracticeToolbar';
 import type { RefObject } from 'react';
 import type { TurnDirection } from '../utils/standPageTurns';
-import { measureAtBeat, measureTiming } from '../utils/scoreTimeline';
+import { beatInMeasure, measureAtBeat, measureTiming } from '../utils/scoreTimeline';
 import { PracticeNavigationControls, type PracticeNavigationProps } from './PracticeNavigationControls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -1482,6 +1482,8 @@ export function GrandStaffView({
                 : ''}{' '}
               · {piece.timeSignatureBeats}/{piece.timeSignatureBeatType} · M{activeMeasure}/
               {piece.totalMeasures}
+              {isPracticingActive && practiceMode === 'tempo' && countInBeat === 0
+                ? ` · Beat ${Math.floor(beatInMeasure(piece, playheadBeat) + 1e-7)}` : ''}
             </span>
             {countInBeat > 0 ? (
               <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
@@ -1888,6 +1890,13 @@ export function GrandStaffView({
         </div>
       ))}
 
+      {!reading && !isFullScreen && !compactPractice && isPracticingActive && practiceMode === 'tempo' && (
+        <p className="mb-2 text-sm font-semibold text-slate-700 dark:text-slate-200">
+          {countInBeat > 0
+            ? `Count-in: ${countInBeat}`
+            : `Measure ${activeMeasure} · Beat ${Math.floor(beatInMeasure(piece, playheadBeat) + 1e-7)}`}
+        </p>
+      )}
       {!reading && renderLiveFeedbackBar(isFullScreen)}
 
       {/* Non-blocking Engraving Notice (e.g. fallback from malformed XML) */}
@@ -2069,7 +2078,7 @@ export function GrandStaffView({
                       ? `Tap to set M${box.measureNum} as section ${pickingSectionStep}`
                       : `Jump to measure M${box.measureNum}`
                   }
-                  className={`absolute flex items-start justify-start rounded transition-colors ${
+                  className={`absolute flex items-start justify-start rounded transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-600 ${
                     pickingSectionStep
                       ? 'cursor-crosshair border border-sky-400/50 bg-sky-500/10 hover:bg-sky-500/20'
                       : 'cursor-pointer hover:bg-sky-500/10'
@@ -2085,7 +2094,7 @@ export function GrandStaffView({
                     className={`px-1 font-mono text-[9px] leading-none font-semibold ${
                       isInSection || pickingSectionStep || isStartMarker
                         ? 'text-sky-700 dark:text-sky-300'
-                        : 'text-slate-400 opacity-0 hover:opacity-100 dark:text-slate-500'
+                        : 'text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     {isStartMarker ? `Start M${box.measureNum}` : `M${box.measureNum}`}
