@@ -122,7 +122,10 @@ const profile: Validator = (value) => matches(value, {
   pedals: list((pedal) => matches(pedal, {
     id: oneOf(1, 2, 3), label: text, hardwareTag: text, fn: oneOf('sustain', 'sostenuto', 'soft', 'off'),
     cc: midi, invert: flag, continuous: flag,
-  }, { source: oneOf('piano', 'external'), autoDetected: flag })),
+  }, {
+    source: oneOf('piano', 'external'), autoDetected: flag,
+    calibration: (range) => object(range) && midi(range.rest) && midi(range.pressed) && range.rest !== range.pressed,
+  })),
 }, { pedalDeviceName: text });
 
 function validCollection(value: unknown, validator: Validator): boolean {

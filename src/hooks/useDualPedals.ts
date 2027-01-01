@@ -4,6 +4,7 @@ import type {
   PedalDetectionCandidate,
   PedalFunction,
   PedalId,
+  PedalRawReading,
   PedalInputSource,
   PedalSourceMode,
 } from '../types/midi';
@@ -114,6 +115,22 @@ export function resolvePedalValue(
     return oriented >= 64 ? 127 : 0;
   }
   return oriented;
+}
+
+export function resolveConfiguredPedalValue(
+  pedal: PedalConfig,
+  rawValue: number,
+  halfDamperEnabled: boolean,
+): number {
+  const calibration = pedal.calibration;
+  if (!calibration || calibration.rest === calibration.pressed) {
+    return resolvePedalValue(pedal.fn, rawValue, pedal.invert, halfDamperEnabled);
+  }
+  const min = Math.min(calibration.rest, calibration.pressed);
+  const max = Math.max(calibration.rest, calibration.pressed);
+  const normalized = ((rawValue - min) / (max - min)) * 127;
+  const value = resolvePedalValue(pedal.fn, normalized, pedal.invert, halfDamperEnabled);
+  return pedal.continuous ? value : value >= 64 ? 127 : 0;
 }
 
 function normalizePedalList(list: PedalConfig[]): PedalConfig[] {
@@ -248,7 +265,10 @@ export function updatePedalConfig(
       }
     }
 
-    const isContinuous = partial.continuous ?? merged.fn === 'sustain';
+    if (merged.cc !== p.cc || getEffectivePedalSource(merged, mode) !== getEffectivePedalSource(p, mode)) {
+      merged.calibration = undefined;
+    }
+    const isContinuous = partial.continuous ?? (merged.fn === p.fn ? p.continuous : merged.fn === 'sustain');
     return {
       ...merged,
       continuous: isContinuous,
@@ -291,6 +311,7 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
   });
 
   const [pedalValues, setPedalValues] = useState<Record<PedalId, number>>({ 1: 0, 2: 0, 3: 0 });
+  const [rawPedalReadings, setRawPedalReadings] = useState<Partial<Record<PedalId, PedalRawReading>>>({});
   const [learningPedalId, setLearningPedalId] = useState<PedalId | null>(null);
   const [isDetectingPedals, setIsDetectingPedals] = useState(false);
   const [detectedCandidates, setDetectedCandidates] = useState<PedalDetectionCandidate[]>([]);
@@ -339,6 +360,7 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
     const normalized = normalizePedalList(nextPedals);
     setPedals(normalized);
     setPedalValues({ 1: 0, 2: 0, 3: 0 });
+    setRawPedalReadings({});
   }, []);
 
   const setPedalCount = useCallback(
@@ -350,6 +372,7 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
       pedalsRef.current = next;
       setPedals(next);
       setPedalValues({ 1: 0, 2: 0, 3: 0 });
+      setRawPedalReadings({});
       onNotify?.(`Pedal setup: ${count} ${count === 1 ? 'Pedal' : 'Pedals'}`);
     },
     [cancelPedalDetection, onNotify]
@@ -362,6 +385,7 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
       setPedals(next);
     }
     setPedalValues({ 1: 0, 2: 0, 3: 0 });
+    setRawPedalReadings({});
   }, []);
 
   /**
@@ -515,6 +539,7 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
 
     setPedals(nextPedals);
     setPedalValues({ 1: 0, 2: 0, 3: 0 });
+    setRawPedalReadings({});
     setIsDetectingPedals(false);
     isDetectingRef.current = false;
     setDetectedCandidates([]);
@@ -539,11 +564,13 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
 
   const resetPedalValues = useCallback(() => {
     setPedalValues({ 1: 0, 2: 0, 3: 0 });
+    setRawPedalReadings({});
   }, []);
 
   const resetPedalsToDefault = useCallback(() => {
     setPedals(DEFAULT_PEDALS);
     setPedalValues({ 1: 0, 2: 0, 3: 0 });
+    setRawPedalReadings({});
     setLearningPedalId(null);
     setIsDetectingPedals(false);
     setDetectedCandidates([]);
@@ -557,6 +584,8 @@ export function useDualPedals(onNotify?: (msg: string) => void) {
     pedalsRef,
     pedalValues,
     setPedalValues,
+    rawPedalReadings,
+    setRawPedalReadings,
     learningPedalId,
     learningRef,
     setLearningPedalId,

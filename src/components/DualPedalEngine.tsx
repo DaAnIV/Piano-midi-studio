@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { Check, ChevronRight, Radio, RefreshCw, Repeat, ScanSearch, Usb, X } from 'lucide-react';
+import { PedalCalibration } from './PedalCalibration';
 import { getEffectivePedalSource, getStandardCcForFunction } from '../hooks/useDualPedals';
 import type {
   MidiPortInfo,
@@ -7,6 +8,7 @@ import type {
   PedalDetectionCandidate,
   PedalFunction,
   PedalId,
+  PedalRawReading,
   PedalInputSource,
   PedalSourceMode,
   PreferredMidiPorts,
@@ -16,6 +18,7 @@ import type {
 interface DualPedalEngineProps {
   pedals: PedalConfig[];
   pedalValues: Record<PedalId, number>;
+  rawPedalReadings: Partial<Record<PedalId, PedalRawReading>>;
   learningPedalId: PedalId | null;
   isDetectingPedals: boolean;
   detectedCandidates: PedalDetectionCandidate[];
@@ -111,6 +114,7 @@ function getSourceBadgeLabel(source: PedalInputSource): string {
 export function DualPedalEngine({
   pedals,
   pedalValues,
+  rawPedalReadings,
   learningPedalId,
   isDetectingPedals,
   detectedCandidates,
@@ -571,70 +575,85 @@ export function DualPedalEngine({
                 return (
                   <div
                     key={pedal.id}
-                    className="flex flex-col gap-2.5 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                    className="grid gap-2.5 py-2.5 first:pt-0 last:pb-0"
                   >
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className={`h-2 w-2 rounded-full ${meta.dot}`} aria-hidden="true" />
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">
-                        {pedal.label} · {meta.shortLabel}
-                      </span>
-                      {sourceMode === 'both' && (
-                        <span className="text-slate-500 dark:text-slate-400">
-                          · {getSourceBadgeLabel(effectiveSource)}
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className={`h-2 w-2 rounded-full ${meta.dot}`} aria-hidden="true" />
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {pedal.label} · {meta.shortLabel}
                         </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="inline-flex items-center gap-1.5">
-                        <label
-                          htmlFor={`pedal-cc-${pedal.id}`}
-                          className="text-[11px] font-medium text-slate-600 dark:text-slate-400"
-                        >
-                          CC
-                        </label>
-                        <input
-                          id={`pedal-cc-${pedal.id}`}
-                          type="number"
-                          min={0}
-                          max={127}
-                          value={pedal.cc}
-                          onChange={(e) => {
-                            const n = Math.max(0, Math.min(127, parseInt(e.target.value, 10) || 0));
-                            onUpdatePedal(pedal.id, { cc: n });
-                          }}
-                          className="min-h-[36px] w-[70px] rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-xs tabular-nums text-slate-900 focus:border-sky-500 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
-                        />
+                        {sourceMode === 'both' && (
+                          <span className="text-slate-500 dark:text-slate-400">
+                            · {getSourceBadgeLabel(effectiveSource)}
+                          </span>
+                        )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => onToggleLearn(pedal.id)}
-                        className={`inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
-                          isLearning
-                            ? 'border-amber-400 bg-amber-400 text-slate-950'
-                            : 'border-slate-300 bg-white text-slate-700 hover:border-amber-400 hover:text-amber-700 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-300 dark:hover:border-amber-400/50 dark:hover:text-amber-200'
-                        }`}
-                      >
-                        <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                        {isLearning ? 'Press pedal…' : 'MIDI Learn'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center gap-1.5">
+                          <label
+                            htmlFor={`pedal-cc-${pedal.id}`}
+                            className="text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                          >
+                            CC
+                          </label>
+                          <input
+                            id={`pedal-cc-${pedal.id}`}
+                            type="number"
+                            min={0}
+                            max={127}
+                            value={pedal.cc}
+                            onChange={(e) => {
+                              const n = Math.max(0, Math.min(127, parseInt(e.target.value, 10) || 0));
+                              onUpdatePedal(pedal.id, { cc: n });
+                            }}
+                            className="min-h-[36px] w-[70px] rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-xs tabular-nums text-slate-900 focus:border-sky-500 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 dark:border-[#2a3347] dark:bg-[#11151e] dark:text-slate-100"
+                          />
+                        </div>
 
-                      <button
-                        type="button"
-                        onClick={() => onUpdatePedal(pedal.id, { invert: !pedal.invert })}
-                        aria-pressed={pedal.invert}
-                        title="Flip polarity for normally-closed sustain or switch pedals"
-                        className={`inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
-                          pedal.invert
-                            ? 'border-sky-500/40 bg-sky-50 text-sky-800 dark:border-sky-500/50 dark:bg-sky-500/15 dark:text-sky-200'
-                            : 'border-slate-300 bg-white text-slate-600 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-400 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
-                        {pedal.invert ? 'Inverted' : 'Normal'}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onToggleLearn(pedal.id)}
+                          className={`inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
+                            isLearning
+                              ? 'border-amber-400 bg-amber-400 text-slate-950'
+                              : 'border-slate-300 bg-white text-slate-700 hover:border-amber-400 hover:text-amber-700 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-300 dark:hover:border-amber-400/50 dark:hover:text-amber-200'
+                          }`}
+                        >
+                          <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                          {isLearning ? 'Press pedal…' : 'MIDI Learn'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onUpdatePedal(pedal.id, { invert: !pedal.invert })}
+                          aria-pressed={pedal.invert}
+                          title="Flip polarity for normally-closed sustain or switch pedals"
+                          className={`inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
+                            pedal.invert
+                              ? 'border-sky-500/40 bg-sky-50 text-sky-800 dark:border-sky-500/50 dark:bg-sky-500/15 dark:text-sky-200'
+                              : 'border-slate-300 bg-white text-slate-600 hover:text-slate-900 dark:border-[#2a3347] dark:bg-[#151b28] dark:text-slate-400 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+                          {pedal.invert ? 'Inverted' : 'Normal'}
+                        </button>
+                      </div>
                     </div>
+                    {pedal.fn !== 'off' && (
+                      <PedalCalibration
+                        key={`${pedal.id}:${pedal.cc}:${effectiveSource}:${activePianoName}:${externalPedalDeviceName}`}
+                        pedal={pedal}
+                        raw={rawPedalReadings[pedal.id]?.cc === pedal.cc &&
+                          rawPedalReadings[pedal.id]?.source === effectiveSource
+                          ? rawPedalReadings[pedal.id]?.value ?? null
+                          : null}
+                        effective={pedalValues[pedal.id] ?? 0}
+                        halfDamperEnabled={settings.halfDamperEnabled}
+                        onChange={(partial) => onUpdatePedal(pedal.id, partial)}
+                      />
+                    )}
                   </div>
                 );
               })}

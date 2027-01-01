@@ -5,6 +5,7 @@ import {
   getEffectivePedalSource,
   preparePedalsForSourceMode,
   resizePedalList,
+  resolveConfiguredPedalValue,
   resolvePedalValue,
   updatePedalConfig,
 } from '../hooks/useDualPedals';
@@ -654,6 +655,20 @@ describe('MIDI chunk decoding and immutability', () => {
 });
 
 describe('pedal configuration helpers', () => {
+  test('calibrated pedals normalize travel and apply continuous or switch response', () => {
+    const pedal = {
+      id: 1, label: 'Pedal 1', hardwareTag: 'Continuous', fn: 'sustain', cc: 64,
+      invert: true, continuous: true, calibration: { rest: 100, pressed: 20 },
+    } as const;
+    expect(resolveConfiguredPedalValue(pedal, 120, true)).toBe(0);
+    expect(resolveConfiguredPedalValue(pedal, 60, true)).toBe(63);
+    expect(resolveConfiguredPedalValue(pedal, 20, true)).toBe(127);
+    expect(resolveConfiguredPedalValue({ ...pedal, continuous: false }, 65, true)).toBe(0);
+    expect(resolveConfiguredPedalValue({ ...pedal, continuous: false }, 55, true)).toBe(127);
+    expect(resolveConfiguredPedalValue(pedal, 60, false)).toBe(0);
+    expect(resolveConfiguredPedalValue({ ...pedal, invert: false, calibration: undefined }, 60, true)).toBe(60);
+  });
+
   test('resolvePedalValue handles sustain half-damper/switch, sostenuto binary, soft, off, and polarity', () => {
     // Sustain continuous
     expect(resolvePedalValue('sustain', 50, false, true)).toBe(50);

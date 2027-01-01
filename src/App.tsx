@@ -16,6 +16,7 @@ import { useStudioDeviceProfile } from './hooks/useStudioDeviceProfile';
 import {
   doesPedalMatchIncoming,
   isIncomingSourceAllowed,
+  resolveConfiguredPedalValue,
   resolvePedalValue,
   useDualPedals,
 } from './hooks/useDualPedals';
@@ -884,18 +885,19 @@ export default function App() {
         for (const p of dualPedals.pedalsRef.current) {
           if (doesPedalMatchIncoming(p, incomingSource, d1, sourceMode)) {
             matched = true;
-            const val = resolvePedalValue(
-              p.fn,
-              d2,
-              p.invert,
-              settingsRef.current.halfDamperEnabled
-            );
+            const val = resolveConfiguredPedalValue(p, d2, settingsRef.current.halfDamperEnabled);
+            dualPedals.setRawPedalReadings((prev) => {
+              const old = prev[p.id];
+              if (old?.cc === d1 && old.source === incomingSource && old.value === d2) return prev;
+              return { ...prev, [p.id]: { cc: d1, source: incomingSource, value: d2 } };
+            });
             dualPedals.setPedalValues((prev) =>
               prev[p.id] === val ? prev : { ...prev, [p.id]: val }
             );
             const targetCc = p.fn === 'sustain' ? 64 : p.fn === 'sostenuto' ? 66 : 67;
             const isTransformedPedal =
               p.invert ||
+              Boolean(p.calibration) ||
               p.cc !== targetCc ||
               (p.fn === 'sostenuto' && settingsRef.current.hwSostenutoEmulation);
             dispatchPedalFunction(p.fn, val, false, isFromPianoPort, isTransformedPedal, packet.timestamp);
@@ -1483,6 +1485,7 @@ export default function App() {
               activeMidiOutName={activeMidiOutName}
               pedals={dualPedals.pedals}
               pedalValues={dualPedals.pedalValues}
+              rawPedalReadings={dualPedals.rawPedalReadings}
               learningPedalId={dualPedals.learningPedalId}
               isDetectingPedals={dualPedals.isDetectingPedals}
               detectedCandidates={dualPedals.detectedCandidates}

@@ -75,7 +75,7 @@ export function isDedicatedExternalPedalPort(
 }
 
 export function hasCustomPedalRouting(
-  pedals: ReadonlyArray<Pick<PedalConfig, 'fn' | 'cc' | 'invert'>>
+  pedals: ReadonlyArray<Pick<PedalConfig, 'fn' | 'cc' | 'invert' | 'calibration'>>
 ): boolean {
   const active = pedals.filter((p) => p.fn !== 'off');
   if (active.length > 1) return true;
@@ -84,6 +84,7 @@ export function hasCustomPedalRouting(
       p.fn === 'sostenuto' ||
       p.fn === 'soft' ||
       p.invert ||
+      Boolean(p.calibration) ||
       (p.fn === 'sustain' && p.cc !== 64)
   );
 }

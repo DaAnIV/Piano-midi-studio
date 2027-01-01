@@ -7,6 +7,7 @@ import type {
   PedalConfig,
   PedalDetectionCandidate,
   PedalId,
+  PedalRawReading,
   PedalSourceMode,
   PreferredMidiPorts,
   SampleEngineStatus,
@@ -57,6 +58,7 @@ interface SettingsViewProps {
   activeMidiOutName: string | null;
   pedals: PedalConfig[];
   pedalValues: Record<PedalId, number>;
+  rawPedalReadings: Partial<Record<PedalId, PedalRawReading>>;
   learningPedalId: PedalId | null;
   isDetectingPedals: boolean;
   detectedCandidates: PedalDetectionCandidate[];
@@ -131,6 +133,7 @@ export function SettingsView({
   activeMidiOutName,
   pedals,
   pedalValues,
+  rawPedalReadings,
   learningPedalId,
   isDetectingPedals,
   detectedCandidates,
@@ -406,6 +409,7 @@ export function SettingsView({
           <DualPedalEngine
             pedals={pedals}
             pedalValues={pedalValues}
+            rawPedalReadings={rawPedalReadings}
             learningPedalId={learningPedalId}
             isDetectingPedals={isDetectingPedals}
             detectedCandidates={detectedCandidates}

@@ -21,6 +21,17 @@ export type VelocityCurve = 'normal' | 'soft' | 'heavy' | 'fixed';
 
 export type SampleEngineStatus = 'synth' | 'loading' | 'ready' | 'fallback';
 
+export interface PedalCalibration {
+  rest: number;
+  pressed: number;
+}
+
+export interface PedalRawReading {
+  source: PedalInputSource;
+  cc: number;
+  value: number;
+}
+
 export interface PedalConfig {
   id: PedalId;
   label: string;
@@ -31,6 +42,7 @@ export interface PedalConfig {
   continuous: boolean;
   source?: PedalInputSource;
   autoDetected?: boolean;
+  calibration?: PedalCalibration;
 }
 
 export interface PedalDetectionCandidate {
